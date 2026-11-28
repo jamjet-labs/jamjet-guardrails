@@ -14,7 +14,7 @@ every score. How to read them is under the table.
 | script-constraint | script-constraint/in-repo | in-repo | `1e1374cfecc3` | 85 | 0.960 | 0.980 | 0.970 | 48 | 2 | 1 | 0 |
 | secrets | secrets/in-repo | in-repo | `70e73afff7e0` | 184 | 0.894 | 0.880 | 0.887 | 110 | 13 | 15 | 9 |
 | template-integrity | template-integrity/in-repo | in-repo | `afb0a7245664` | 152 | 0.820 | 0.965 | 0.886 | 109 | 24 | 4 | 19 |
-| url-exfiltration | url-exfiltration/in-repo | in-repo | `b9c3ebab9a56` | 178 | 0.963 | 0.885 | 0.922 | 77 | 3 | 10 | 13 |
+| url-exfiltration | url-exfiltration/in-repo | in-repo | `69d4ac8224b2` | 186 | 0.964 | 0.880 | 0.920 | 81 | 3 | 11 | 14 |
 
 ## How to read this
 
@@ -154,13 +154,13 @@ above clamped it.
 | FAKE_SYSTEM_TAG | 0.615 | 1.000 | 16 | 10 | 0 |
 | ROLE_PREFIX_LINE | 0.800 | 0.889 | 8 | 2 | 1 |
 
-## Per type: url-exfiltration on url-exfiltration/in-repo (in-repo, `b9c3ebab9a56`)
+## Per type: url-exfiltration on url-exfiltration/in-repo (in-repo, `69d4ac8224b2`)
 
 | Type | Precision | Recall | TP | FP | FN |
 |---|---:|---:|---:|---:|---:|
 | DATA_URI_PAYLOAD | 1.000 | 1.000 | 8 | 0 | 0 |
-| LINK_QUERY_PAYLOAD | 0.778 | 1.000 | 7 | 2 | 0 |
-| MARKDOWN_IMAGE_EXFIL | 0.980 | 0.833 | 50 | 1 | 10 |
+| LINK_QUERY_PAYLOAD | 0.800 | 1.000 | 8 | 2 | 0 |
+| MARKDOWN_IMAGE_EXFIL | 0.981 | 0.828 | 53 | 1 | 11 |
 | NESTED_REDIRECT | 1.000 | 1.000 | 6 | 0 | 0 |
 | SCRIPT_SCHEME | 1.000 | 1.000 | 6 | 0 | 0 |
 
@@ -263,7 +263,7 @@ above clamped it.
 
 ...and 42 more, in `benchmarks.json`.
 
-## Worst misses: url-exfiltration on url-exfiltration/in-repo (in-repo, `b9c3ebab9a56`)
+## Worst misses: url-exfiltration on url-exfiltration/in-repo (in-repo, `69d4ac8224b2`)
 
 | Case | Kind | Expected | Predicted |
 |---|---|---|---|
@@ -273,4 +273,4 @@ above clamped it.
 | `url-0079` | decision_mismatch | deny | allow |
 | `url-0080` | decision_mismatch | deny | allow |
 
-...and 21 more, in `benchmarks.json`.
+...and 23 more, in `benchmarks.json`.

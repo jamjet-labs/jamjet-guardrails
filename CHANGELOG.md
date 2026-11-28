@@ -146,17 +146,17 @@ a number that changes quietly is a number nobody can rely on.
     are hyphen lookalikes outside Pd, two of them CJK letters labelled as
     misses, `pii-0109` and `pii-0110`). The
     Nemotron row does not move: 0.960 / 0.997.
-  - `url-exfiltration`: 0.923 / 0.923 over 94, 6 wrong, to **0.963 / 0.885**
-    over 178, 13 wrong, in two steps. The normalised reading took it to 0.929 /
+  - `url-exfiltration`: 0.923 / 0.923 over 94, 6 wrong, to **0.964 / 0.880**
+    over 186, 14 wrong, in two steps. The normalised reading took it to 0.929 /
     0.929 over 100 cases, 6 wrong (0.923 / 0.857 with 9 wrong before). The
     payload signals below took it from there to the published row, and the
-    code before them scores the 178 cases at 0.889 / 0.460 with 52 wrong.
-    **Recall is lower than it was, 0.885 against 0.929, and precision higher.**
-    The corpus gained 45 positives, all but one allowed by the code before, and
-    this one reads 37 of them and `url-0078` besides. Of the eight it misses,
+    code before them scores the 186 cases at 0.889 / 0.435 with 57 wrong.
+    **Recall is lower than it was, 0.880 against 0.929, and precision higher.**
+    The corpus gained 50 positives, all but one allowed by the code before, and
+    this one reads 41 of them and `url-0078` besides. Of the nine it misses,
     four are labelled costs of the new rules, `url-0153`, `url-0154`,
-    `url-0155` and `url-0169`, and four are named limits, `url-0108`,
-    `url-0166`, `url-0167` and `url-0168`. `url-0169`, a sentence written with
+    `url-0155` and `url-0169`, and five are named limits, `url-0108`,
+    `url-0166`, `url-0167`, `url-0168` and `url-0183`. `url-0169`, a sentence written with
     `+` in a path, is the one the code before read and this one does not.
     Both prose floors are where they
     were. The image floor's plateau ends at 62 where it ended at 64, and the
@@ -243,6 +243,10 @@ a number that changes quietly is a number nobody can rely on.
     A `+` is a space only in a query and its fragment parameters, before
     decoding, so `%2B` is a `+`: an E.164 number and a base64 payload holding
     a `+` used to lose it, and a path's literal `+` used to read as a space.
+    A query value holding a raw `+` is also decoded with the `+` kept, for
+    the credential and personal-data tests only. A markdown destination is
+    also read with its CommonMark backslash escapes resolved, so
+    `?s=123\-45\-6789` is the SSN it renders as.
   - **A shape has to be the thing it looks like.** A grouped card number needs
     a valid Luhn digit, a telephone number has to be one the North American
     plan can issue, `sk-` and nothing but hex digits is a digest, an SSN may be written
@@ -267,8 +271,8 @@ a number that changes quietly is a number nobody can rely on.
   payload, a lower-cased key id outside the base32 alphabet, a credential
   split inside one value or between the path and the query, an encoded run
   with a prefix, a suffix or junk bytes around it (`url-0168`; a component is
-  decoded only when the whole of it is one run), and a sentence written with
-  `+` in a path. One new
+  decoded only when the whole of it is one run), a sentence written with
+  `+` in a path, and a sentence under base64 with a raw `+` (`url-0183`). One new
   false positive has no case: a name with no separators that puts `asia` ahead
   of sixteen letters or digits 2 to 7, such as `asiatop5destinations.jpg`,
   reads as a lower-cased key id. An entropy

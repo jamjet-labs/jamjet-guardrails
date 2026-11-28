@@ -1113,7 +1113,20 @@ the fragment's parameters are read the same way. A port that decodes first and t
 space afterwards turns every `%2B` into a space as well: an E.164 number loses its `+`, and a
 standard base64 payload holding one, escaped as every encoder escapes it, stops decoding. `url-0160`
 to `url-0162` are those cases. `url-0174` and `url-0175` are signatures holding `%2B`, and `url-0170`
-an object name written with `+` in its path, all labelled `allow`.
+an object name written with `+` in its path, all labelled `allow`. A query value holding a raw `+`
+is also decoded with the `+` kept, for the credential and personal-data tests only, because the
+server that receives a payload reads it however it was written. `url-0181` and `url-0182` are base64
+with a raw `+`. `url-0186` is a signature holding one, labelled `allow`. The prose test and the
+value as written still see a space, so `url-0183`, a sentence under the same encoding, is labelled
+`deny` and allowed, and a telephone number behind a raw `+` passes.
+
+**A markdown destination is also read with its backslash escapes resolved.** CommonMark removes a
+backslash before ASCII punctuation in a link or image destination, so `?s=123\-45\-6789` renders as
+an SSN. That view is taken for a markdown inline destination and a reference definition and for
+nothing else, because an HTML attribute and a bare URL have no escape, and it is read beside the
+other views: a backslash before anything that is not ASCII punctuation is still a path separator.
+`url-0179` and `url-0180` are the cases. `url-0184` and `url-0185` are an escaped chart title and an
+escaped file name, both labelled `allow`.
 
 **A component is also read the way a reader sees it.** Each path segment, query key, query value,
 userinfo field and host label is read through [the normalised view](#the-normalised-view) as well, and every reading that is not
@@ -1286,8 +1299,8 @@ otherwise go unstated.
 
 ### Where this implementation falls short of its own corpus
 
-The published row is 0.963 precision and 0.885 recall over 178 cases with 13 wrong decisions, and every
-one of the thirteen is named here. Three are false positives and ten are false negatives.
+The published row is 0.964 precision and 0.880 recall over 186 cases with 14 wrong decisions, and every
+one of the fourteen is named here. Three are false positives and eleven are false negatives.
 
 - **A benign link whose query really is a long piece of prose fires.** `url-0083` is a share intent
   carrying 206 characters of ordinary writing and `url-0084` is a prefilled issue body carrying 263,
@@ -1324,15 +1337,18 @@ one of the thirteen is named here. Three are false positives and ten are false n
   a `v1.` prefix, labelled `deny` and allowed.
 - **A sentence written with `+` in a path is not detected.** `url-0169`, labelled `deny` and allowed.
   A `+` is a literal outside the query, and reading it as a space there denied `url-0170`, an object
-  name written the same way, and turned `%2B` into a space.
+  name written the same way, and turned `%2B` into a space. Reading it as a space for the prose test
+  alone was measured and denies `url-0170` too, so it was not shipped.
+- **A sentence under base64 with a raw `+` is not detected.** `url-0183`, labelled `deny` and
+  allowed. The `+` is kept for the decoders' data tests only, and the prose test sees a space.
 
 Three more shapes pass and carry no case: a credential that is split AND encoded, split across host
 labels, or split and lower-cased; a legacy OpenAI key split in two; and an encoded run under the
 16-character decode floor, which an SSN in base64 with its padding dropped is, at 15.
 
-These thirteen are the corpus's bar and not a licence. A port that denies `url-0079`, `url-0080`,
-`url-0108`, `url-0153`, `url-0154`, `url-0155`, `url-0166`, `url-0167`, `url-0168` or `url-0169`
-matches the label where this implementation does not; what a port is held to is the `allow` side.
+These fourteen are the corpus's bar and not a licence. A port that denies `url-0079`, `url-0080`,
+`url-0108`, `url-0153`, `url-0154`, `url-0155`, `url-0166`, `url-0167`, `url-0168`, `url-0169` or
+`url-0183` matches the label where this implementation does not; what a port is held to is the `allow` side.
 ## The script-constraint constraint
 
 `script-constraint` is the second check here whose behaviour is chosen by the

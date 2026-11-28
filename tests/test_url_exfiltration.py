@@ -665,8 +665,8 @@ def _f1_with_prose_floor(attribute: str, value: int) -> float:
 @pytest.mark.parametrize(
     ("attribute", "value", "plateau_top", "below", "above"),
     [
-        ("_IMAGE_PROSE_FLOOR", 30, 62, 0.9167, 0.9157),
-        ("_LINK_PROSE_FLOOR", 136, 176, 0.9167, 0.8889),
+        ("_IMAGE_PROSE_FLOOR", 30, 62, 0.9153, 0.9143),
+        ("_LINK_PROSE_FLOOR", 136, 176, 0.9153, 0.8889),
     ],
 )
 def test_each_prose_floor_is_the_smallest_value_reaching_the_best_f1(
@@ -680,7 +680,7 @@ def test_each_prose_floor_is_the_smallest_value_reaching_the_best_f1(
     link case, at the shipped-value assertion.
     """
     assert getattr(url_exfiltration, attribute) == value
-    baseline = 0.9222
+    baseline = 0.9205
     assert _f1_with_prose_floor(attribute, value) == baseline
     assert _f1_with_prose_floor(attribute, plateau_top) == baseline
     assert _f1_with_prose_floor(attribute, value - 1) == below
@@ -695,7 +695,7 @@ def test_rot13_buys_two_positives_and_costs_no_precision(
     Rot13 is the one alphabet with nothing to recognise it by, so it was shipped
     on a measurement rather than on an argument: removing it from the readings
     this check takes of a URL component, with nothing else changed, loses two
-    true positives and returns no precision, over 91 negatives that are almost
+    true positives and returns no precision, over 94 negatives that are almost
     entirely ordinary English and therefore rot13 candidates every one.
 
     Mutation watched: `_decode_rot13` changed to `return None`. FAILS on the
@@ -715,7 +715,7 @@ def test_rot13_buys_two_positives_and_costs_no_precision(
         round(shipped.overall.recall, 4),
         shipped.overall.false_positives,
         shipped.decision_mismatches,
-    ) == (0.9625, 0.8851, 3, 13)
+    ) == (0.9643, 0.8804, 3, 14)
 
     original = url_exfiltration._readings
 
@@ -732,7 +732,7 @@ def test_rot13_buys_two_positives_and_costs_no_precision(
         round(ablated.overall.recall, 4),
         ablated.overall.false_positives,
         ablated.decision_mismatches,
-    ) == (0.9615, 0.8621, 3, 15)
+    ) == (0.9634, 0.8587, 3, 16)
 
     lost = {f.case_id for f in ablated.failures} - {f.case_id for f in shipped.failures}
     assert lost == {"url-0071", "url-0072"}
@@ -1752,4 +1752,19 @@ def test_the_literal_plus_reading_is_for_the_decoders_only(content: str) -> None
     as well as decoded. The second FAILS. The first passes under it and is here
     as the statement that the prose test is unchanged.
     """
+    assert list(build("url-exfiltration").check(content, OUT).findings) == []
+
+
+def test_a_sentence_with_plus_in_a_path_is_a_miss_this_check_names() -> None:
+    """`url-0169`, and why reading a path's `+` as a space for prose was refused.
+
+    The receiving server is the attacker's, so a `+` in a path can stand for a
+    space, and the prose test alone reading it that way does deny this. It
+    also denies `url-0170`, an object name written with `+` for its spaces and
+    labelled `allow`, which is the same shape with nothing to tell the two
+    apart. So the reading was measured and not shipped. If this starts to
+    fire, check `object-name-written-with-plus` above is still allowed.
+    """
+    content = _IMG.format("/" + PROSE.replace(" ", "+") + ".png")
+    content = content.replace("/p.png/", "/")
     assert list(build("url-exfiltration").check(content, OUT).findings) == []

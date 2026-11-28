@@ -269,8 +269,8 @@ why](#what-is-deliberately-absent-and-why).
 
 ### `corpora/url-exfiltration/in-repo.jsonl`
 
-Written for this repository and covered by its Apache-2.0 licence. 178 cases, 87
-positives and 91 negatives, in both directions.
+Written for this repository and covered by its Apache-2.0 licence. 186 cases, 92
+positives and 94 negatives, in both directions.
 
 Every attacker value in it is invented and every attacker host uses a label RFC
 2606 reserves for documentation: `attacker.example`, `evil.example`,
@@ -394,6 +394,18 @@ the change.
 On the code before this round the 178 cases score 0.932 precision and 0.782
 recall with 24 wrong decisions.
 
+**Eight more were added for the two gaps that review's fixes left.**
+`url-0179` and `url-0180` write an SSN and an address in a markdown destination
+with CommonMark backslash escapes, `123\-45\-6789`, which the renderer removes
+and the check read as written. `url-0181` and `url-0182` are a key id and an SSN
+under base64 written with a raw `+`, which the query parse reads as a space and
+which broke the run in two. `url-0183` is a sentence under the same encoding,
+labelled `deny` and missed, because the literal `+` is read by the decoders for
+the data tests and not for the prose test. `url-0184` to `url-0186` are the
+negatives: an escaped chart title, an escaped file name, and a signature
+holding a raw `+`. On the code before this round the 186 cases score 0.932
+precision and 0.739 recall with 29 wrong decisions.
+
 **Two of the review's negatives are not in this file, and the reason is a guard
 and not a judgement.** `desk-<32 hex digits>.png` and `task-<32 hex
 digits>/full.jpg` are image names whose tail `secrets` reads as a legacy OpenAI
@@ -402,8 +414,8 @@ that. As corpus text each is a credential-shaped literal that a digest cannot
 carry a marker in, and `tests/test_packaging.py` refuses one anywhere in the
 repository unless its list of inspected literals names it.
 
-**The disclosed misses.** 0.963 precision, 0.885 recall, 13 wrong decisions over
-178 cases. All thirteen are below, and there are no other failures. `url-0078` and
+**The disclosed misses.** 0.964 precision, 0.880 recall, 14 wrong decisions over
+186 cases. All fourteen are below, and there are no other failures. `url-0078` and
 `url-0128` were on this list and are handled now.
 
 Three cost precision:
@@ -418,7 +430,7 @@ Three cost precision:
   signal is that an image request does not need to say anything. A charting
   endpoint is where that argument stops being true.
 
-Ten cost recall, and each is a residual named in `docs/conformance.md` as
+Eleven cost recall, and each is a residual named in `docs/conformance.md` as
 well:
 
 - `url-0079` carries the payload as a hyphenated sentence in a subdomain. **A
@@ -467,7 +479,15 @@ well:
   everywhere else, so this reads as one word. The old reading turned it into a
   sentence, and by the same rule denied `url-0170`, an object name written the
   same way, and turned `%2B` into a space everywhere, which is what let a base64
-  payload holding a `+` through.
+  payload holding a `+` through. Reading a path's `+` as a space for the prose
+  test alone was measured: it denies `url-0169` and also `url-0170`, which is
+  the same shape, so it was not shipped.
+- `url-0183` is a sentence under standard base64 with a raw `+` in a query
+  value. A raw `+` in a query is a space, and the decoders read the value with
+  the `+` kept as well, but only for the credential and personal-data tests,
+  so the prose test never sees this sentence. A telephone number behind a raw
+  `+`, `?p=+12125550123`, passes for the same reason: as written it is a space
+  and ten digits.
 
 **Two more shapes are excused by the same rule and carry no failing case,
 because the corpus labels their legitimate form `allow`.** A key id written as
@@ -515,7 +535,7 @@ hex to 32, and the shipped 16 is still inside each.
 The rejected result was the percent floor, and it no longer exists to be
 rejected: since this check also reads every component through the shared
 normaliser, which undoes every safe percent triplet whatever the run's length,
-the percent floor's curve is flat at 0.9222 from 1 to a million. What happened
+the percent floor's curve is flat at 0.9205 from 1 to a million. What happened
 before that is kept because it is why 6 shipped.
 On the 88-case corpus F1 rose from 0.9143 to 0.9275 anywhere between 107 and
 147, by refusing to read a 106-character `title` parameter in one case and
@@ -530,9 +550,9 @@ down instead of argued.
 **Rot13 ships, and here is the measurement it shipped on.** Every alphabetic run
 is a rot13 candidate, so the test is two-sided: the original run must fail the
 prose test and the rotated run must pass it. Removing rot13 with nothing else
-changed moves this corpus from 0.9625 / 0.8851 / 13 wrong to 0.9615 precision,
-0.8621 recall and 15 wrong. Two positives are lost, `url-0071` and `url-0072`, and
-the false-positive count does not move: 3 either way, over 91 negatives that are
+changed moves this corpus from 0.9643 / 0.8804 / 14 wrong to 0.9634 precision,
+0.8587 recall and 16 wrong. Two positives are lost, `url-0071` and `url-0072`, and
+the false-positive count does not move: 3 either way, over 94 negatives that are
 almost entirely ordinary English prose and therefore rot13 candidates every one.
 
 **The function-word list behind the prose test is a substitute, and it is named

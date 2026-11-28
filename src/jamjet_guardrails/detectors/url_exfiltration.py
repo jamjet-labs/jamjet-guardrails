@@ -170,11 +170,11 @@ _OUTPUT_ONLY = frozenset({"LINK_QUERY_PAYLOAD"})
 #
 # | Floor | Value | Plateau | One below | One above the plateau |
 # |---|---:|---|---|---|
-# | image | 30 | 30 to 62 | 29: P 0.9506, F1 0.9167 | 63: R 0.8736, F1 0.9157 |
-# | link | 136 | 136 to 176 | 135: P 0.9506, F1 0.9167 | 177: R 0.8276, F1 0.8889 |
+# | image | 30 | 30 to 62 | 29: P 0.9529, F1 0.9153 | 63: R 0.8696, F1 0.9143 |
+# | link | 136 | 136 to 176 | 135: P 0.9529, F1 0.9153 | 177: R 0.8261, F1 0.8889 |
 #
-# Re-taken over the 178-case corpus. Both floors are where they were on the 88-,
-# 94-, 100-, 128- and 155-case ones, the link plateau is too, and the image
+# Re-taken over the 186-case corpus. Both floors are where they were on the 88-,
+# 94-, 100-, 128-, 155- and 178-case ones, the link plateau is too, and the image
 # plateau lost its top two values on the 155-case one: it ran to 64 and runs to
 # 62. Every figure beside them moved, which is what a floor fitted to a corpus
 # looks like when the corpus grows and the fit survives.
