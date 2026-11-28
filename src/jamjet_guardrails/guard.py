@@ -11,18 +11,30 @@ is a deny, a malformed verdict is a deny, redactions compose) is the chain's
 and is not repeated here.
 
 Every method answers in one shape, ``GuardResult``: a decision, one
-``GuardItem`` per string checked, and what was skipped. ``Blocked`` carries
-that same result, so a caller who catches it reads what a caller of ``check``
-reads.
+``GuardItem`` per string checked, what was skipped and what was refused.
+``Blocked`` carries that same result, so a caller who catches it reads what a
+caller of ``check`` reads.
+
+Lists of messages are walked in ``_messages``; this module runs the chains,
+writes rewrites back and decides.
 """
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from jamjet_guardrails._messages import (
+    Refusal,
+    Slot,
+    decode_arguments,
+    encode_rewrite,
+    type_name,
+    walk,
+)
 from jamjet_guardrails.audit import audit_record
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.errors import GuardrailUnavailableError
@@ -41,9 +53,8 @@ from jamjet_guardrails.types import (
     Decision,
     Direction,
     Origin,
+    combine,
 )
-
-Slot = Literal["input", "output", "tool_call"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +62,12 @@ class GuardItem:
     """One string a ``Guard`` checked, where it sat, and the chain's result.
 
     ``index``, ``part`` and ``role`` place the string in a list of messages;
-    for a single-string call they are ``None``.
+    for a single-string call or a tool call they are ``None``. ``part`` is the
+    content part's index, or the index in ``tool_calls`` for a tool call's
+    arguments (``slot`` tells the two apart). A part inside an Anthropic
+    ``tool_result`` is placed by the ``tool_result``'s own index.
+
+    ``result`` holds the checked content and is left out of ``repr``.
     """
 
     slot: Slot
@@ -59,14 +75,22 @@ class GuardItem:
     index: int | None
     part: int | None
     role: str | None
-    result: ChainResult
+    result: ChainResult = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class Skipped:
-    """One part of a list of messages that was not checked, and why."""
+    """One position that was not checked, and why.
 
-    index: int
+    In ``GuardResult.skipped`` it was seen, is not text, and passed through
+    on purpose: an image, a file, or a system message when system messages
+    are not checked. In ``GuardResult.refused`` it could not be read or may
+    not pass, and it denied the call. ``index`` is ``None`` for a call that is
+    not a list of messages. ``role`` and ``reason`` never carry content: a
+    role is kept only when it is a short plain identifier.
+    """
+
+    index: int | None
     part: int | None
     role: str | None
     reason: str
@@ -76,34 +100,40 @@ class Skipped:
 class GuardResult:
     """What a ``Guard`` decided, over every string it checked in one call.
 
-    ``decision`` is the most restrictive decision of the items. ``text`` is the
-    text to use for a single-string call: the input unchanged on allow, the
-    chain's rewrite on redact, ``None`` on deny. ``messages`` is ``None`` for a
-    single-string call.
+    ``decision`` is ``deny`` if any item denies or anything was refused, else
+    ``redact`` if any item redacts, else ``allow``. ``text`` is the text to use
+    for a single-string or tool call: the input unchanged on allow, the
+    chain's rewrite on redact, ``None`` on deny. ``messages`` is, for a list
+    of messages on allow or redact, copies of them with every redaction
+    written in; it is ``None`` otherwise.
 
     The items hold ``ChainResult``s, and a ``ChainResult`` holds the content it
-    checked, so a ``GuardResult`` is not safe to log as it is. ``to_dict`` is.
+    checked, so a ``GuardResult`` is not safe to log field by field. Its
+    ``repr`` leaves the content out, and ``to_dict`` is the record to log.
     """
 
     decision: Decision
     items: tuple[GuardItem, ...]
     skipped: tuple[Skipped, ...]
-    text: str | None
-    messages: tuple[Mapping[str, Any], ...] | None
+    text: str | None = field(repr=False)
+    messages: tuple[dict[str, Any], ...] | None = field(repr=False)
+    refused: tuple[Skipped, ...] = ()
 
     def __post_init__(self) -> None:
         # The record of a call must not change after the call reported it.
         object.__setattr__(self, "items", tuple(self.items))
         object.__setattr__(self, "skipped", tuple(self.skipped))
+        object.__setattr__(self, "refused", tuple(self.refused))
 
     def to_dict(self) -> dict[str, Any]:
         """The audit record of the call, JSON-safe, with no content in it.
 
-        ``{"decision", "items", "skipped"}``. Each item has ``slot``,
-        ``origin``, ``index``, ``part``, ``role`` and ``record``, which is
-        ``audit_record`` of its ``ChainResult``. Each skipped entry has
-        ``index``, ``part``, ``role`` and ``reason``. Every key is always
-        present. Neither ``text`` nor ``messages`` is in it, under any key.
+        ``{"decision", "items", "skipped", "refused"}``. Each item has
+        ``slot``, ``origin``, ``index``, ``part``, ``role`` and ``record``,
+        which is ``audit_record`` of its ``ChainResult``. Each skipped or
+        refused entry has ``index``, ``part``, ``role`` and ``reason``. Every
+        key is always present. Neither ``text`` nor ``messages`` is in it,
+        under any key.
 
         Raises ``ValueError`` where ``audit_record`` does, for a non-finite
         number in a result a chain did not produce.
@@ -121,23 +151,21 @@ class GuardResult:
                 }
                 for item in self.items
             ],
-            "skipped": [
-                {
-                    "index": entry.index,
-                    "part": entry.part,
-                    "role": entry.role,
-                    "reason": entry.reason,
-                }
-                for entry in self.skipped
-            ],
+            "skipped": [_entry(entry) for entry in self.skipped],
+            "refused": [_entry(entry) for entry in self.refused],
         }
+
+
+def _entry(entry: Skipped) -> dict[str, Any]:
+    return {"index": entry.index, "part": entry.part, "role": entry.role, "reason": entry.reason}
 
 
 class Blocked(Exception):
     """A ``Guard`` denied the text. ``.result`` is the ``GuardResult``.
 
     The message names the checks that denied and the finding types they
-    reported, or that a check failed. It never quotes the content, a span of
+    reported, or that a check failed, and each refused position by its index
+    and reason. It never quotes the content, a span of
     it, or a failed check's own exception message, and neither does ``repr``:
     an exception is the object most likely to be written to a log whole.
 
@@ -169,12 +197,24 @@ class Blocked(Exception):
                     reasons.append(f"{name} ({types})")
                 else:
                     reasons.append(name)
-        if not reasons:
-            return "denied"
-        return "denied by " + "; ".join(reasons)
+        refused = [_where(entry) + entry.reason for entry in self.result.refused]
+        shown = "denied"
+        if reasons:
+            shown += " by " + "; ".join(reasons)
+        if refused:
+            shown += ("; " if reasons else ": ") + "refused " + "; ".join(refused)
+        return shown
 
     def __repr__(self) -> str:
         return f"Blocked({str(self)!r})"
+
+
+def _where(entry: Skipped) -> str:
+    if entry.index is None:
+        return "the call: "
+    if entry.part is None:
+        return f"message {entry.index}: "
+    return f"message {entry.index} part {entry.part}: "
 
 
 def _one_of(value: object, allowed: tuple[str, ...], what: str) -> str:
@@ -200,6 +240,27 @@ def _text(value: object) -> str:
     return value
 
 
+def _name(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"name must be a str, not a {type(value).__name__}")
+    return value
+
+
+def _encodable(text: str) -> bool:
+    # `saw` hashes the UTF-8 bytes, and a lone surrogate has none. JSON can
+    # decode to one (`\udb40` alone), so it reaches here from a tool's
+    # arguments as easily as from a caller. The error is not kept: its
+    # `.object` is the content.
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+_SURROGATE = "text holds a lone surrogate"
+
+
 class Guard:
     """Checks text going in to a model and coming out of it, under one policy.
 
@@ -210,11 +271,13 @@ class Guard:
     raises ``GuardrailUnavailableError`` from the constructor and not from the
     first call.
 
-    ``check_system`` is stored for checking lists of messages; a single string
-    has no role, so it changes nothing here.
+    ``check_system`` decides whether ``system`` and ``developer`` messages in
+    a list of messages are checked (origin ``user``) or skipped. In an app the
+    developer wrote them; a gateway, where the caller writes them, sets it.
 
-    ``on_result`` is called once per call to ``check``, ``input`` or
-    ``output`` with ``GuardResult.to_dict()``, after the decision and before
+    ``on_result`` is called exactly once per call to any public method, however
+    many strings the call checked, with ``GuardResult.to_dict()``, after the
+    decision and before
     ``Blocked`` is raised, so a denied call is recorded too. **If it raises,
     the exception propagates out of the call and the text is not returned.** A
     guard that cannot record its decision does not pass text through; treat
@@ -298,7 +361,8 @@ class Guard:
         whatever the origin (default ``"model"``), and records the origin.
         Raises ``TypeError`` for text that is not a ``str`` and ``ValueError``
         for an unknown direction or origin, before anything is checked or
-        recorded.
+        recorded. Text holding a lone surrogate, which has no UTF-8 form to
+        hash, is a deny with one refused entry and no item.
         """
         content = _text(text)
         checked_direction = cast(Direction, _one_of(direction, _DIRECTIONS, "direction"))
@@ -306,29 +370,7 @@ class Guard:
             checked_origin: Origin = "user" if checked_direction == "input" else "model"
         else:
             checked_origin = cast(Origin, _one_of(origin, _ORIGINS, "origin"))
-        if checked_direction == "input":
-            chain = self._input[checked_origin]
-        else:
-            chain = self._output
-        outcome = chain.run(content, Context(direction=checked_direction, origin=checked_origin))
-        item = GuardItem(
-            slot=checked_direction,
-            origin=checked_origin,
-            index=None,
-            part=None,
-            role=None,
-            result=outcome,
-        )
-        result = GuardResult(
-            decision=outcome.decision,
-            items=(item,),
-            skipped=(),
-            text=None if outcome.decision == "deny" else outcome.content,
-            messages=None,
-        )
-        if self._on_result is not None:
-            self._on_result(result.to_dict())
-        return result
+        return self._single(checked_direction, checked_origin, content)
 
     def input(self, text: str, *, origin: Origin = "user") -> str:
         """The text to send to the model, redacted if needed. Raises ``Blocked`` on deny."""
@@ -341,6 +383,191 @@ class Guard:
     def output(self, text: str) -> str:
         """The model's text to use, redacted if needed. Raises ``Blocked`` on deny."""
         return _passed(self.check(text, direction="output", origin="model"))
+
+    def check_messages(self, messages: Sequence[Mapping[str, Any]]) -> GuardResult:
+        """Check every text in a list of chat messages. Never raises on a decision.
+
+        Roles map to origins: ``user`` to ``user``, ``tool`` and ``function``
+        to ``tool``, ``assistant`` to ``model`` (history going back into the
+        model), all in the input slot. ``system`` and ``developer`` are skipped
+        with reason ``"system"`` unless the guard was built with
+        ``check_system=True``. Tool-call arguments (OpenAI ``tool_calls`` and
+        ``function_call``, Anthropic ``tool_use``) run in the ``tool_call``
+        slot; Anthropic ``tool_result`` content runs with origin ``tool``.
+
+        A message with no usable role, or a shape that cannot be read, is
+        refused and denies the call. ``messages`` itself is never changed; on
+        allow or redact ``GuardResult.messages`` holds copies with each
+        redaction written in. Raises ``TypeError`` for anything that is not a
+        sequence of messages, a single message included.
+        """
+        walked = walk(messages, check_system=self._check_system)
+        items: list[GuardItem] = []
+        refused = [Skipped(*note) for note in walked.refused]
+        for position in walked.positions:
+            where = (position.index, position.part, position.role)
+            value = position.holder[position.key]
+            decoded = decode_arguments(value) if position.arguments else None
+            if isinstance(decoded, Refusal):
+                refused.append(Skipped(*where, decoded.reason))
+                continue
+            text = value if decoded is None else decoded.text
+            found = self._item(position.slot, position.origin, text, *where)
+            if isinstance(found, Skipped):
+                refused.append(found)
+                continue
+            items.append(found)
+            if found.result.decision != "redact":
+                continue
+            rewritten = (
+                found.result.content
+                if decoded is None
+                else self._arguments_after(found, decoded.form)
+            )
+            if isinstance(rewritten, Refusal):
+                refused.append(Skipped(*where, rewritten.reason))
+            else:
+                position.holder[position.key] = rewritten
+        return self._finish(
+            items,
+            [Skipped(*note) for note in walked.skipped],
+            refused,
+            text=None,
+            messages=tuple(walked.messages),
+        )
+
+    def messages(self, messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """The messages to send, redacted where needed. Raises ``Blocked`` on deny."""
+        result = self.check_messages(messages)
+        if result.decision == "deny" or result.messages is None:
+            raise Blocked(result)
+        return list(result.messages)
+
+    def check_tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> GuardResult:
+        """Check the arguments a model wrote for a tool. Never raises on a decision.
+
+        Runs the ``tool_call`` slot, direction ``output``, origin ``model``. A
+        mapping is checked as its JSON text; a string that parses as JSON is
+        checked as that value written out again, so a JSON escape reaches the
+        checks as the character it stands for; any other string is checked as
+        it is. Arguments that cannot be read faithfully (not JSON-safe, nested
+        too deeply, a key named twice, a lone surrogate) are refused.
+
+        A redact is a deny unless the policy's ``on_redact`` for ``tool_call``
+        is ``"rewrite"``; then ``text`` is the rewritten JSON, and a rewrite
+        that no longer parses where the original did is refused. On allow,
+        ``text`` is the string given, or a mapping's JSON text.
+
+        ``name`` is validated, not checked. Raises ``TypeError`` for a ``name``
+        that is not a ``str`` or ``arguments`` that are neither a ``str`` nor a
+        mapping.
+        """
+        _name(name)
+        if not isinstance(arguments, (str, Mapping)):
+            raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
+        decoded = decode_arguments(arguments)
+        if isinstance(decoded, Refusal):
+            return self._finish([], [], [Skipped(None, None, None, decoded.reason)], None, None)
+        found = self._item("tool_call", "model", decoded.text, None, None, None)
+        if isinstance(found, Skipped):
+            return self._finish([], [], [found], None, None)
+        if found.result.decision == "redact":
+            rewritten = self._arguments_after(found, decoded.form)
+            if isinstance(rewritten, Refusal):
+                refusal = Skipped(None, None, None, rewritten.reason)
+                return self._finish([found], [], [refusal], None, None)
+            return self._finish([found], [], [], found.result.content, None)
+        given = arguments if isinstance(arguments, str) else decoded.text
+        return self._finish([found], [], [], given, None)
+
+    def tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> str | Mapping[str, Any]:
+        """The arguments to run the tool with. Raises ``Blocked`` on deny.
+
+        On allow, ``arguments`` itself. On a rewrite, the rewritten JSON text
+        for a string, or a new ``dict`` for a mapping.
+        """
+        result = self.check_tool_call(name, arguments)
+        text = _passed(result)
+        if result.decision == "allow":
+            return arguments
+        if isinstance(arguments, str):
+            return text
+        return cast(dict[str, Any], json.loads(text))
+
+    def check_tool_result(self, name: str, text: str) -> GuardResult:
+        """Check what a tool returned, under the input list for origin ``tool``.
+
+        ``name`` is validated, not checked. Never raises on a decision.
+        """
+        _name(name)
+        return self._single("input", "tool", _text(text))
+
+    def tool_result(self, name: str, text: str) -> str:
+        """The tool's text to give the model, redacted if needed. Raises ``Blocked`` on deny."""
+        return _passed(self.check_tool_result(name, text))
+
+    # --- the two steps every method is made of ------------------------------------
+
+    def _item(
+        self,
+        slot: Slot,
+        origin: Origin,
+        text: str,
+        index: int | None,
+        part: int | None,
+        role: str | None,
+    ) -> GuardItem | Skipped:
+        """Run one slot's chain over one string: an item, or a refused entry."""
+        if not _encodable(text):
+            return Skipped(index, part, role, _SURROGATE)
+        if slot == "input":
+            outcome = self._input[origin].run(text, Context(direction="input", origin=origin))
+        else:
+            chain = self._tool_call if slot == "tool_call" else self._output
+            outcome = chain.run(text, Context(direction="output", origin=origin))
+        return GuardItem(
+            slot=slot, origin=origin, index=index, part=part, role=role, result=outcome
+        )
+
+    def _single(self, slot: Slot, origin: Origin, text: str) -> GuardResult:
+        found = self._item(slot, origin, text, None, None, None)
+        if isinstance(found, Skipped):
+            return self._finish([], [], [found], None, None)
+        return self._finish([found], [], [], found.result.content, None)
+
+    def _arguments_after(self, item: GuardItem, form: Literal["raw", "json", "mapping"]) -> object:
+        """Redacted tool-call arguments in their original form, or a ``Refusal``."""
+        if self._policy.tool_call_on_redact == "block":
+            names = sorted(
+                {v.provenance.detector for v in item.result.verdicts if v.decision == "redact"}
+            )
+            return Refusal(f"redaction blocked by policy ({', '.join(names)})")
+        return encode_rewrite(form, item.result.content)
+
+    def _finish(
+        self,
+        items: list[GuardItem],
+        skipped: list[Skipped],
+        refused: list[Skipped],
+        text: str | None,
+        messages: tuple[dict[str, Any], ...] | None,
+    ) -> GuardResult:
+        """Decide over every item, build the result, and record it once."""
+        decision: Decision = "deny" if refused else "allow"
+        for item in items:
+            decision = combine(decision, item.result.decision)
+        denied = decision == "deny"
+        result = GuardResult(
+            decision=decision,
+            items=tuple(items),
+            skipped=tuple(skipped),
+            text=None if denied else text,
+            messages=None if denied else messages,
+            refused=tuple(refused),
+        )
+        if self._on_result is not None:
+            self._on_result(result.to_dict())
+        return result
 
 
 def _passed(result: GuardResult) -> str:

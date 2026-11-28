@@ -260,8 +260,9 @@ def test_on_result_receives_one_json_safe_record_per_call() -> None:
 
     assert [record["decision"] for record in records] == ["allow", "allow", "redact", "deny"]
     for record in records:
-        assert list(record) == ["decision", "items", "skipped"]
+        assert list(record) == ["decision", "items", "skipped", "refused"]
         assert record["skipped"] == []
+        assert record["refused"] == []
         (item,) = record["items"]
         assert list(item) == RECORD_ITEM_KEYS
         written = json.dumps(record, allow_nan=False)
@@ -295,6 +296,7 @@ def test_to_dict_carries_every_key_and_no_content() -> None:
             }
         ],
         "skipped": [],
+        "refused": [],
     }
     assert "text" not in record
     assert "messages" not in record
