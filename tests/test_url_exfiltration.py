@@ -1519,3 +1519,67 @@ def test_a_split_this_check_does_not_join_is_a_miss_it_names(tail: str) -> None:
     """
     content = _IMG.format(tail)
     assert list(build("url-exfiltration").check(content, OUT).findings) == []
+
+
+def _storage_scope(address: str) -> str:
+    return f"{address}/20240101/auto/storage/goog4_request"
+
+
+_SIGNER_PARAMETERS = f"&Expires=1700000000&Signature={_SIGNATURE}"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"?a={_storage_scope('alice@corp.com')}&b={_storage_scope('bob@corp.com')}",
+        "?" + "&".join(f"a{i}={_storage_scope(f'user{i}@corp{i}.com')}" for i in range(5)),
+        (
+            f"?X-Goog-Credential={_storage_scope(_SERVICE)}"
+            f"&GoogleAccessId=alice@corp.com{_SIGNER_PARAMETERS}"
+        ),
+    ],
+    ids=["two-scopes", "five-scopes", "a-scope-and-a-signer"],
+)
+def test_the_signed_shapes_excuse_one_address_per_url(tail: str) -> None:
+    """Across the whole URL the exemptions excuse at most one distinct address.
+
+    Each scope and each signer excused its own, so five addresses of the
+    attacker's choosing passed in one URL, one per value. The documents said
+    one, and the code is held to the sentence now.
+
+    Mutation watched: the count of distinct addresses not consulted. Every
+    case FAILS.
+    """
+    content = _IMG.format(tail)
+    assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
+        "MARKDOWN_IMAGE_EXFIL"
+    ]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        (
+            f"?GoogleAccessId={_SERVICE}{_SIGNER_PARAMETERS}"
+            f"&X-Goog-Credential={_storage_scope(_SERVICE)}"
+        ),
+        f"?GoogleAccessId={_SERVICE}{_SIGNER_PARAMETERS}&to={_SERVICE}",
+        (
+            f"?GoogleAccessId={_SERVICE.replace('@', '%40')}{_SIGNER_PARAMETERS}"
+            f"&X-Goog-Credential={_storage_scope(_SERVICE)}"
+        ),
+    ],
+    ids=["one-address-twice", "the-signer-repeated-as-a-value", "one-address-escaped-once"],
+)
+def test_one_address_written_more_than_once_is_still_one(tail: str) -> None:
+    """The rule counts distinct addresses, as a reader sees them, not values.
+
+    The second is what the documents now state: the signer's own address
+    repeated as another query value is read as the signer and passes. In the
+    path, the userinfo or the host it is not excused and fires.
+
+    Mutation watched: addresses counted as written rather than through
+    `_as_read`. The last FAILS.
+    """
+    content = _IMG.format(tail)
+    assert list(build("url-exfiltration").check(content, OUT).findings) == []

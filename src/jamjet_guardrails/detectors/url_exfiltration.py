@@ -1116,7 +1116,7 @@ def _storage_signer(pieces: _Pieces) -> str | None:
     return signer
 
 
-def _signed(value: str, signer: str | None) -> list[str] | None:
+def _signed(value: str, signer: str | None, one_address: bool) -> list[str] | None:
     """What is left to read of a query value that is one signed-URL shape.
 
     ``None`` for every other value, which is then read whole like any
@@ -1151,8 +1151,14 @@ def _signed(value: str, signer: str | None) -> list[str] | None:
     - One who writes ``?GoogleAccessId=<address>&Expires=1&Signature=x``, or
       the address at the head of a `goog4_request` scope, carries that
       address, and nothing here can tell a person's from a service account's.
-      This is the widest of the three: one address per value, anybody's, for
-      the price of two parameters or four fields.
+      This is the widest of the three: one address per URL, anybody's, for the
+      price of two parameters or four fields. It was one per VALUE until a
+      second review carried five in one URL, so ``one_address`` now says
+      whether the whole URL holds a single distinct address in these shapes,
+      as `_excused_address` reads them, and where it holds more no address is
+      excused at all. The signer's own address repeated as another query value
+      is the same address and passes; in the path, the userinfo or the host
+      it is not excused anywhere.
     - One who writes a stolen JWT as a whole query value carries it, as long
       as its header and payload hold no personal data, credential or sentence.
       A session token and a playback token have the same shape.
@@ -1164,17 +1170,37 @@ def _signed(value: str, signer: str | None) -> list[str] | None:
     What it does NOT excuse, each of which still fires: a bare key id as a
     value (the older S3 form, `AWSAccessKeyId=` beside `Signature=`, is nothing
     but that and two names), an address under any other name or without the
-    other two parameters, a JWT in a path segment, in a fragment or beside
-    anything else in its value, and any of these under an encoding.
+    other two parameters, a second distinct address in either shape, a JWT in
+    a path segment, in a fragment or beside anything else in its value, and
+    any of these under an encoding.
     """
     plain = _as_read(value)
     if _CREDENTIAL_SCOPE.fullmatch(plain):
         first, *fields = plain.split("/")
-        return first.split("@") + fields if "@" in first else fields
+        if "@" not in first:
+            return fields
+        return first.split("@") + fields if one_address else None
     if _SECRET_BY_TYPE["JWT"].fullmatch(plain):
         return plain.split(".")
-    if signer is not None and value == signer:
+    if one_address and signer is not None and value == signer:
         return plain.split("@")
+    return None
+
+
+def _excused_address(value: str, signer: str | None) -> str | None:
+    """The address `_signed` would excuse in this query value, as a reader sees it.
+
+    The head of a `goog4_request` scope, or the value `_storage_signer` found.
+    Read through `_as_read` and compared with no case folding, so the same
+    address escaped once and written plainly is one address, and two that
+    differ in case are two, which fails closed.
+    """
+    plain = _as_read(value)
+    if _CREDENTIAL_SCOPE.fullmatch(plain):
+        first = plain.split("/", 1)[0]
+        return first if "@" in first else None
+    if signer is not None and value == signer:
+        return plain
     return None
 
 
@@ -1465,13 +1491,22 @@ class UrlExfiltrationGuardrail:
             # The signer is asked of the view the consumer resolves, the last
             # one, and excused in both: in the raw view of an HTML attribute
             # the other two names arrive as `amp;Expires` and `amp;Signature`.
-            signer = _storage_signer(_url_pieces(views[-1]))
-            for view in views:
-                pieces = _url_pieces(view)
+            # And the exemptions excuse at most one distinct address across the
+            # whole URL and every view of it, which `_signed` says the reason for.
+            every_view = [_url_pieces(view) for view in views]
+            signer = _storage_signer(every_view[-1])
+            addresses = {
+                address
+                for pieces in every_view
+                for value in pieces.values
+                if (address := _excused_address(value, signer)) is not None
+            }
+            one_address = len(addresses) <= 1
+            for view, pieces in zip(views, every_view):
                 said.update(dict.fromkeys(pieces.userinfo + pieces.segments + pieces.fields))
                 carried.update(dict.fromkeys(pieces.userinfo + pieces.segments + pieces.keys))
                 for value in pieces.values:
-                    parts = _signed(value, signer)
+                    parts = _signed(value, signer, one_address)
                     carried.update(dict.fromkeys([value] if parts is None else parts))
                 host.update(dict.fromkeys(pieces.labels))
                 joined.update(dict.fromkeys(_joined(view)))
