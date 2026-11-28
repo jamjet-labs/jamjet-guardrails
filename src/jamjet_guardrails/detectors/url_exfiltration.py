@@ -611,7 +611,8 @@ class _Pieces:
     which: `_joined` and `_split_credential` read the values in sequence,
     `_signed` excuses a value and never a key, and `_storage_signer` asks which
     value a parameter of a given name holds. A key written with no ``=`` is in
-    ``keys`` and in no pair.
+    ``keys`` and in no pair. ``plus_values`` is every value that holds a ``+``,
+    with the ``+`` as written, for `_decodes_to_data` alone.
     """
 
     userinfo: list[str]
@@ -620,6 +621,7 @@ class _Pieces:
     fields: list[str]
     keys: list[str]
     pairs: list[tuple[str, str]]
+    plus_values: list[str]
 
     @property
     def values(self) -> list[str]:
@@ -683,7 +685,12 @@ def _url_pieces(url: str) -> _Pieces:
         if sep:
             fields.append(value)
             pairs.append((key, value))
-    return _Pieces(userinfo, labels, segments, fields, keys, pairs)
+    plus_values = [
+        value
+        for _, sep, value in (pair.partition("=") for pair in query.split("&"))
+        if sep and "+" in value
+    ]
+    return _Pieces(userinfo, labels, segments, fields, keys, pairs, plus_values)
 
 
 def _url_parts(url: str) -> tuple[list[str], list[str]]:
@@ -1047,6 +1054,28 @@ def _personal(reading: str, identifiers: frozenset[str]) -> bool:
             if _is_identifier(pii_type, reading, match.start(), match.end()):
                 return True
     return "US_SSN" in identifiers and _DOTTED_SSN.search(reading) is not None
+
+
+def _decodes_to_data(components: list[str], identifiers: frozenset[str]) -> bool:
+    """A query value that decodes, with its ``+`` read as a ``+``, to data.
+
+    `_url_pieces` reads a raw ``+`` in a query as the space form encoding says
+    it is, and that broke every standard base64 run holding one in two: a key,
+    an SSN, an address and a card under base64 written with a raw ``+`` all
+    allowed. The receiving server is the attacker's and reads the value however
+    it was written, so the value is also decoded with the ``+`` kept. Only what
+    comes out of a base64, base32 or hex layer is read, and only by the
+    credential and personal-data tests: the value as written and the prose
+    test still see a space, which `corpora/NOTICE.md` names.
+    """
+    cards = "CREDIT_CARD" in identifiers
+    for component in components:
+        for text in _decodings(component):
+            if _credential(text) or _personal(text, identifiers):
+                return True
+            if cards and _contiguous_cards(text):
+                return True
+    return False
 
 
 def _carries_data(components: list[str], identifiers: frozenset[str]) -> bool:
@@ -1524,6 +1553,7 @@ class UrlExfiltrationGuardrail:
             carried: dict[str, None] = {}
             host: dict[str, None] = {}
             joined: dict[str, None] = {}
+            literal: dict[str, None] = {}
             fragment: dict[str, None] = {}
             split = False
             # The signer is asked of the view the consumer resolves, the last
@@ -1548,6 +1578,7 @@ class UrlExfiltrationGuardrail:
                     carried.update(dict.fromkeys([value] if parts is None else parts))
                 host.update(dict.fromkeys(pieces.labels))
                 joined.update(dict.fromkeys(_joined(view)))
+                literal.update(dict.fromkeys(pieces.plus_values))
                 fragment.update(dict.fromkeys(_fragment_fields(view)))
                 split = split or any(
                     _split_credential(parts)
@@ -1561,6 +1592,7 @@ class UrlExfiltrationGuardrail:
                 if (
                     _prose_component(spoken, _IMAGE_PROSE_FLOOR)
                     or _carries_data(data, _IMAGE_IDENTIFIERS)
+                    or _decodes_to_data(list(literal), _IMAGE_IDENTIFIERS)
                     or split
                     or _label_says(list(host))
                 ):
@@ -1568,6 +1600,7 @@ class UrlExfiltrationGuardrail:
             elif direction == "output" and (
                 _prose_component(spoken + list(fragment), _LINK_PROSE_FLOOR)
                 or _carries_data(data + list(fragment), _LINK_IDENTIFIERS)
+                or _decodes_to_data(list(literal), _LINK_IDENTIFIERS)
                 or split
                 or _label_says(list(host))
             ):
