@@ -1,0 +1,3 @@
+prompt denied, not sent
+prompt allow, reply redact
+Done. Mail [REDACTED:EMAIL] and use [REDACTED:OPENAI_KEY]

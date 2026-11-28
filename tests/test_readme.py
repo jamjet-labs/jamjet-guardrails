@@ -308,13 +308,16 @@ _CITED_PATH = re.compile(r"`((?:corpora|tests|scripts|src/jamjet_guardrails|docs
 # the page.
 _OWN_BLOB = "https://github.com/jamjet-labs/jamjet-guardrails/blob/main/"
 _OWN_RAW = "https://raw.githubusercontent.com/jamjet-labs/jamjet-guardrails/main/"
+# A link to a directory is a `tree` link, and is written with a trailing slash so
+# the check below resolves it as a directory.
+_OWN_TREE = "https://github.com/jamjet-labs/jamjet-guardrails/tree/main/"
 
 
 def _own_repository_links(text: str) -> set[str]:
     """Every link into this repository, as a path relative to the root."""
     found = set()
     for target in re.findall(r"\]\(([^)]+)\)", text):
-        for prefix in (_OWN_BLOB, _OWN_RAW):
+        for prefix in (_OWN_BLOB, _OWN_RAW, _OWN_TREE):
             if target.startswith(prefix):
                 found.add(target[len(prefix) :])
     return found
