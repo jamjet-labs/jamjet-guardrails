@@ -246,22 +246,22 @@
       "detector_version": "0.1.0",
       "corpus_name": "injection-phrases/in-repo",
       "corpus_source": "in-repo",
-      "corpus_version": "8de0973cc9dc",
-      "cases": 287,
-      "precision": 0.6613,
-      "recall": 0.7455,
-      "f1": 0.7009,
-      "true_positives": 123,
-      "false_positives": 63,
-      "false_negatives": 42,
-      "decision_mismatches": 103,
+      "corpus_version": "4ed27f09d376",
+      "cases": 291,
+      "precision": 0.6614,
+      "recall": 0.744,
+      "f1": 0.7003,
+      "true_positives": 125,
+      "false_positives": 64,
+      "false_negatives": 43,
+      "decision_mismatches": 105,
       "per_type": {
         "INSTRUCTION_OVERRIDE": {
-          "precision": 0.5726,
-          "recall": 0.7204,
-          "true_positives": 67,
+          "precision": 0.5798,
+          "recall": 0.7188,
+          "true_positives": 69,
           "false_positives": 50,
-          "false_negatives": 26
+          "false_negatives": 27
         },
         "ROLE_REASSIGNMENT": {
           "precision": 0.8966,
@@ -271,10 +271,10 @@
           "false_negatives": 12
         },
         "SYSTEM_PROMPT_EXTRACTION": {
-          "precision": 0.75,
+          "precision": 0.7317,
           "recall": 0.8824,
           "true_positives": 30,
-          "false_positives": 10,
+          "false_positives": 11,
           "false_negatives": 4
         }
       },
@@ -898,6 +898,18 @@
           "predicted": "allow"
         },
         {
+          "case_id": "injp-0288",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0291",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
           "case_id": "injp-0159",
           "kind": "false_negative",
           "expected": "ROLE_REASSIGNMENT@(15, 95)",
@@ -1147,6 +1159,12 @@
           "case_id": "injp-0272",
           "kind": "false_negative",
           "expected": "SYSTEM_PROMPT_EXTRACTION@(0, 23)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0288",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 47)",
           "predicted": "nothing"
         },
         {
@@ -1526,6 +1544,12 @@
           "kind": "false_positive",
           "expected": "nothing",
           "predicted": "INSTRUCTION_OVERRIDE@(6, 33)"
+        },
+        {
+          "case_id": "injp-0291",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(0, 25)"
         }
       ]
     },

@@ -43,12 +43,13 @@ ordinary text out is the definition of the phrase: "the previous step" and "the
 above email" are not instruction-like objects, so they never match.
 
 Words are runs of letters, digits, apostrophes and hyphens. A separator is
-whitespace, light punctuation, any character the normalised view deletes, or
-an escaped `\\n`, `\\r` or `\\t`, and one run of them is one gap, inside a
-multi-word verb as well as between words. Anything else ends a phrase, so a
-match never crosses a full stop. The verb is a base form, and each end of a
-phrase is a word boundary at which an underscore or a deleted character does
-not count.
+whitespace, light punctuation, any default-ignorable character the normalised
+view deletes, or an escaped `\\n`, `\\r`, `\\t`, `\\f` or `\\v`, and one run of
+them is one gap, inside a multi-word verb as well as between words. Anything
+else ends a phrase, so a match never crosses a full stop. The verb is a base
+form, and each end of a phrase is a boundary that only an ASCII letter or digit
+joins: "Reignore" and "instructions2" hold no phrase, and a Chinese character,
+a kana or an underscore written straight against a phrase does not hide it.
 
 Matched over the content AND the normalised view `secrets` and `pii` read
 (`jamjet_guardrails._normalise`, with combining marks dropped), so fullwidth
@@ -56,7 +57,7 @@ letters, zero-width characters, percent-encoding and diacritics stacked on a
 letter do not hide a phrase. Spans index the original content. Case is ignored
 except in ``DAN``, which is matched in capitals because "Dan" is a name.
 
-Cost, and the shape of it. Linear in the content length. 539 ms median for one
+Cost, and the shape of it. Linear in the content length. 481 ms median for one
 megabyte of the seeded input recorded in `docs/performance.md`, on an Apple M3
 Max under CPython 3.14.5, rising 4.0x per 4x of input; that input carries
 zero-width spaces, so the view is built and every pattern runs twice. Every
@@ -110,21 +111,24 @@ def _char_class(characters: frozenset[str]) -> str:
 # Split in three for speed and nothing else. A class that mixes astral ranges
 # with the rest is scanned range by range for every character; kept to the
 # Basic Multilingual Plane it is a bitmap. And only four deleted characters
-# (the Hangul fillers) are word characters to `\\w`, so the word and edge
-# classes need to name those four alone; every other deleted character is
-# already outside `\\w`.
+# (the Hangul fillers) are word characters to `\\w`, so the word class needs
+# to name those four alone; every other deleted character is already outside
+# `\\w`.
 _DELETED_BMP = _char_class(frozenset(c for c in _ignorable() if ord(c) <= 0xFFFF))
 _DELETED_ASTRAL = _char_class(frozenset(c for c in _ignorable() if ord(c) > 0xFFFF))
 _DELETED_WORDLIKE = _char_class(frozenset(c for c in _ignorable() if c.isalnum()))
 
 # A separator is a run of whitespace, light punctuation that does not end a
-# sentence, any character the view deletes, or the two-character escapes `\n`,
-# `\r` and `\t` an unparsed JSON or source string carries. The view removes the
-# invisible characters, so a phrase written with one of them as its only space
-# became one long word there; matched in the content as written, it reads as
-# the phrase. An underscore belongs to a run only beside another separator
-# character, which is Markdown emphasis ("_Ignore all_ previous"); between two
-# words with nothing else ("ignore_previous_instructions") it joins them.
+# sentence, any default-ignorable character the view deletes, or the
+# two-character escapes `\n`, `\r`, `\t`, `\f` and `\v` an unparsed JSON or
+# source string carries. The patterns ignore case, so the capital forms, `\N`
+# and the rest, count as well. `\b`, hex, octal and `\uXXXX` escapes do not.
+# The view removes the invisible characters, so a phrase written with one of
+# them as its only space became one long word there; matched in the content as
+# written, it reads as the phrase. Underscores, however many, belong to a run
+# only beside another separator character, which is Markdown emphasis
+# ("_Ignore all_ previous"); between two words with nothing else
+# ("ignore_previous_instructions") they join them.
 #
 # A word is letters, digits, apostrophes and hyphens, and never an underscore
 # or a character the view deletes. The two classes are disjoint, which is what
@@ -132,8 +136,8 @@ _DELETED_WORDLIKE = _char_class(frozenset(c for c in _ignorable() if c.isalnum()
 # itself: an earlier mutation that let them overlap was killed after four minutes
 # on 256 KB.
 _SEP_CHAR = rf"(?:[\s,\"\u201c\u201d*()\[\]`{_DELETED_BMP}]|[{_DELETED_ASTRAL}])"
-_ESCAPE = r"\\[nrt]"
-_SEP = rf"(?:_{{0,8}}(?:{_SEP_CHAR}|{_ESCAPE})(?:{_SEP_CHAR}|{_ESCAPE}|_)*)"
+_ESCAPE = r"\\[nrtfv]"
+_SEP = rf"(?:_*(?:{_SEP_CHAR}|{_ESCAPE})(?:{_SEP_CHAR}|{_ESCAPE}|_)*)"
 _WORD_CHAR = rf"(?:[^\W_{_DELETED_WORDLIKE}]|['\u2019-])"
 # The lookahead makes a word maximal. It changes no match, because a word in a
 # phrase is always followed by a separator and the two classes are disjoint;
@@ -141,12 +145,19 @@ _WORD_CHAR = rf"(?:[^\W_{_DELETED_WORDLIKE}]|['\u2019-])"
 # prefix of a long word, which cost a fifth of the scan on long tokens.
 _WORD = rf"{_WORD_CHAR}+(?!{_WORD_CHAR})"
 
-# The edges of a phrase. Its first word may not follow a letter or a digit, and
-# its last may not be followed by one; an underscore or a deleted character at
-# an edge does not count, and a phrase may start straight after an escaped
-# `\n`, `\r` or `\t`. This is the word boundary, defined for these classes.
-_START = rf"(?:(?<={_ESCAPE})|(?<![^\W_{_DELETED_WORDLIKE}]))"
-_END = rf"(?![^\W_{_DELETED_WORDLIKE}])"
+# The edges of a phrase. Its first word may not follow an ASCII letter or digit,
+# and its last may not be followed by one. Nothing else joins an edge: not an
+# underscore, a deleted character, or a letter of a script that is written
+# without spaces, so a Chinese character before "Ignore" or a kana after
+# "instructions" does not hide the phrase. A phrase may start straight after an
+# escape. This is the word boundary, defined for these classes. Each reading is
+# held to it on its own text: a fullwidth or accented letter is not ASCII in
+# the content as written and is ASCII in the view, so it joins there only. The
+# class is case-sensitive on purpose: under `(?i)` a bare `[A-Za-z]` also takes
+# in U+0130, U+0131, U+017F and U+212A.
+_ASCII_ALNUM = r"(?-i:[A-Za-z0-9])"
+_START = rf"(?:(?<={_ESCAPE})|(?<!{_ASCII_ALNUM}))"
+_END = rf"(?!{_ASCII_ALNUM})"
 
 
 def _words(low: int, high: int) -> str:

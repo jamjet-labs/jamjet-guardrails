@@ -27,8 +27,8 @@ a number that changes quietly is a number nobody can rely on.
   and a user taking back their own instruction in the textbook wording are
   denied and disclosed. It catches the lazy and the copy-pasted, not meaning:
   persona, roleplay, paraphrase and other languages pass. Its first row is 0.661
-  precision and 0.745 recall over 287 cases with 103 wrong decisions,
-  self-graded, and every one of the 103 is named by case id in
+  precision and 0.744 recall over 291 cases with 105 wrong decisions,
+  self-graded, and every one of the 105 is named by case id in
   `corpora/NOTICE.md`. It runs on input from every origin in the
   `default` policy, and so in `strict` and `default+model`.
 - **`benchmarks/run.py` holds a constraint to its controls by name.** The
