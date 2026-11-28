@@ -17,14 +17,20 @@ caller of ``check`` reads.
 
 Lists of messages are walked in ``_messages``; this module runs the chains,
 writes rewrites back and decides.
+
+Every checking method has an async twin (``ainput`` for ``input``) that runs the
+whole sync method in a worker thread, and ``Guard.wrap`` guards one function's
+first argument and its reply. Neither adds a check or changes a decision.
 """
 
 from __future__ import annotations
 
+import functools
+import inspect
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeVar, cast
 
 from jamjet_guardrails._arguments import Refusal, decode_arguments, encode_rewrite
 from jamjet_guardrails._messages import Slot, fresh, is_identifier, overwrite, type_name, walk
@@ -273,6 +279,10 @@ def _encodable(text: str) -> bool:
 
 _SURROGATE = "text holds a lone surrogate"
 
+_T = TypeVar("_T")
+
+_NO_FIRST = "the wrapped function was called with no first argument to check"
+
 
 class Guard:
     """Checks text going in to a model and coming out of it, under one policy.
@@ -297,7 +307,17 @@ class Guard:
     any exception from a ``Guard`` call as a deny.
 
     A ``Guard`` holds no per-call state, so one instance can serve many
-    threads at once.
+    threads at once, and the async twins rely on that: each one runs the whole
+    sync method, ``on_result`` included, in a worker thread of the running event
+    loop's default executor, so **the sink may be called off the event-loop
+    thread** and has to be safe to call from any thread. Do not change what you
+    passed in until the awaited call returns: the worker reads it. If the
+    awaiting task is cancelled the result is dropped, but a thread cannot be
+    stopped, so the check finishes and the sink is still called once.
+
+    Several threads run the same checks at once, so a check you register
+    (``ClassifierGuardrail`` scorers included) is called concurrently and has
+    to allow for it. The bundled checks do.
     """
 
     def __init__(
@@ -580,6 +600,161 @@ class Guard:
         """The tool's text to give the model, redacted if needed. Raises ``Blocked`` on deny."""
         return _passed(self.check_tool_result(name, text))
 
+    # --- async twins ---------------------------------------------------------------
+    #
+    # `a` + the name of a public checking method: the same parameters, the same
+    # result, the same exceptions (raised where the call is awaited), run through
+    # `_in_thread` so that threading happens in one place. A method added above
+    # needs a twin here; tests/test_guard_async.py fails until it has one.
+
+    async def acheck(
+        self,
+        text: str,
+        *,
+        direction: Direction = "input",
+        origin: Origin | None = None,
+    ) -> GuardResult:
+        """``check``, without blocking the event loop."""
+        return await self._in_thread(self.check, text, direction=direction, origin=origin)
+
+    async def ainput(self, text: str, *, origin: Origin = "user") -> str:
+        """``input``, without blocking the event loop."""
+        return await self._in_thread(self.input, text, origin=origin)
+
+    async def aoutput(self, text: str) -> str:
+        """``output``, without blocking the event loop."""
+        return await self._in_thread(self.output, text)
+
+    async def acheck_messages(self, messages: Sequence[Mapping[str, Any]]) -> GuardResult:
+        """``check_messages``, without blocking the event loop."""
+        return await self._in_thread(self.check_messages, messages)
+
+    async def amessages(self, messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """``messages``, without blocking the event loop."""
+        return await self._in_thread(self.messages, messages)
+
+    async def acheck_tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> GuardResult:
+        """``check_tool_call``, without blocking the event loop."""
+        return await self._in_thread(self.check_tool_call, name, arguments)
+
+    async def atool_call(
+        self, name: str, arguments: str | Mapping[str, Any]
+    ) -> str | Mapping[str, Any]:
+        """``tool_call``, without blocking the event loop."""
+        return await self._in_thread(self.tool_call, name, arguments)
+
+    async def acheck_tool_result(self, name: str, text: str) -> GuardResult:
+        """``check_tool_result``, without blocking the event loop."""
+        return await self._in_thread(self.check_tool_result, name, text)
+
+    async def atool_result(self, name: str, text: str) -> str:
+        """``tool_result``, without blocking the event loop."""
+        return await self._in_thread(self.tool_result, name, text)
+
+    @staticmethod
+    async def _in_thread(call: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+        """Run one public sync method, whole, in a worker thread, and wait for it.
+
+        ``asyncio`` is imported here and not at the top of the module: it pulls
+        in ``socket``, and a guard used only from sync code has never needed it.
+        """
+        import asyncio
+
+        return await asyncio.to_thread(call, *args, **kwargs)
+
+    # --- wrap ----------------------------------------------------------------------
+
+    def wrap(self, fn: Callable[..., Any]) -> Callable[..., Any]:
+        """``fn`` with its first argument checked going in and its reply coming out.
+
+            @guard.wrap
+            def ask(prompt: str) -> str: ...
+
+        or ``guard.wrap(ask)``, on a function or on a bound method such as
+        ``model.ask``. A decorator written inside a class body guards ``self``
+        and is refused at the first call; wrap the bound method instead.
+
+        **In.** The guarded argument is ``fn``'s first parameter, found whether
+        the call passes it by position or by keyword. A ``str`` goes through
+        ``input`` (origin ``user``), a ``list`` or ``tuple`` of messages through
+        ``messages``, and ``fn`` receives the REWRITTEN value: a redacted prompt,
+        or a fresh list of messages. Every other argument reaches ``fn`` as
+        given and is not checked. Anything else as the first argument, or a call
+        that gives none (a default is not a value the guard saw), is a
+        ``TypeError`` naming the type and never the value, raised before ``fn``
+        runs, as is a call that does not fit ``fn``'s signature.
+
+        **Out.** A ``str`` returned goes through ``output`` and the rewritten
+        text is what the caller gets. Any other return, ``None`` included, is a
+        ``TypeError`` naming its type: it is not passed through unchecked. ``fn``
+        HAS ALREADY RUN by then, with whatever effects it has.
+
+        ``Blocked`` from the input check propagates before ``fn`` is called, so
+        a denied prompt costs no call. ``Blocked`` from the output check
+        propagates after it.
+
+        An ``async def`` gives an ``async def`` (found with
+        ``inspect.iscoroutinefunction``, so a callable object whose ``__call__``
+        is a coroutine function is not, and ``guard.wrap(obj.__call__)`` is). It
+        checks through the async twins, so the event loop is not blocked, and
+        awaits ``fn`` on the loop, not in a thread. The refusals above are then
+        raised when it is awaited. If the task is cancelled during a check, ``fn``
+        is not called. A plain function's checks run on the calling thread, so
+        calling one from a coroutine blocks the loop; wrap an ``async def``, or
+        run the function in a thread.
+
+        Refused here, at wrap time, with ``TypeError``: something that is not
+        callable, a generator function or async generator function (streaming
+        is not supported), and a callable whose signature cannot be read.
+
+        ``functools.wraps`` metadata and ``__wrapped__`` are kept, so the
+        signature other tools see is ``fn``'s.
+        """
+        if not callable(fn):
+            raise TypeError(f"wrap needs a function, not a {type_name(fn)}")
+        if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+            raise TypeError(
+                "wrap does not guard a generator function or an async generator "
+                "function: streaming is not supported"
+            )
+        try:
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            raise TypeError(
+                f"wrap cannot read the signature of this {type_name(fn)}, so it "
+                "cannot find the first argument to check"
+            ) from None
+
+        if inspect.iscoroutinefunction(fn):
+
+            @functools.wraps(fn)
+            async def guarded_async(*args: Any, **kwargs: Any) -> Any:
+                bound, first, value = _bind_first(signature, args, kwargs)
+                if isinstance(value, str):
+                    checked: object = await self.ainput(value)
+                elif isinstance(value, (list, tuple)):
+                    checked = await self.amessages(value)
+                else:
+                    raise TypeError(_first_refusal(value))
+                call_args, call_kwargs = _with_first(bound, first, checked)
+                return await self.aoutput(_reply(await fn(*call_args, **call_kwargs)))
+
+            return guarded_async
+
+        @functools.wraps(fn)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            bound, first, value = _bind_first(signature, args, kwargs)
+            if isinstance(value, str):
+                checked: object = self.input(value)
+            elif isinstance(value, (list, tuple)):
+                checked = self.messages(value)
+            else:
+                raise TypeError(_first_refusal(value))
+            call_args, call_kwargs = _with_first(bound, first, checked)
+            return self.output(_reply(fn(*call_args, **call_kwargs)))
+
+        return guarded
+
     # --- the two steps every method is made of ------------------------------------
 
     def _item(
@@ -662,6 +837,55 @@ class Guard:
         if self._on_result is not None:
             self._on_result(result.to_dict())
         return result
+
+
+def _bind_first(
+    signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> tuple[inspect.BoundArguments, inspect.Parameter, object]:
+    """The call bound to ``fn``'s signature, its first parameter, and that parameter's argument.
+
+    Refuses a call that does not fit the signature, and one that gives the
+    first parameter nothing: with a default it would run unchecked, and with
+    ``**options`` or no parameter at all there is nothing to check.
+    """
+    bound = signature.bind(*args, **kwargs)
+    first = next(iter(signature.parameters.values()), None)
+    if first is None or first.kind is inspect.Parameter.VAR_KEYWORD:
+        raise TypeError(_NO_FIRST)
+    if first.name not in bound.arguments:
+        raise TypeError(_NO_FIRST)
+    value = bound.arguments[first.name]
+    if first.kind is inspect.Parameter.VAR_POSITIONAL:
+        if not value:
+            raise TypeError(_NO_FIRST)
+        value = value[0]
+    return bound, first, value
+
+
+def _with_first(
+    bound: inspect.BoundArguments, first: inspect.Parameter, replacement: object
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The arguments of the call, with the first parameter's argument replaced."""
+    if first.kind is inspect.Parameter.VAR_POSITIONAL:
+        bound.arguments[first.name] = (replacement, *bound.arguments[first.name][1:])
+    else:
+        bound.arguments[first.name] = replacement
+    return bound.args, bound.kwargs
+
+
+def _first_refusal(value: object) -> str:
+    return (
+        "the first argument of a wrapped function must be a str or a list of "
+        f"messages, not a {type_name(value)}"
+    )
+
+
+def _reply(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError(
+            f"a wrapped function must return a str, not a {type_name(value)}; it has already run"
+        )
+    return value
 
 
 def _passed(result: GuardResult) -> str:
