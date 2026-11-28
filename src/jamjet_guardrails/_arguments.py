@@ -85,8 +85,50 @@ def _dump(value: object) -> str | Refusal:
         return Refusal("arguments are not JSON-safe")
 
 
+def _shares(value: object) -> bool:
+    """True if a non-empty container is reached twice, other than around a cycle.
+
+    JSON cannot say that two places hold one object, and writing it out
+    repeats the object at every place, which doubles at every level of a
+    DAG. An empty container holds nothing to repeat, and ``()`` is one object
+    in Python wherever it appears. A cycle is left for ``_dump`` to name.
+    """
+    seen: set[int] = set()
+    open_: set[int] = set()
+    pending: list[tuple[object, bool]] = [(value, False)]
+    while pending:
+        node, leaving = pending.pop()
+        if leaving:
+            open_.discard(id(node))
+            continue
+        if isinstance(node, Mapping):
+            children = list(node.values())
+        elif isinstance(node, (list, tuple)):
+            children = list(node)
+        else:
+            continue
+        if not children:
+            continue
+        if id(node) in open_:
+            return False
+        if id(node) in seen:
+            return True
+        seen.add(id(node))
+        open_.add(id(node))
+        pending.append((node, True))
+        pending.extend((child, False) for child in children)
+    return False
+
+
 def decode_arguments(arguments: object) -> Arguments | Refusal:
     """The text to check for a ``str`` or ``Mapping`` of tool-call arguments."""
+    if not isinstance(arguments, str):
+        try:
+            shared = _shares(arguments)
+        except Exception:  # noqa: BLE001 - a mapping that cannot be read is not JSON
+            return Refusal("arguments are not JSON-safe")
+        if shared:
+            return Refusal("arguments share an object")
     if isinstance(arguments, str):
         value = _parse(arguments)
         if value is _NOT_JSON:

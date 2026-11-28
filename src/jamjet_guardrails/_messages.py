@@ -10,6 +10,11 @@ objects. Every position the walk reaches ends in exactly one of three lists:
   every text of a system message when system messages are not checked;
 - ``refused``: a shape the walk cannot read, which denies the whole call.
 
+The copy holds only what JSON holds: ``dict``, ``list``, exact ``str``,
+``int``, ``float`` and ``bool``, and ``None``. Anything else, under any key, is
+refused, as are a number that is not finite, a cycle, and nesting deeper than
+64 levels.
+
 Every key of every mapping is one of three kinds, and there is no fourth:
 
 1. A known text carrier, read with its own slot and origin. OpenAI chat
@@ -17,24 +22,30 @@ Every key of every mapping is one of three kinds, and there is no fourth:
    ``reasoning_content``; Responses ``function_call``, ``function_call_output``
    and ``reasoning`` items; Anthropic ``text``, ``thinking``, ``refusal``,
    ``tool_use``, ``tool_result`` and ``document`` parts, and citations.
-2. A key on the opaque table: ``OPAQUE_KEYS`` anywhere, and ``MEDIA_KEYS``
-   inside a part or source of a ``MEDIA_TYPES`` type. Never text, not checked,
-   no entry. A ``None``, ``bool``, ``int`` or ``float`` is opaque under any key.
+2. A key on the opaque table, in two tiers. Tier one is never read: a
+   signature, encrypted content, a media payload directly in a media part or
+   its ``source``, and encrypted thinking in text the model wrote. Tier two,
+   labels such as ids, types and statuses, and every string under
+   ``cache_control``, is passed over only when the value is identifier-shaped
+   or a scalar; any other value is read like case 3.
 3. Anything else. Every string under it, through mappings and lists, is checked
-   as text: under a message, with that role's origin; under ``arguments`` or
-   ``input`` of a tool call, in the ``tool_call`` slot; under a role-less item
+   as text: under a message, with that role's origin; under a role-less item
    or a result-like part, with origin ``tool``. A shape this module has never
    seen is checked, not skipped and not refused.
 
-A ``name`` (of a message or a tool) and a mapping key are not text when they
-are a plain identifier; any other is checked where it stands. A key's
-redaction cannot be written back, so it is refused.
+Call text (the arguments, input and name of a tool call) runs in the
+``tool_call`` slot only in a message the model wrote: an assistant message or
+a role-less call item. Anywhere else it runs in the input slot, with the origin
+its position has, so text a user wrote does not get the tool-call lists by
+looking like a call.
 
-What is refused: a message that is not a mapping, a role-less item with no
-usable type, an unknown role, a known carrier holding a type it cannot hold,
-a value that is not JSON-like where text may sit, nesting deeper than 64
-levels, and a cycle. A shared object is walked once per slot and origin, so a
-walk is linear in the size of the copy.
+A ``name`` and a mapping key are not text when they are a plain identifier;
+any other is checked where it stands. A key's redaction cannot be written
+back, so it is refused.
+
+A shared object is walked once per context, so a walk is linear in the size
+of the copy; a visit that reads less than the generic rule (a media source, a
+settings tree) never stands in for one that reads more.
 
 No reason this module writes quotes content. A role or a part type is named
 only when it is a short plain identifier; anything else is described by its
@@ -45,7 +56,7 @@ its position in its mapping, otherwise.
 
 from __future__ import annotations
 
-import copy
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -63,30 +74,17 @@ Note = tuple[int | None, int | None, str | None, str, str | None]
 
 # --- what is not text -------------------------------------------------------------
 #
-# The one table. A key added here is never checked anywhere, so
-# tests/test_guard_messages.py pins these four entries exactly.
+# The one table, in two tiers. Every entry reads less text, so
+# tests/test_guard_messages.py pins them all exactly.
 
+# Tier one: never read as text.
 #: Keys whose value is never text, wherever they sit.
-OPAQUE_KEYS = frozenset(
-    {
-        "role",
-        "type",
-        "id",
-        "tool_call_id",
-        "call_id",
-        "tool_use_id",
-        "status",
-        "index",
-        "signature",
-        "encrypted_content",
-        "cache_control",
-        "is_error",
-        "phase",
-    }
-)
-#: Keys holding a media payload: opaque inside a part or source of a media type.
-MEDIA_KEYS = frozenset({"data", "url", "file_id", "media_type", "detail", "format"})
-#: Part and source types that hold an image, audio, video or a file.
+OPAQUE_KEYS = frozenset({"signature", "encrypted_content"})
+#: Media payload keys: never text directly in a media part or in its source.
+MEDIA_KEYS = frozenset({"data", "url", "file_id"})
+#: The keys of a media part whose mapping is its source.
+MEDIA_SOURCES = ("source",)
+#: Part types that hold an image, audio, video or a file.
 MEDIA_TYPES = frozenset(
     {
         "image",
@@ -101,15 +99,39 @@ MEDIA_TYPES = frozenset(
         "input_file",
     }
 )
-#: Known parts whose payload key is opaque, listed in ``skipped`` with the type.
-#: Encrypted thinking, opaque like a ``signature``; kept as it was walked before.
+#: A known part's payload key, never text in a message the model wrote (an
+#: assistant message or a reasoning item), where the part is listed as skipped.
 OPAQUE_PARTS: Mapping[str, str] = {"redacted_thinking": "data"}
+
+# Tier two: passed over only when identifier-shaped or a scalar.
+#: Label keys: their value is text unless it is identifier-shaped or a scalar.
+LABEL_KEYS = frozenset(
+    {
+        "role",
+        "type",
+        "id",
+        "tool_call_id",
+        "call_id",
+        "tool_use_id",
+        "status",
+        "phase",
+        "index",
+        "is_error",
+        "media_type",
+        "detail",
+        "format",
+    }
+)
+#: Settings trees: every string anywhere under them is held to the label rule.
+LABEL_TREES = frozenset({"cache_control"})
+LABEL_LENGTH = 256
 
 MAX_LEVELS = 64
 
 _PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 # A tool name, a message name or a key that is a plain identifier is not text.
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
+_LABEL = re.compile(rf"[A-Za-z0-9_.:/-]{{1,{LABEL_LENGTH}}}")
 # A key a `field` path names as itself. Narrower than an identifier: a `.`,
 # `:` or `/` in a key would make two paths read alike.
 _PATH_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
@@ -133,6 +155,7 @@ _RESULT_SUFFIXES = ("_result", "_output")
 _CALL_SUFFIXES = ("_call", "_tool_use")
 _CALL_KEYS = ("arguments", "input")
 _TOO_DEEP = f"nests deeper than {MAX_LEVELS} levels"
+_NOT_FINITE = "holds a number that is not finite"
 
 
 def plain(value: object) -> str | None:
@@ -147,14 +170,16 @@ def is_identifier(value: object) -> bool:
     return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
 
 
+def _is_label(value: object) -> bool:
+    return type(value) is str and _LABEL.fullmatch(value) is not None
+
+
 def type_name(value: object) -> str:
     """The type of ``value``, read without running its code, or ``object``."""
     return plain(_TYPE_NAME(type(value))) or "object"
 
 
 # --- the copy ---------------------------------------------------------------------
-
-_IMMUTABLE = (str, int, float, bool, type(None))
 
 
 class _Unreadable(Exception):
@@ -163,26 +188,53 @@ class _Unreadable(Exception):
         self.reason = reason
 
 
+def _number(value: object) -> object:
+    """An exact ``bool``, ``int`` or ``float``, or ``None`` passed through.
+
+    A subclass is read through the base type, never its own ``__str__``, so
+    the copy's text is the number's. ``bool`` first: it is an ``int`` too.
+    """
+    if value is None or type(value) is bool:
+        return value
+    if isinstance(value, int):
+        return int.__int__(value)
+    number = float.__float__(value)  # type: ignore[arg-type]
+    if not math.isfinite(number):
+        raise _Unreadable(_NOT_FINITE)
+    return number
+
+
+def _key(name: object) -> object:
+    if isinstance(name, str):
+        return str.__str__(name)
+    if name is None or isinstance(name, (bool, int, float)):
+        return _number(name)
+    raise _Unreadable(f"holds a key JSON cannot hold, a {type_name(name)}")
+
+
 class _Copy:
-    """Deep copies in which every mapping is a ``dict`` and every list or tuple a ``list``.
+    """Copies in which every mapping is a ``dict`` and every list or tuple a ``list``.
 
     So every place a rewrite is written to can take it. A ``str`` subclass
     (an SDK enum, for one) becomes the plain ``str`` it holds, read with
     ``str.__str__`` and not ``str()``: ``str()`` of a str-mixin ``Enum`` is
-    ``"Role.USER"``, while what it sends is ``"user"``. So the walk reads
-    only exact strings, and what it checked is what it returns.
+    ``"Role.USER"``, while what it sends is ``"user"``. A number becomes an
+    exact one. So the walk reads only exact values, and what it checked is
+    what it returns.
 
-    One ``_Copy`` serves a whole call. An object reached twice is copied once,
-    and the memo keeps every original alive, as ``copy.deepcopy`` does: a
-    mapping that builds its values fresh on each read would otherwise free
-    them, and a later value reusing the id would be given an earlier copy. A
-    cycle, or nesting deeper than ``MAX_LEVELS`` counted through objects
-    already copied, is refused, so the walk and any later copy of the copy
-    recurse at most that far.
+    Only what JSON holds is copied; any other object, under any key, is
+    refused, so nothing enters the memo without passing the checks here. One
+    ``_Copy`` serves a whole call. An object reached twice is copied once,
+    and every original is kept alive: a mapping that builds its values fresh
+    on each read would otherwise free them, and a later value reusing the id
+    would be given an earlier copy. A cycle, or nesting deeper than
+    ``MAX_LEVELS`` counted through objects already copied, is refused, as is
+    an object whose copy failed in an earlier message.
     """
 
     def __init__(self) -> None:
         self.memo: dict[int, Any] = {}
+        self.kept: list[object] = []
         self.levels: dict[int, int] = {}
         self.open: set[int] = set()
 
@@ -196,14 +248,16 @@ class _Copy:
         """The copy, and how many levels of containers it holds at and below it."""
         if isinstance(value, str):
             return str.__str__(value), 0
-        if type(value) in _IMMUTABLE:
-            return value, 0
+        if value is None or isinstance(value, (bool, int, float)):
+            return _number(value), 0
         key = id(value)
         if key in self.open:
             raise _Unreadable("holds a cycle")
         if key in self.memo:
             found = self.memo[key]
-            below = self.levels.get(id(found), 0)
+            below = self.levels.get(id(found))
+            if below is None:
+                raise _Unreadable("holds an object that could not be read")
             if level + below - 1 > MAX_LEVELS:
                 raise _Unreadable(_TOO_DEEP)
             return found, below
@@ -215,7 +269,7 @@ class _Copy:
             below = 0
             for name, item in value.items():
                 copied, levels = self._copy(item, level + 1)
-                as_dict[str.__str__(name) if isinstance(name, str) else name] = copied
+                as_dict[_key(name)] = copied
                 below = max(below, levels)
             return as_dict, self._finish(value, as_dict, below)
         if isinstance(value, (list, tuple)):
@@ -229,11 +283,11 @@ class _Copy:
                 as_list.append(copied)
                 below = max(below, levels)
             return as_list, self._finish(value, as_list, below)
-        return copy.deepcopy(value, self.memo), 0
+        raise _Unreadable(f"holds a value JSON cannot hold, a {type_name(value)}")
 
     def _start(self, value: object, copied: object) -> None:
         self.memo[id(value)] = copied
-        self.memo.setdefault(id(self.memo), []).append(value)
+        self.kept.append(value)
         self.open.add(id(value))
 
     def _finish(self, value: object, copied: object, below: int) -> int:
@@ -245,28 +299,59 @@ class _Copy:
 def fresh(messages: Sequence[Any]) -> list[Any]:
     """New containers over the same leaves, sharing kept, for ``Guard.messages``.
 
-    The copy ``walk`` made has no cycle and is at most ``MAX_LEVELS`` deep, so
-    this recurses at most that far and cannot fail.
+    Iterative, so it cannot run out of stack however little the caller left.
     """
     memo: dict[int, Any] = {}
+    pending: list[tuple[Any, Any]] = []
 
-    def again(value: Any) -> Any:
-        if type(value) is dict:
-            if id(value) not in memo:
-                copied: dict[Any, Any] = {}
-                memo[id(value)] = copied
-                for key, item in value.items():
-                    copied[key] = again(item)
-            return memo[id(value)]
-        if type(value) is list:
-            if id(value) not in memo:
-                listed: list[Any] = []
-                memo[id(value)] = listed
-                listed.extend(again(item) for item in value)
-            return memo[id(value)]
-        return value
+    def shell(value: Any) -> Any:
+        if type(value) is not dict and type(value) is not list:
+            return value
+        if id(value) not in memo:
+            memo[id(value)] = {} if type(value) is dict else []
+            pending.append((value, memo[id(value)]))
+        return memo[id(value)]
 
-    return [again(message) for message in messages]
+    copies = [shell(message) for message in messages]
+    while pending:
+        source, target = pending.pop()
+        if type(source) is dict:
+            for key, item in source.items():
+                target[key] = shell(item)
+        else:
+            target.extend(shell(item) for item in source)
+    return copies
+
+
+def overwrite(old: Any, new: Any) -> bool:
+    """Write ``new``'s strings into ``old`` in place, keeping every container.
+
+    So a rewrite reaches every holder of a shared object, and no position is
+    left writing into a container nothing holds any more. False, and nothing
+    written, when the two differ in anything but string content.
+    """
+    writes: list[tuple[Any, Any, str]] = []
+    pending = [(old, new)]
+    while pending:
+        before, after = pending.pop()
+        pairs: list[tuple[Any, Any, Any, Any]]
+        if type(before) is dict and type(after) is dict and list(before) == list(after):
+            pairs = [(before, key, before[key], after[key]) for key in before]
+        elif type(before) is list and type(after) is list and len(before) == len(after):
+            pairs = [(before, i, before[i], after[i]) for i in range(len(before))]
+        else:
+            return False
+        for holder, key, was, now in pairs:
+            if type(was) is str and type(now) is str:
+                if was != now:
+                    writes.append((holder, key, now))
+            elif type(was) is dict or type(was) is list:
+                pending.append((was, now))
+            elif type(was) is not type(now) or was != now:
+                return False
+    for holder, key, text in writes:
+        holder[key] = text
+    return True
 
 
 # --- the walk ---------------------------------------------------------------------
@@ -347,13 +432,17 @@ class _Ctx(NamedTuple):
     origin: Origin
     # False inside a system message when system messages are not checked.
     checked: bool
-    # Inside a media part or source, where `MEDIA_KEYS` are opaque.
-    media: bool
     # Inside a tool call, where `arguments` and `input` are its arguments.
     call: bool
     # Inside a tool_result, function_call_output, reasoning item or document,
     # where a tool_use or tool_result part is refused.
     inside: str | None
+    # In a message the model wrote (assistant, or a role-less call item):
+    # call text runs in the tool_call slot. Anywhere else, in the input slot.
+    by_model: bool
+    # In an assistant message or a reasoning item, where encrypted thinking
+    # (`OPAQUE_PARTS`) is opaque.
+    thinking: bool
 
 
 def _join(path: str, name: str) -> str:
@@ -367,7 +456,10 @@ def _step(path: str, key: object, ordinal: int) -> str:
 
 
 def _tool(ctx: _Ctx) -> _Ctx:
-    return ctx._replace(slot="tool_call", origin="model")
+    """The context for call text: the tool_call slot only for the model's own."""
+    if ctx.by_model:
+        return ctx._replace(slot="tool_call", origin="model")
+    return ctx._replace(slot="input")
 
 
 # The keys each handler reads itself; `_sweep` reads every other key.
@@ -375,15 +467,20 @@ _MESSAGE = frozenset({"content", "tool_calls", "function_call", "refusal", "reas
 _CITED_KEYS = ("citations", "annotations")
 _CITED = frozenset(_CITED_KEYS)
 _ARGUMENTS = frozenset({"arguments"})
+_SOURCES = frozenset(MEDIA_SOURCES)
 _NONE: frozenset[str] = frozenset()
+# How a container is read, part of its visited key: a visit that reads less
+# than the generic walk (a media source, a settings tree) never stands in for it.
+How = Literal["walk", "media", "labels"]
 
 
 class _Walker:
     def __init__(self, found: Walk, check_system: bool) -> None:
         self.found = found
         self.check_system = check_system
-        # (id of a container in the copy, context): the copy keeps the ids alive.
-        self.seen: set[tuple[int, _Ctx]] = set()
+        # (id of a container in the copy, context, how it is read): the copy
+        # keeps the ids alive.
+        self.seen: set[tuple[int, _Ctx, How]] = set()
         # Ids of the messages walked as messages. Kept apart from `seen`: a
         # message also reached as a value inside another was read there by
         # the generic rule, where `tool_calls` is not a call, so that visit
@@ -416,7 +513,8 @@ class _Walker:
             return
         self.role = role
         checked = role not in _SYSTEM or self.check_system
-        ctx = _Ctx("input", _ORIGIN_OF[role], checked, False, False, None)
+        by_model = role == "assistant"
+        ctx = _Ctx("input", _ORIGIN_OF[role], checked, False, None, by_model, by_model)
         self._text_or_parts(None, "content", message, "content", ctx, "content")
         self._tool_calls(message, ctx)
         model = ctx._replace(origin="model")
@@ -435,7 +533,8 @@ class _Walker:
         if kind is None or kind == "message":
             self._refuse(None, "no role", None)
             return
-        ctx = _Ctx("input", "tool", True, False, False, None)
+        by_model = kind == "function_call" or kind.endswith(_CALL_SUFFIXES)
+        ctx = _Ctx("input", "tool", True, False, None, by_model, kind == "reasoning")
         if kind == "function_call":
             ctx = ctx._replace(call=True)
             self._arguments(None, "arguments", item, "arguments", ctx, "arguments are")
@@ -507,15 +606,17 @@ class _Walker:
         if not entered and not self._enter(value, ctx):
             return
         kind = plain(value.get("type"))
-        if kind in MEDIA_TYPES and not ctx.media:
-            # Listed once, at the part: its source is part of the same media.
-            self._skip(part, kind, where)
-            ctx = ctx._replace(media=True)
         if kind in ("tool_result", "tool_use") and ctx.inside is not None:
             self._refuse(part, f"{kind} inside a {ctx.inside}", where)
             return
         claimed: frozenset[str] = _NONE
-        if kind == "tool_result":
+        media = False
+        if kind in MEDIA_TYPES:
+            # Opaque only for its own media keys and its source's.
+            self._skip(part, kind, where)
+            self._sources(part, where, value, ctx)
+            claimed, media = _SOURCES, True
+        elif kind == "tool_result":
             inner = ctx._replace(origin="tool", inside=kind)
             content = _join(where, "content")
             self._text_or_parts(part, content, value, "content", inner, "tool_result content")
@@ -533,7 +634,7 @@ class _Walker:
                 part, _join(where, kind), value, kind, model, f"{kind} part whose {kind}"
             )
             claimed = frozenset({kind})
-        elif kind is not None and kind in OPAQUE_PARTS:
+        elif kind is not None and kind in OPAQUE_PARTS and ctx.thinking:
             self._skip(part, kind, where)
             claimed = frozenset({OPAQUE_PARTS[kind]})
         elif kind == "document":
@@ -545,7 +646,18 @@ class _Walker:
             if kind.endswith(_CALL_SUFFIXES):
                 ctx = ctx._replace(call=True)
         self._citations(part, where, value, ctx)
-        self._sweep(part, where, value, ctx, claimed | _CITED)
+        self._sweep(part, where, value, ctx, claimed | _CITED, media)
+
+    def _sources(self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx) -> None:
+        """A media part's source: its media keys are opaque, nothing below them is."""
+        for key in MEDIA_SOURCES:
+            source = value.get(key)
+            at = _join(where, key)
+            if type(source) is dict:
+                if self._enter(source, ctx, "media"):
+                    self._sweep(part, at, source, ctx, _NONE, media=True)
+            else:
+                self._value(part, at, value, key, source, ctx)
 
     def _document(self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx) -> None:
         retrieved = ctx._replace(origin="retrieved")
@@ -573,10 +685,9 @@ class _Walker:
                     self._text_or_parts(part, content, source, "content", inner, what)
                 self._sweep(part, at, source, retrieved, frozenset({"content"}))
         elif kind in _OPAQUE_SOURCES:
-            media = retrieved._replace(media=True)
-            if self._enter(source, media):
+            if self._enter(source, retrieved, "media"):
                 self._skip(part, f"{kind} document", at)
-                self._sweep(part, at, source, media, _NONE)
+                self._sweep(part, at, source, retrieved, _NONE, media=True)
         else:
             self._dict(part, at, source, retrieved)
 
@@ -657,19 +768,26 @@ class _Walker:
         holder: dict[Any, Any],
         ctx: _Ctx,
         claimed: frozenset[str],
+        media: bool = False,
     ) -> None:
-        """Every key a handler did not read: opaque, or checked generically."""
+        """Every key a handler did not read: opaque, a label, or checked generically.
+
+        ``media`` makes ``MEDIA_KEYS`` of this mapping opaque, and of no other.
+        The copy holds only JSON keys: a str, a number, a bool or None.
+        """
         for ordinal, (key, value) in enumerate(holder.items()):
             if key in claimed:
                 continue
             at = _step(where, key, ordinal)
             if type(key) is str:
-                if key in OPAQUE_KEYS or (ctx.media and key in MEDIA_KEYS):
+                if key in OPAQUE_KEYS or (media and key in MEDIA_KEYS):
                     continue
                 if not is_identifier(key):
                     self._text(part, f"{at}(key)", holder, key, ctx, "key")
-            elif not (key is None or isinstance(key, (int, float))):
-                self._refuse(part, f"a key is a {type_name(key)}", at)
+            if key in LABEL_TREES:
+                self._labels(part, at, holder, key, value, ctx)
+                continue
+            if key in LABEL_KEYS and _is_label(value):
                 continue
             if key == "name" and is_identifier(value):
                 continue
@@ -697,27 +815,47 @@ class _Walker:
                 for number, each in enumerate(value):
                     self._value(part, f"{where}[{number}]", value, number, each, ctx)
         else:
+            # Unreachable, since the copy holds only JSON values; kept closed.
             self._refuse(part, f"a {type_name(value)} where text may sit", where)
+
+    def _labels(
+        self, part: int | None, where: str, holder: Any, key: Any, value: object, ctx: _Ctx
+    ) -> None:
+        """A settings tree such as ``cache_control``: every string under the label rule."""
+        if type(value) is str:
+            if not _is_label(value):
+                self._text(part, where, holder, key, ctx)
+        elif type(value) is dict:
+            if self._enter(value, ctx, "labels"):
+                for ordinal, (name, item) in enumerate(value.items()):
+                    at = _step(where, name, ordinal)
+                    if type(name) is str and not is_identifier(name):
+                        self._text(part, f"{at}(key)", value, name, ctx, "key")
+                    self._labels(part, at, value, name, item, ctx)
+        elif type(value) is list and self._enter(value, ctx, "labels"):
+            for number, item in enumerate(value):
+                self._labels(part, f"{where}[{number}]", value, number, item, ctx)
 
     # --- entries ------------------------------------------------------------------
 
-    def _enter(self, container: object, ctx: _Ctx) -> bool:
-        """False if ``container`` was already walked in this context.
+    def _enter(self, container: object, ctx: _Ctx, how: How = "walk") -> bool:
+        """False if ``container`` was already read this way in this context.
 
-        A shared object is checked once per slot and origin, not once overall:
-        the policy's lists differ by origin.
+        A shared object is checked once per context, not once overall: the
+        policy's lists differ by origin and slot.
         """
-        seen = (id(container), ctx)
+        seen = (id(container), ctx, how)
         if seen in self.seen:
             return False
         self.seen.add(seen)
         return True
 
     def _refuse(self, part: int | None, reason: str, where: str | None) -> None:
-        self.found.refused.append((self.index, part, self.role, reason, where))
+        # A whole message or item is placed by its index alone: no field.
+        self.found.refused.append((self.index, part, self.role, reason, where or None))
 
     def _skip(self, part: int | None, reason: str, where: str | None) -> None:
-        self.found.skipped.append((self.index, part, self.role, reason, where))
+        self.found.skipped.append((self.index, part, self.role, reason, where or None))
 
     def _text(
         self, part: int | None, where: str, holder: Any, key: Any, ctx: _Ctx, kind: Kind = "text"

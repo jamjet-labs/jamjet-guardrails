@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from jamjet_guardrails._arguments import Refusal, decode_arguments, encode_rewrite
-from jamjet_guardrails._messages import Slot, fresh, is_identifier, type_name, walk
+from jamjet_guardrails._messages import Slot, fresh, is_identifier, overwrite, type_name, walk
 from jamjet_guardrails.audit import audit_record
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.errors import GuardrailUnavailableError
@@ -404,23 +404,35 @@ class Guard:
         to ``tool``, ``assistant`` to ``model`` (history going back into the
         model), all in the input slot. ``system`` and ``developer`` are skipped
         with reason ``"system"`` unless the guard was built with
-        ``check_system=True``. Tool-call arguments (OpenAI ``tool_calls`` and
+        ``check_system=True``. Tool-call text (OpenAI ``tool_calls`` and
         ``function_call``, Responses ``function_call`` items, Anthropic
-        ``tool_use``) run in the ``tool_call`` slot. Tool output (Anthropic
+        ``tool_use``, and any part or item whose type ends in ``_call`` or
+        ``_tool_use``) runs in the ``tool_call`` slot only in a message the
+        model wrote: an assistant message or a role-less call item. In any
+        other message it runs in the input slot with the origin of its
+        position, its arguments decoded the same way. Tool output (Anthropic
         ``tool_result``, Responses ``function_call_output``, and any part or
         item whose type ends in ``_result`` or ``_output``) runs with origin
         ``tool``; refusals, thinking and reasoning with origin ``model``;
         documents and citations with origin ``retrieved``.
 
-        Every key is a known text carrier, on the short opaque table (ids,
-        types, signatures, encrypted content, cache settings, and media
-        payloads inside a media part), or checked generically: every string
-        under a key, part type or item type this guard does not know is
-        checked as text, so no shape passes unread. A ``name`` or a key that
-        is a plain identifier is not checked; any other is. Media parts and
-        unchecked system messages are listed in ``skipped``. A message with no
-        usable role or item type, a known field of the wrong type, nesting
-        deeper than 64 levels or a cycle is refused and denies the call.
+        Every key is a known text carrier, on the short opaque table, or
+        checked generically: every string under a key, part type or item type
+        this guard does not know is checked as text, so no shape passes
+        unread. The table has two tiers. Never read: signatures, encrypted
+        content, a media part's own ``data``, ``url`` and ``file_id`` and its
+        ``source``'s, and encrypted thinking in an assistant message or a
+        reasoning item. Read only when not identifier-shaped: labels such as
+        ids, types and statuses, and every string under ``cache_control``. A
+        ``name`` or a key that is a plain identifier is not checked; any other
+        is. Media parts and unchecked system messages are listed in
+        ``skipped``. A value JSON cannot hold (bytes, a set, any other
+        object), a number that is not finite, a message with no usable role
+        or item type, a known field of the wrong type, nesting deeper than 64
+        levels and a cycle are refused and deny the call. Mapping arguments
+        that hold one object twice are refused. A rewrite of mapping
+        arguments is written into the copy in place, so every holder of a
+        shared object sees it; one that changes their shape is refused.
         ``messages`` itself is never changed; on allow or redact
         ``GuardResult.messages`` holds copies with each redaction written in.
         Raises ``TypeError`` for anything that is not a sequence of messages,
@@ -444,16 +456,25 @@ class Guard:
             items.append(found)
             if found.result.decision != "redact":
                 continue
+            # Encoded by what the text is; `on_redact` applies by slot.
             rewritten: object
+            content = found.result.content
             if position.kind == "key":
                 rewritten = Refusal("a redacted key cannot be written back")
             elif position.slot == "tool_call":
-                form = "raw" if decoded is None else decoded.form
-                rewritten = self._arguments_after(found, form)
+                rewritten = self._arguments_after(found, "raw" if decoded is None else decoded.form)
+            elif decoded is not None:
+                rewritten = encode_rewrite(decoded.form, content)
             else:
-                rewritten = found.result.content
+                rewritten = content
             if isinstance(rewritten, Refusal):
                 refused.append(Skipped(*where, rewritten.reason, position.field))
+            elif decoded is not None and decoded.form == "mapping":
+                # In place, so a holder that shares the mapping, and a
+                # position inside it, see the rewrite too.
+                if not overwrite(position.holder[position.key], rewritten):
+                    reason = "redacted arguments no longer have the same shape"
+                    refused.append(Skipped(*where, reason, position.field))
             else:
                 position.holder[position.key] = rewritten
         return self._finish(
