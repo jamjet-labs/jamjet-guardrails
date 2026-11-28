@@ -4,7 +4,7 @@ from typing import cast
 
 import pytest
 
-from jamjet_guardrails import build_chain
+from jamjet_guardrails import ClassifierGuardrail, build_chain
 from jamjet_guardrails.chain import GuardrailChain, _Identity
 from jamjet_guardrails.detectors import AVAILABLE, build
 from jamjet_guardrails.errors import GuardrailChainError, GuardrailUnavailableError
@@ -2783,3 +2783,93 @@ def test_a_two_source_merge_never_adds_a_re_trigger_the_lone_rewrite_lacks() -> 
         GuardrailChain([build("injection-structural", on_match="redact"), _latin_only_redactor()])
     )
     assert both_redact < through_the_chain
+
+
+def _injection_classifier(**options: object) -> ClassifierGuardrail:
+    base: dict[str, object] = {
+        "name": "injection-model",
+        "version": "1",
+        "score": lambda text: 0.9,
+        "finding_type": "PROMPT_INJECTION",
+        "threshold": 0.5,
+    }
+    base.update(options)
+    return ClassifierGuardrail(**base)  # type: ignore[arg-type]
+
+
+def test_the_chain_turns_a_raising_scorer_into_a_deny() -> None:
+    """A scorer is a model call, and a model call fails. The chain records a deny
+    that says the check died, under the classifier's own identity, and carries
+    neither the content nor the scorer's message into the record."""
+    secret = "sk-live-0123456789abcdef"
+
+    def broken(text: str) -> float:
+        raise RuntimeError(f"model refused {text!r}")
+
+    result = GuardrailChain([_injection_classifier(score=broken)]).run(secret, IN)
+    assert result.decision == "deny"
+    (verdict,) = result.verdicts
+    assert verdict.error is not None
+    assert "RuntimeError" in verdict.error
+    assert secret not in verdict.error
+    assert "model refused" not in verdict.error
+    assert list(verdict.findings) == []
+    assert verdict.provenance.kind == "classifier"
+    assert (verdict.provenance.detector, verdict.provenance.version) == ("injection-model", "1")
+    assert verdict.saw == saw(secret)
+
+
+def test_the_chain_turns_a_score_that_is_not_a_probability_into_a_deny() -> None:
+    result = GuardrailChain([_injection_classifier(score=lambda text: float("nan"))]).run("x", IN)
+    assert result.decision == "deny"
+    (verdict,) = result.verdicts
+    assert verdict.error is not None
+    assert "ValueError" in verdict.error
+    assert verdict.provenance.kind == "classifier"
+
+
+def test_a_classifier_verdict_survives_the_chains_rebuild() -> None:
+    """The model, the revision and the threshold are what make a classifier's
+    decision reproducible, and the rebuild copies each field by hand. A rebuild
+    that dropped one would pass every hostile test in this file."""
+    guard = _injection_classifier(
+        threshold={"user": 0.9, "retrieved": 0.5, "tool": 0.5, "model": 0.9},
+        model="detector-v2",
+        revision="abc123",
+    )
+    result = GuardrailChain([guard]).run("x", Context(direction="input", origin="retrieved"))
+    assert result.decision == "deny"
+    (verdict,) = result.verdicts
+    assert verdict.error is None
+    assert verdict.provenance.kind == "classifier"
+    assert verdict.provenance.model == "detector-v2"
+    assert verdict.provenance.revision == "abc123"
+    assert verdict.provenance.threshold == 0.5
+    (finding,) = verdict.findings
+    assert (finding.type, finding.span, finding.confidence) == ("PROMPT_INJECTION", None, 0.9)
+    assert result.content == "x"
+
+
+def test_a_classifier_allow_survives_the_chains_rebuild_with_its_provenance() -> None:
+    result = GuardrailChain(
+        [_injection_classifier(score=lambda text: 0.1, model="detector-v2", revision="abc123")]
+    ).run("x", IN)
+    assert result.decision == "allow"
+    (verdict,) = result.verdicts
+    assert verdict.error is None
+    assert (verdict.provenance.model, verdict.provenance.revision) == ("detector-v2", "abc123")
+    assert verdict.provenance.threshold == 0.5
+    assert list(verdict.findings) == []
+
+
+def test_a_classifier_deny_beside_a_redacting_constraint_keeps_both_records() -> None:
+    """A classifier finding has no span, so it contributes nothing to the
+    rewrite: the constraint's redaction is applied and the classifier's deny
+    still decides the run."""
+    chain = GuardrailChain(
+        [Rewriter("redactor", "secret", "[x]"), _injection_classifier(score=lambda text: 0.9)]
+    )
+    result = chain.run("a secret here", IN)
+    assert result.decision == "deny"
+    assert [v.provenance.kind for v in result.verdicts] == ["constraint", "classifier"]
+    assert "secret" not in result.content

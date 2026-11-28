@@ -7,7 +7,7 @@ every verdict.
 
 __version__ = "0.5.0"
 
-from jamjet_guardrails.authoring import Limits, PatternGuardrail
+from jamjet_guardrails.authoring import ClassifierGuardrail, Limits, PatternGuardrail
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.detectors import build, build_chain, register
 from jamjet_guardrails.errors import GuardrailChainError, GuardrailUnavailableError
@@ -39,8 +39,13 @@ from jamjet_guardrails.types import (
 # a bundled check; they are how a caller BUILDS one, at runtime or in a
 # contribution, and there is no registry name for a check that does not exist
 # yet. `build("rules", ...)` is the registered instantiation of the same class.
+#
+# `ClassifierGuardrail` is here for the same reason, for the other kind of check:
+# it is how a caller plugs in a scoring function or a model, and this package
+# ships none, so there is nothing for the registry to name.
 __all__ = [
     "ChainResult",
+    "ClassifierGuardrail",
     "Context",
     "Decision",
     "Direction",
