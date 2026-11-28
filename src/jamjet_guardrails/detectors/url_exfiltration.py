@@ -269,6 +269,10 @@ _SCRIPT_SCHEME = re.compile(r"\A(?:javascript|vbscript):", re.IGNORECASE)
 # they have to be the same URL here.
 _STRIPPED = re.compile(r"[\x00-\x20\x7f]")
 
+# Removed from anywhere in a URL before it is parsed, and only these three.
+# `_consumer_views` says why the components are read with them gone.
+_URL_STRIPPED = re.compile(r"[\t\n\r]")
+
 _DATA_URI = re.compile(r"\Adata:([^,]*),(.*)\Z", re.IGNORECASE | re.DOTALL)
 
 # Active content inside a data URI, in the three shapes that execute. `on[a-z]+=`
@@ -545,9 +549,21 @@ def _consumer_views(url: str) -> tuple[str, ...]:
     One level, once, and over the URL rather than over what comes out of it.
     That is the same rule the payload decoders keep, for the same reason: a
     view nobody can reach is a span this library cannot justify.
+
+    AND EACH OF THOSE WITH TAB, LF AND CR REMOVED, because the URL parser
+    removes exactly those three from anywhere in the string before it reads
+    it, so neither view above is the URL the browser requests once an HTML
+    attribute holds one, raw or as ``&#10;``. A second review split a key, an
+    SSN and an address that way, and put a newline inside every word of a
+    sentence, and each was allowed. Only those three: a space is sent as
+    ``%20`` and is what the prose test counts, and `_STRIPPED`, which removes
+    every control and the space, is for the scheme alone. The last view is the
+    one the browser requests, which is the one `_storage_signer` is asked of.
     """
     resolved = unescape(url)
-    return (url,) if resolved == url else (url, resolved)
+    return tuple(
+        dict.fromkeys((url, resolved, _URL_STRIPPED.sub("", url), _URL_STRIPPED.sub("", resolved)))
+    )
 
 
 @dataclass(frozen=True, slots=True)
