@@ -10,6 +10,14 @@ a number that changes quietly is a number nobody can rely on.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The top-level `--help` now says `scan` exists.** Its description names
+  `scan [paths ...]`, says it looks for instructions hidden in agent
+  instruction files, and points to `scan --help` for its options. It used to be
+  one sentence under the benchmark flags. Behaviour and exit codes are
+  unchanged.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added
