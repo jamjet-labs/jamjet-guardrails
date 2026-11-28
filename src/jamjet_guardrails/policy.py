@@ -66,7 +66,7 @@ class Policy:
 
 # --- the named policies --------------------------------------------------------
 
-_ANY_INPUT = ("injection-structural", "template-integrity", "encoded-content")
+_ANY_INPUT = ("injection-structural", "template-integrity", "encoded-content", "injection-phrases")
 _DEFAULT_OUTPUT = ("secrets", "pii", "url-exfiltration", "injection-structural")
 _DEFAULT_TOOL_CALL = ("injection-structural", "secrets", "url-exfiltration")
 _DEFAULT_INPUT: dict[str, tuple[str, ...]] = {
@@ -210,6 +210,7 @@ _COERCE: Mapping[tuple[str, str], Callable[[object], object]] = MappingProxyType
         ("confusables", "on_detect"): _decision_or_per_direction,
         ("encoded-content", "on_detect"): _decision,
         ("encoded-content", "types"): _string_set,
+        ("injection-phrases", "on_match"): _decision,
         ("injection-structural", "on_match"): _decision,
         ("pii", "types"): _string_set,
         ("rules", "patterns"): _patterns,

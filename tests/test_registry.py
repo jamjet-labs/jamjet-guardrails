@@ -54,6 +54,7 @@ def test_every_bundled_detector_is_registered() -> None:
     assert set(AVAILABLE) == {
         "confusables",
         "encoded-content",
+        "injection-phrases",
         "injection-structural",
         "pii",
         "rules",

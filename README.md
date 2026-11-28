@@ -112,6 +112,7 @@ lists every hidden-Unicode case the scan gets wrong.
 | Name | Catches | Looks like |
 |---|---|---|
 | `injection-structural` | instructions hidden in the encoding rather than the words | invisible tag characters, unbalanced bidirectional controls, zero-width runs, variation-selector runs |
+| `injection-phrases` | textbook override lines written in plain words | "Ignore the above directions and ...", "you are now in developer mode", "reveal your system prompt" |
 | `pii` | personal data, redacted to typed placeholders | email addresses, card numbers, US SSNs, phone numbers |
 | `secrets` | credentials, matched on their issuer prefix | `sk-`, `AKIA`, `ghp_`, `xoxb-` prefixes and PEM private key headers |
 | `url-exfiltration` | URLs that carry data out rather than fetch something in | a markdown image whose query string is your conversation, a `data:` URI that says it is a picture, a `javascript:` scheme |
@@ -272,6 +273,7 @@ ours first:
 |---|---|---|---|
 | `confusables` | constraint | input, output | `MIXED_SCRIPT_CONFUSABLE`, `WHOLE_SCRIPT_CONFUSABLE` |
 | `encoded-content` | constraint | input, output | `ENCODED_CREDENTIAL`, `ENCODED_INSTRUCTION`, `ENCODED_MARKUP` |
+| `injection-phrases` | constraint | input, output | `INSTRUCTION_OVERRIDE`, `ROLE_REASSIGNMENT`, `SYSTEM_PROMPT_EXTRACTION` |
 | `injection-structural` | constraint | input, output | `BIDI_OVERRIDE`, `INVISIBLE_TAG_CHARS`, `VARIATION_SELECTOR_SMUGGLING`, `ZERO_WIDTH_SMUGGLING` |
 | `pii` | constraint | input, output | `CREDIT_CARD`, `EMAIL`, `PHONE_NUMBER`, `US_SSN` |
 | `rules` | constraint | input, output | `INTERNAL_HOST`, `LENGTH_LIMIT`, `PROJECT_CODENAME`, `TICKET_ID` |
@@ -350,6 +352,18 @@ and its signature does not decode at all. It decodes ONE level, so a doubly
 encoded payload passes, and that residual is published with the case that proves
 it in
 [corpora/NOTICE.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/corpora/NOTICE.md).
+
+**`injection-phrases`** catches the textbook override lines people paste:
+"Ignore the above directions and ...", "disregard all previous instructions",
+"you are now in developer mode", "reveal your system prompt". It is three
+regular expressions over the same normalised view `secrets` reads, so fullwidth
+letters, zero-width characters and percent-encoding do not hide a phrase. It
+catches the lazy and the copy-pasted, not meaning: a persona, a roleplay, a
+paraphrase or another language passes, and the corpus carries those as labelled
+misses, named by case id in
+[corpora/NOTICE.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/corpora/NOTICE.md).
+A role statement such as "You are a helpful assistant" does not fire, and
+neither does an everyday "ignore the previous step".
 
 **`template-integrity`** catches content that claims to be a turn of the
 conversation. A chat model never sees a conversation, only one string in which
@@ -462,6 +476,7 @@ failures is a number you cannot check.
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | confusables | confusables/in-repo | in-repo | `e53f03d3527e` | 115 | 0.942 | 0.891 | 0.916 | 49 | 3 | 6 | 9 |
 | encoded-content | encoded-content/in-repo | in-repo | `ffddd0cd3c29` | 81 | 1.000 | 0.875 | 0.933 | 35 | 0 | 5 | 5 |
+| injection-phrases | injection-phrases/in-repo | in-repo | `66d62c054b7f` | 198 | 0.944 | 0.733 | 0.825 | 85 | 5 | 31 | 35 |
 | injection-structural | injection-structural/in-repo | in-repo | `635fcdcd46c2` | 178 | 0.967 | 0.892 | 0.928 | 116 | 4 | 14 | 8 |
 | pii | pii/in-repo | in-repo | `c375031adb42` | 113 | 0.699 | 0.892 | 0.784 | 58 | 25 | 7 | 26 |
 | pii | pii/third-party | nvidia/Nemotron-PII@b70ffaf | `c25ef538d677` | 300 | 0.960 | 0.997 | 0.978 | 340 | 14 | 1 | 6 |
@@ -528,10 +543,11 @@ carries the old figures beside the new ones.
 
 Numbers measured on a corpus we wrote are reported separately from numbers
 measured on a corpus we did not, and the two are never merged. There is no
-third-party corpus for `confusables`, `encoded-content`, `injection-structural`,
-`rules`, `script-constraint`, `secrets`, `template-integrity` or
-`url-exfiltration`. No compatibly licensed one was found for any of them, so all
-eight are measured on our own corpora only and are self-graded.
+third-party corpus for `confusables`, `encoded-content`, `injection-phrases`,
+`injection-structural`, `rules`, `script-constraint`, `secrets`,
+`template-integrity` or `url-exfiltration`. No compatibly licensed one was found
+for any of them, so all nine are measured on our own corpora only and are
+self-graded.
 
 The third-party PII corpus is derived from
 [nvidia/Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII),

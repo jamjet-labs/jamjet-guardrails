@@ -33,7 +33,12 @@ OUT = Context(direction="output", origin="model")
 
 # The lists the named policies publish. Written out rather than read back from
 # POLICIES, so a change to a named policy has to change this file too.
-ANY_INPUT = ("injection-structural", "template-integrity", "encoded-content")
+ANY_INPUT = (
+    "injection-structural",
+    "template-integrity",
+    "encoded-content",
+    "injection-phrases",
+)
 DEFAULT_OUTPUT = ("secrets", "pii", "url-exfiltration", "injection-structural")
 DEFAULT_TOOL_CALL = ("injection-structural", "secrets", "url-exfiltration")
 STRICT_INPUT = (*ANY_INPUT, "url-exfiltration", "confusables", "secrets")
@@ -319,6 +324,7 @@ SAMPLES: dict[str, tuple[dict[str, object], dict[str, object]]] = {
         {"on_detect": "redact", "types": ["ENCODED_INSTRUCTION", "ENCODED_MARKUP"]},
         {"on_detect": "redact", "types": frozenset({"ENCODED_INSTRUCTION", "ENCODED_MARKUP"})},
     ),
+    "injection-phrases": ({"on_match": "redact"}, {"on_match": "redact"}),
     "injection-structural": ({"on_match": "redact"}, {"on_match": "redact"}),
     "pii": ({"types": ["EMAIL", "US_SSN"]}, {"types": frozenset({"EMAIL", "US_SSN"})}),
     "rules": (

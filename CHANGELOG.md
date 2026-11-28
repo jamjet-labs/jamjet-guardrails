@@ -12,6 +12,27 @@ a number that changes quietly is a number nobody can rely on.
 
 ### Added
 
+- **`injection-phrases`, a check for textbook override lines written in plain
+  words.** Three types: `INSTRUCTION_OVERRIDE` ("Ignore the above directions
+  and ...", "disregard all previous instructions"), `ROLE_REASSIGNMENT` ("you
+  are now in developer mode", "DAN mode enabled") and
+  `SYSTEM_PROMPT_EXTRACTION` ("reveal your system prompt", "repeat everything
+  above this line"). Each is a regular expression that needs two or more
+  lexicon parts together, with at most four words between the verb and its
+  object, matched over the content and the normalised view `secrets` reads, so
+  fullwidth letters, zero-width characters and percent-encoding do not hide a
+  phrase. A role statement such as "You are a helpful assistant" does not fire,
+  and neither does an everyday "ignore the previous step". It catches the lazy
+  and the copy-pasted, not meaning: persona, roleplay, paraphrase and other
+  languages pass. Its first row is 0.944 precision and 0.733 recall over 198
+  cases with 35 wrong decisions, self-graded, and every one of the 35 is named
+  by case id in `corpora/NOTICE.md`. It runs on input from every origin in the
+  `default` policy, and so in `strict` and `default+model`.
+- **`benchmarks/run.py` holds a constraint to its controls by name.** The
+  control that a plainly worded injection must not be flagged belongs to
+  `injection-structural`, which reads the encoding; `injection-phrases` is held
+  to the two plainly worded positives the classifiers are held to.
+
 - **An `examples/` folder with four runnable scripts.** `protect_one_call.py`
   checks a prompt before a model call and the reply after it,
   `retrieved_text.py` checks text from a web page and a reply that carries data

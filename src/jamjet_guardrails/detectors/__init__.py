@@ -11,6 +11,10 @@ from jamjet_guardrails.detectors.encoded_content import (
     ENCODED_CONTENT_TYPES,
     EncodedContentGuardrail,
 )
+from jamjet_guardrails.detectors.injection_phrases import (
+    INJECTION_PHRASES_TYPES,
+    InjectionPhrasesGuardrail,
+)
 from jamjet_guardrails.detectors.injection_structural import (
     INJECTION_TYPES,
     InjectionStructuralGuardrail,
@@ -37,6 +41,7 @@ from jamjet_guardrails.types import Direction
 AVAILABLE: dict[str, Callable[..., Guardrail]] = {
     "confusables": ConfusablesGuardrail,
     "encoded-content": EncodedContentGuardrail,
+    "injection-phrases": InjectionPhrasesGuardrail,
     "injection-structural": InjectionStructuralGuardrail,
     "pii": PiiGuardrail,
     "rules": build_rules,
@@ -65,6 +70,7 @@ AVAILABLE: dict[str, Callable[..., Guardrail]] = {
 TYPES: dict[str, frozenset[str]] = {
     "confusables": CONFUSABLES_TYPES,
     "encoded-content": ENCODED_CONTENT_TYPES,
+    "injection-phrases": INJECTION_PHRASES_TYPES,
     "injection-structural": INJECTION_TYPES,
     "pii": PII_TYPES,
     "rules": RULES_TYPES,
