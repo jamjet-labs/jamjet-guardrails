@@ -343,11 +343,16 @@ class _Target:
     HTML attribute it is the URL inside the quotes, because the span of the tag
     would swallow attributes that have nothing to do with the finding, and for a
     bare URL or a reference definition it is the URL.
+
+    ``markdown`` says whether the URL came from a markdown destination, the one
+    place a backslash before ASCII punctuation is an escape; `_markdown_views`
+    reads it.
     """
 
     span: tuple[int, int]
     url: str
     image: bool
+    markdown: bool = False
 
 
 def _strip_delimiters(url: str) -> tuple[str, int]:
@@ -458,7 +463,7 @@ def _targets(content: str) -> list[_Target]:
     for match in _MD_INLINE.finditer(content):
         url, _ = _strip_delimiters(match.group(2).strip())
         if url:
-            found.append(_Target(match.span(), url, image=bool(match.group(1))))
+            found.append(_Target(match.span(), url, image=bool(match.group(1)), markdown=True))
         covered.append(match.span())
 
     closes = [match.start() for match in _HTML_CLOSE.finditer(content)]
@@ -490,6 +495,7 @@ def _targets(content: str) -> list[_Target]:
                     (start, start + len(url)),
                     url,
                     image=match.group(1).strip().lower() in image_labels,
+                    markdown=True,
                 )
             )
         covered.append(match.span())
@@ -572,6 +578,27 @@ def _consumer_views(url: str) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys((url, resolved, _URL_STRIPPED.sub("", url), _URL_STRIPPED.sub("", resolved)))
     )
+
+
+# A backslash escape in a CommonMark destination: a backslash before one ASCII
+# punctuation character, which the renderer replaces with the character.
+_MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
+def _markdown_views(url: str) -> tuple[str, ...]:
+    """A markdown destination with its backslash escapes resolved, as the views above.
+
+    CommonMark resolves ``\\-`` to ``-`` in a link or image destination before
+    the browser is handed the URL, so ``?s=123\\-45\\-6789`` requests an SSN,
+    and reading the backslashes as written hid it: a query keeps a backslash.
+    Only an escape is resolved. A backslash before anything that is not ASCII
+    punctuation is a backslash in the rendered URL too, and is still a path
+    separator, which is the rule `_AUTHORITY_END` gives. An HTML attribute and
+    a bare URL have no escape, so this is asked of a markdown destination only.
+    These views come last, so the signer is asked of the URL the renderer
+    resolves.
+    """
+    return _consumer_views(_MARKDOWN_ESCAPE.sub(r"\1", url))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1465,6 +1492,8 @@ class UrlExfiltrationGuardrail:
 
         for target in _targets(content):
             views = _consumer_views(target.url)
+            if target.markdown:
+                views = tuple(dict.fromkeys((*views, *_markdown_views(target.url))))
             scheme_view = _normalised_scheme(target.url)
             if _SCRIPT_SCHEME.match(scheme_view):
                 claim(target, "SCRIPT_SCHEME")
