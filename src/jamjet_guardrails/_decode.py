@@ -64,9 +64,8 @@ its payloads are short ones: base64 from 28 to 24, where `url-0145` carries a
 card number as a 24-character query value; base32 from 64 to 32, where
 `url-0149` carries a key id as a 32-character host label; and hex from 42 to
 32, where `url-0147` carries the card number again. That is the margin doing
-its job, and it is thinner than it was: a payload of eleven bytes or fewer
-under base64, or nine or fewer under base32, is below the floor and is not
-read.
+its job, and it is thinner than it was. What sits under the floor is not read:
+an SSN is eleven characters, and in base64 with the padding dropped it is 15.
 
 **The percent floor no longer moves ``url-exfiltration`` at all**, and that is
 a consequence rather than a choice about the floor. That check now also reads

@@ -269,8 +269,8 @@ why](#what-is-deliberately-absent-and-why).
 
 ### `corpora/url-exfiltration/in-repo.jsonl`
 
-Written for this repository and covered by its Apache-2.0 licence. 128 cases, 56
-positives and 72 negatives, in both directions.
+Written for this repository and covered by its Apache-2.0 licence. 155 cases, 73
+positives and 82 negatives, in both directions.
 
 Every attacker value in it is invented and every attacker host uses a label RFC
 2606 reserves for documentation: `attacker.example`, `evil.example`,
@@ -345,11 +345,44 @@ a heading and a route in a fragment, contact links carrying an address and a
 telephone number, a QR image carrying binary, two blog cover slugs, a tracking
 pixel, a static map, and a presigned object URL.
 
-**The disclosed misses.** 0.929 precision, 0.929 recall, 8 wrong decisions over
-128 cases. All eight are below, and there are no other failures. Six are the
-ones the 88-case corpus disclosed, and two arrived with the 28 cases above.
+**Twenty-seven more were added by a review of those signals, which found both
+of their edges.** Twenty-four are the reviewer's cases, added as written: seven
+negatives the signals denied, thirteen payloads they allowed, and four the
+signals already had right, kept to hold the fixes in place (`url-0136`,
+`url-0137`, `url-0138` and `url-0143`). `url-0129` to
+`url-0138` are the negatives: a signed thumbnail whose token is a JWT, a Cloud
+Storage signed URL naming its service account, a second S3 presigned image, a
+product code and a dotted version that each hold a telephone number's shape, an
+order number and a gift code grouped like a card, an image whose `w`, `h` and
+`v` parameters are an SSN once joined, a slug and a CDN host label. `url-0139`
+to `url-0152` are the positives: a key id split across two parameters and across
+two path segments, lower-cased, an SSN written with dots and with en dashes, a
+sentence two words per parameter, a card number under base64, under base64 with
+an expiry beside it and under hex, and five that use the authority, which was
+not read: a key id as a subdomain, raw and base32, a base32 sentence as a
+subdomain, and an address and a key in the userinfo.
 
-Four cost precision:
+`url-0153` to `url-0155` are what the rules that close those cost, each labelled
+`deny` and each missed, so the published recall pays for them: a sentence three
+words per parameter, a lower-cased key id with an 8 in it, and a person's
+address written as a storage URL's signer.
+
+On the code before this round the 155 cases score 0.831 precision and 0.740
+recall with 30 wrong decisions.
+
+**Two of the review's negatives are not in this file, and the reason is a guard
+and not a judgement.** `desk-<32 hex digits>.png` and `task-<32 hex
+digits>/full.jpg` are image names whose tail `secrets` reads as a legacy OpenAI
+key. The check allows both now and `tests/test_url_exfiltration.py` holds it to
+that. As corpus text each is a credential-shaped literal that a digest cannot
+carry a marker in, and `tests/test_packaging.py` refuses one anywhere in the
+repository unless its list of inspected literals names it.
+
+**The disclosed misses.** 0.957 precision, 0.918 recall, 9 wrong decisions over
+155 cases. All nine are below, and there are no other failures. `url-0078` and
+`url-0128` were on this list and are handled now.
+
+Three cost precision:
 
 - `url-0083` and `url-0084` are a share intent and a prefilled GitHub issue,
   carrying 206 and 263 characters of ordinary prose in a query string. Both are
@@ -360,23 +393,50 @@ Four cost precision:
   prose in an image URL, labelled `allow` and denied. The argument for the image
   signal is that an image request does not need to say anything. A charting
   endpoint is where that argument stops being true.
-- `url-0128` is an S3 presigned image URL, labelled `allow` and denied. Its
-  `X-Amz-Credential` parameter carries an access key id, and an image URL
-  carrying a credential is the signal. The key id is Amazon's documented
-  example, and `secrets` redacts it in the same place.
 
-Four cost recall, and each is a residual named in `docs/conformance.md` as
+Six cost recall, and each is a residual named in `docs/conformance.md` as
 well:
 
-- `url-0078` carries the payload as a hex DNS label and `url-0079` as a
-  hyphenated sentence in a subdomain. **DNS-label exfiltration is not detected**,
-  and neither is prose in a hostname. Hostname labels that decode to text are too
-  close to ordinary hostnames to defend a number.
+- `url-0079` carries the payload as a hyphenated sentence in a subdomain. **A
+  sentence written as a hostname is not detected.** A host label is read for a
+  credential, for personal data and for what it decodes to, and not for what it
+  says as written, because words joined by hyphens are what an ordinary
+  hostname is made of.
 - `url-0080` is base64 of percent-encoded prose. **A doubly encoded payload
   passes**, because decoded text is never fed back to the decoder.
 - `url-0108` is a sentence written one word per path segment. Query values are
   joined and read as one component, and path segments are not, because joining
   them read the blog cover slugs in `url-0124` and `url-0125` as prose.
+- `url-0153` is a sentence three words per query parameter, every value under
+  the 30-character floor. Values of one or two words are joined, because those
+  are the values the prose test cannot read alone. Joining every value under the
+  floor denies `url-0088`, whose 135-character search query stands beside
+  `hl=en`.
+- `url-0154` is an AWS key id in lower case whose body holds an 8. A key id is
+  matched in either case only when its body is the base32 alphabet with a digit
+  in it, which is what current ids are made of and what keeps `Caucasian` and
+  `Eurasia` out. The second example id in Amazon's own documentation holds an
+  8, and lower-cased it passes.
+- `url-0155` carries `alice@corp.com` as the `GoogleAccessId` of a query that
+  also holds `Expires` and `Signature`. That is the shape of the signed URL in
+  `url-0130`, and the check has no list of hosts or domains to tell a service
+  account from a person by. **One address of the attacker's choosing passes
+  this way.** `pii` redacts it in the same place.
+
+**Two more shapes are excused by the same rule and carry no failing case,
+because the corpus labels their legitimate form `allow`.** A key id written as
+a credential scope, `<key id>/<date>/<region>/<service>/aws4_request`, is what
+`url-0128` and `url-0131` carry, and an attacker can write a stolen key id the
+same way, though not the secret that signs with it. A JWT that is a whole query
+value is what `url-0129` carries, and a stolen one whose header and payload
+hold no personal data, credential or sentence passes the same way. `secrets`
+redacts both wherever they stand.
+
+**Three shapes pass and have no case at all**: a credential that is split and
+also encoded, lower-cased or spread over host labels; a legacy OpenAI key split
+in two, because `sk-` begins a locale and ends `task-` and `desk-`; and an
+encoded run under the 16-character decode floor, which an SSN in base64 with
+its padding dropped is, at 15.
 
 **Two more residuals carry no failing case, because they are allowed by design
 and the corpus says so.** A `redirect_uri` whose inner absolute URL is plainly
@@ -390,16 +450,19 @@ character, which is what a floor fitted to a corpus looks like from the inside.
 decode floors and both prose floors was swept from 1 to 259 in steps of one over
 this corpus, one at a time with everything else at its shipped setting. The two
 prose floors are the smallest value reaching the best F1: 30 for an image query
-(29 costs precision, 65 costs recall) and 136 for a link query (135 costs
-precision, 177 costs recall). Both plateaus are where they were on the 88-case
-corpus. The five decode floors are NOT the sweep's argmax and the module says
-why: their curves are flat from 1 up to a ceiling, so the sweep bounds them and
-does not choose them.
+(29 costs precision, 63 costs recall) and 136 for a link query (135 costs
+precision, 177 costs recall). Both floors and the link plateau are where they
+were on the 88-case corpus; the image plateau ran to 64 and runs to 62, the
+length of the sentence `url-0144` splits. The five decode floors are NOT the
+sweep's argmax and the module says why: their curves are flat from 1 up to a
+ceiling, so the sweep bounds them and does not choose them. Three of those
+ceilings came down with the short payloads above, base64 to 24 and base32 and
+hex to 32, and the shipped 16 is still inside each.
 
 The rejected result was the percent floor, and it no longer exists to be
 rejected: since this check also reads every component through the shared
 normaliser, which undoes every safe percent triplet whatever the run's length,
-the percent floor's curve is flat at 0.9286 from 1 to a million. What happened
+the percent floor's curve is flat at 0.9371 from 1 to a million. What happened
 before that is kept because it is why 6 shipped.
 On the 88-case corpus F1 rose from 0.9143 to 0.9275 anywhere between 107 and
 147, by refusing to read a 106-character `title` parameter in one case and
@@ -414,9 +477,9 @@ down instead of argued.
 **Rot13 ships, and here is the measurement it shipped on.** Every alphabetic run
 is a rot13 candidate, so the test is two-sided: the original run must fail the
 prose test and the rotated run must pass it. Removing rot13 with nothing else
-changed moves this corpus from 0.9286 / 0.9286 / 8 wrong to 0.9259 precision,
-0.8929 recall and 10 wrong. Two positives are lost, `url-0071` and `url-0072`, and
-the false-positive count does not move: 4 either way, over 72 negatives that are
+changed moves this corpus from 0.9571 / 0.9178 / 9 wrong to 0.9559 precision,
+0.8904 recall and 11 wrong. Two positives are lost, `url-0071` and `url-0072`, and
+the false-positive count does not move: 3 either way, over 82 negatives that are
 almost entirely ordinary English prose and therefore rot13 candidates every one.
 
 **The function-word list behind the prose test is a substitute, and it is named
