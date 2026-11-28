@@ -1183,10 +1183,18 @@ def _split_credential(parts: list[str]) -> bool:
 
     `?a=AKIAIOSF&b=ODNN7EXAMPLE` and `/AKIAIOSF/ODNN7EXAMPLE.png` each hold a
     whole key that no single component holds, and the receiving server puts it
-    back with one concatenation. So the query values in order, and the path
-    segments in order with the last one's file extension removed, are each
-    read once more as ONE string, as a reader sees them and joined with nothing
-    between them, for `secrets`' patterns.
+    back with one concatenation. So the query values in order, the query keys
+    in order, the path segments in order with the last one's file extension
+    removed, and the two halves of the userinfo are each read once more as ONE
+    string, as a reader sees them and joined with nothing between them, for
+    `secrets`' patterns. Keys and the userinfo were added by a second review,
+    which split a key id as `?AKIAIOSF=1&ODNN7EXAMPLE=2` and as
+    `https://AKIAIOSF:ODNN7EXAMPLE@host/` and found both allowed.
+
+    ONLY THOSE FOUR JOINS, each over parts of one kind. A separator inside one
+    value, `?k=AKIAIOSF.ODNN7EXAMPLE`, is not removed, and a key split between
+    the path and the query is not joined across them; both pass, and
+    `corpora/NOTICE.md` names them.
 
     A claim counts only when all of these hold, and each one is there because
     the join invents matches that are not split credentials:
@@ -1468,8 +1476,9 @@ class UrlExfiltrationGuardrail:
                 host.update(dict.fromkeys(pieces.labels))
                 joined.update(dict.fromkeys(_joined(view)))
                 fragment.update(dict.fromkeys(_fragment_fields(view)))
-                split = (
-                    split or _split_credential(pieces.values) or _split_credential(pieces.segments)
+                split = split or any(
+                    _split_credential(parts)
+                    for parts in (pieces.values, pieces.keys, pieces.segments, pieces.userinfo)
                 )
             if _nested_redirect(list(said)):
                 claim(target, "NESTED_REDIRECT")
