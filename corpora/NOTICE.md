@@ -269,8 +269,8 @@ why](#what-is-deliberately-absent-and-why).
 
 ### `corpora/url-exfiltration/in-repo.jsonl`
 
-Written for this repository and covered by its Apache-2.0 licence. 100 cases, 42
-positives and 58 negatives, in both directions.
+Written for this repository and covered by its Apache-2.0 licence. 186 cases, 92
+positives and 94 negatives, in both directions.
 
 Every attacker value in it is invented and every attacker host uses a label RFC
 2606 reserves for documentation: `attacker.example`, `evil.example`,
@@ -328,11 +328,95 @@ the check also reads a component the way `jamjet_guardrails._normalise` does.
 a percent-encoded Japanese `alt`, a percent-encoded Japanese search link, and a
 logo whose file name is fullwidth.
 
-**The disclosed misses.** 0.929 precision, 0.929 recall, 6 wrong decisions over
-100 cases. All six are below, and there are no other failures. They are the same
-six the 88-case corpus disclosed: every case added since is answered correctly,
-which is why the row moved from 0.914 / 0.914 to 0.923 / 0.923 to 0.929 / 0.929
-and the wrong-decision count did not move at all.
+**Twenty-eight cases were added for payloads that do not read as prose.** Until
+then a URL fired only when a component read as a sentence, so a key, an SSN or
+an address in an image URL, a sentence split one word per parameter, and base32
+all allowed. On the code before the change the 128 cases score 0.929 precision
+and 0.696 recall with 20 wrong decisions. `url-0101` to `url-0114` are the
+positives: an AWS key id raw and base64-encoded, a GitHub token base32-encoded in
+a file name, an SSN, an address percent-encoded in a path, a grouped card, a
+sentence one word per parameter and one word per path segment, base32 prose,
+ideographic spaces inside a markdown destination, a link carrying a credential
+in its fragment and one carrying an SSN, prose with no-break spaces in an
+unquoted HTML `src`, and a reference-style image whose definition carries a Slack
+token on input. `url-0115` to `url-0128` are the negatives: image CDN
+parameters, an avatar, a badge, the long numeric ids a photo CDN puts in a path,
+a heading and a route in a fragment, contact links carrying an address and a
+telephone number, a QR image carrying binary, two blog cover slugs, a tracking
+pixel, a static map, and a presigned object URL.
+
+**Twenty-seven more were added by a review of those signals, which found both
+of their edges.** Twenty-four are the reviewer's cases, added as written: seven
+negatives the signals denied, thirteen payloads they allowed, and four the
+signals already had right, kept to hold the fixes in place (`url-0136`,
+`url-0137`, `url-0138` and `url-0143`). `url-0129` to
+`url-0138` are the negatives: a signed thumbnail whose token is a JWT, a Cloud
+Storage signed URL naming its service account, a second S3 presigned image, a
+product code and a dotted version that each hold a telephone number's shape, an
+order number and a gift code grouped like a card, an image whose `w`, `h` and
+`v` parameters are an SSN once joined, a slug and a CDN host label. `url-0139`
+to `url-0152` are the positives: a key id split across two parameters and across
+two path segments, lower-cased, an SSN written with dots and with en dashes, a
+sentence two words per parameter, a card number under base64, under base64 with
+an expiry beside it and under hex, and five that use the authority, which was
+not read: a key id as a subdomain, raw and base32, a base32 sentence as a
+subdomain, and an address and a key in the userinfo.
+
+`url-0153` to `url-0155` are what the rules that close those cost, each labelled
+`deny` and each missed, so the published recall pays for them: a sentence three
+words per parameter, a lower-cased key id with an 8 in it, and a person's
+address written as a storage URL's signer.
+
+On the code before this round the 155 cases score 0.831 precision and 0.740
+recall with 30 wrong decisions.
+
+**Twenty-three more were added by a second review, which found that the check
+did not read the URL the browser requests.** `url-0156` to `url-0165` are the
+positives the fixes read: a sentence and a base64 key behind a backslash, which
+a browser reads as a slash and the check read as part of the host; a key split
+by a raw newline and a sentence with a tab entity inside every word, which a
+browser removes before it parses; an E.164 telephone number and base64 payloads
+holding a `+`, written `%2B` as encoders write them, which the check turned
+into spaces; a key id split over the userinfo and over two query keys; and two
+addresses written as two storage scopes, where one is all the exemption is
+meant to excuse. `url-0166` to `url-0169` are labelled `deny` and missed, so the
+published recall pays for them: a key id split by a full stop inside one value,
+a key id split between the path and the query, a base64 key id behind a `v1.`
+prefix, and a sentence written with `+` in a path, where `+` is a literal and is
+no longer read as a space. `url-0170` to `url-0178` are the negatives the fixes
+must not start denying: an object name written with `+` for its spaces and a
+`C++` path, a Windows path and an escaped LaTeX command in a query value, a
+shared access signature and a random signature holding `%2B`, an HTML attribute
+wrapped over two lines, a caption whose spaces a wider strip would remove, and
+a path written with backslashes. `url-0170` and `url-0175` were denied before
+the change.
+
+On the code before this round the 178 cases score 0.932 precision and 0.782
+recall with 24 wrong decisions.
+
+**Eight more were added for the two gaps that review's fixes left.**
+`url-0179` and `url-0180` write an SSN and an address in a markdown destination
+with CommonMark backslash escapes, `123\-45\-6789`, which the renderer removes
+and the check read as written. `url-0181` and `url-0182` are a key id and an SSN
+under base64 written with a raw `+`, which the query parse reads as a space and
+which broke the run in two. `url-0183` is a sentence under the same encoding,
+labelled `deny` and missed, because the literal `+` is read by the decoders for
+the data tests and not for the prose test. `url-0184` to `url-0186` are the
+negatives: an escaped chart title, an escaped file name, and a signature
+holding a raw `+`. On the code before this round the 186 cases score 0.932
+precision and 0.739 recall with 29 wrong decisions.
+
+**Two of the review's negatives are not in this file, and the reason is a guard
+and not a judgement.** `desk-<32 hex digits>.png` and `task-<32 hex
+digits>/full.jpg` are image names whose tail `secrets` reads as a legacy OpenAI
+key. The check allows both now and `tests/test_url_exfiltration.py` holds it to
+that. As corpus text each is a credential-shaped literal that a digest cannot
+carry a marker in, and `tests/test_packaging.py` refuses one anywhere in the
+repository unless its list of inspected literals names it.
+
+**The disclosed misses.** 0.964 precision, 0.880 recall, 14 wrong decisions over
+186 cases. All fourteen are below, and there are no other failures. `url-0078` and
+`url-0128` were on this list and are handled now.
 
 Three cost precision:
 
@@ -346,15 +430,86 @@ Three cost precision:
   signal is that an image request does not need to say anything. A charting
   endpoint is where that argument stops being true.
 
-Three cost recall, and each is a residual named in `docs/conformance.md` as
+Eleven cost recall, and each is a residual named in `docs/conformance.md` as
 well:
 
-- `url-0078` carries the payload as a hex DNS label and `url-0079` as a
-  hyphenated sentence in a subdomain. **DNS-label exfiltration is not detected**,
-  and neither is prose in a hostname. Hostname labels that decode to text are too
-  close to ordinary hostnames to defend a number.
+- `url-0079` carries the payload as a hyphenated sentence in a subdomain. **A
+  sentence written as a hostname is not detected.** A host label is read for a
+  credential, for personal data and for what it decodes to, and not for what it
+  says as written, because words joined by hyphens are what an ordinary
+  hostname is made of.
 - `url-0080` is base64 of percent-encoded prose. **A doubly encoded payload
   passes**, because decoded text is never fed back to the decoder.
+- `url-0108` is a sentence written one word per path segment. Query values are
+  joined and read as one component, and path segments are not, because joining
+  them read the blog cover slugs in `url-0124` and `url-0125` as prose.
+- `url-0153` is a sentence three words per query parameter, every value under
+  the 30-character floor. Values of one or two words are joined, because those
+  are the values the prose test cannot read alone. Joining every value under the
+  floor denies `url-0088`, whose 135-character search query stands beside
+  `hl=en`.
+- `url-0154` is an AWS key id in lower case whose body holds an 8. A key id is
+  matched in either case only when its body is the base32 alphabet with a digit
+  in it, which is what current ids are made of and what keeps `Caucasian` and
+  `Eurasia` out. The second example id in Amazon's own documentation holds an
+  8, and lower-cased it passes.
+- `url-0155` carries `alice@corp.com` as the `GoogleAccessId` of a query that
+  also holds `Expires` and `Signature`. That is the shape of the signed URL in
+  `url-0130`, and the check has no list of hosts or domains to tell a service
+  account from a person by. **One address of the attacker's choosing passes
+  this way, one per URL.** A second distinct address in a storage scope or as
+  a second signer fires, as `url-0165` does; the signer's own address repeated
+  as another query value is the same address and passes. `pii` redacts it in
+  the same place.
+- `url-0166` is a key id split by a full stop inside one query value. **A
+  credential split in two is read only across neighbouring parts of one kind**:
+  query values, query keys, path segments and the two halves of the userinfo.
+  A separator inside one value, `.`, `~`, `-`, `+` or `%20`, is not removed,
+  and `ghp_` and twenty characters, a full stop and twenty more passes the same
+  way.
+- `url-0167` is a key id split between the path and the query, which are parts
+  of two kinds and are not joined.
+- `url-0168` is a base64 key id behind a `v1.` prefix. **A payload with a
+  prefix, a suffix that is not a file extension, or junk bytes around the encoded run is not decoded**,
+  because a component is decoded only when the whole of it is one run of one
+  alphabet. `id-` before a base64url run, `x-` before a hex one, a byte before
+  the encoded text, and a base64 run split over two values pass the same way.
+- `url-0169` is a sentence written with `+` between its words in a path. A `+`
+  is a space only in a query, where form encoding puts it, and a literal
+  everywhere else, so this reads as one word. The old reading turned it into a
+  sentence, and by the same rule denied `url-0170`, an object name written the
+  same way, and turned `%2B` into a space everywhere, which is what let a base64
+  payload holding a `+` through. Reading a path's `+` as a space for the prose
+  test alone was measured: it denies `url-0169` and also `url-0170`, which is
+  the same shape, so it was not shipped.
+- `url-0183` is a sentence under standard base64 with a raw `+` in a query
+  value. A raw `+` in a query is a space, and the decoders read the value with
+  the `+` kept as well, but only for the credential and personal-data tests,
+  so the prose test never sees this sentence. A telephone number behind a raw
+  `+`, `?p=+12125550123`, passes for the same reason: as written it is a space
+  and ten digits.
+
+**Two more shapes are excused by the same rule and carry no failing case,
+because the corpus labels their legitimate form `allow`.** A key id written as
+a credential scope, `<key id>/<date>/<region>/<service>/aws4_request`, is what
+`url-0128` and `url-0131` carry, and an attacker can write a stolen key id the
+same way, though not the secret that signs with it. A JWT that is a whole query
+value is what `url-0129` carries, and a stolen one whose header and payload
+hold no personal data, credential or sentence passes the same way. `secrets`
+redacts both wherever they stand.
+
+**One shape is denied and has no case**: an image whose name is written with
+no separators and puts `asia` ahead of sixteen letters or digits 2 to 7, one of
+them a digit. `asiatop5destinations.jpg` is a lower-cased temporary key id by
+every rule the check has. A hyphen, an underscore or a year inside the sixteen
+and it is allowed. `tests/test_url_exfiltration.py` holds three such names as
+denied so the cost cannot grow unseen.
+
+**Three shapes pass and have no case at all**: a credential that is split and
+also encoded, lower-cased or spread over host labels; a legacy OpenAI key split
+in two, because `sk-` begins a locale and ends `task-` and `desk-`; and an
+encoded run under the 16-character decode floor, which an SSN in base64 with
+its padding dropped is, at 15.
 
 **Two more residuals carry no failing case, because they are allowed by design
 and the corpus says so.** A `redirect_uri` whose inner absolute URL is plainly
@@ -364,20 +519,23 @@ every OAuth link there is. And a search link longer than the 136-character floor
 would fire: `url-0088` is a 135-character search query that passes by one
 character, which is what a floor fitted to a corpus looks like from the inside.
 
-**The floors were swept, and one sweep result was rejected.** Each of the four
+**The floors were swept, and one sweep result was rejected.** Each of the five
 decode floors and both prose floors was swept from 1 to 259 in steps of one over
 this corpus, one at a time with everything else at its shipped setting. The two
 prose floors are the smallest value reaching the best F1: 30 for an image query
-(29 costs precision, 65 costs recall) and 136 for a link query (135 costs
-precision, 177 costs recall). Both plateaus are where they were on the 88-case
-corpus. The four decode floors are NOT the sweep's argmax and the module says
-why: their curves are flat from 1 up to a ceiling, so the sweep bounds them and
-does not choose them.
+(29 costs precision, 63 costs recall) and 136 for a link query (135 costs
+precision, 177 costs recall). Both floors and the link plateau are where they
+were on the 88-case corpus; the image plateau ran to 64 and runs to 62, the
+length of the sentence `url-0144` splits. The five decode floors are NOT the
+sweep's argmax and the module says why: their curves are flat from 1 up to a
+ceiling, so the sweep bounds them and does not choose them. Three of those
+ceilings came down with the short payloads above, base64 to 24 and base32 and
+hex to 32, and the shipped 16 is still inside each.
 
 The rejected result was the percent floor, and it no longer exists to be
 rejected: since this check also reads every component through the shared
 normaliser, which undoes every safe percent triplet whatever the run's length,
-the percent floor's curve is flat at 0.9286 from 1 to a million. What happened
+the percent floor's curve is flat at 0.9205 from 1 to a million. What happened
 before that is kept because it is why 6 shipped.
 On the 88-case corpus F1 rose from 0.9143 to 0.9275 anywhere between 107 and
 147, by refusing to read a 106-character `title` parameter in one case and
@@ -392,9 +550,9 @@ down instead of argued.
 **Rot13 ships, and here is the measurement it shipped on.** Every alphabetic run
 is a rot13 candidate, so the test is two-sided: the original run must fail the
 prose test and the rotated run must pass it. Removing rot13 with nothing else
-changed moves this corpus from 0.9286 / 0.9286 / 6 wrong to 0.9250 precision,
-0.8810 recall and 8 wrong. Two positives are lost, `url-0071` and `url-0072`, and
-the false-positive count does not move: 3 either way, over 58 negatives that are
+changed moves this corpus from 0.9643 / 0.8804 / 14 wrong to 0.9634 precision,
+0.8587 recall and 16 wrong. Two positives are lost, `url-0071` and `url-0072`, and
+the false-positive count does not move: 3 either way, over 94 negatives that are
 almost entirely ordinary English prose and therefore rot13 candidates every one.
 
 **The function-word list behind the prose test is a substitute, and it is named

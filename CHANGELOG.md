@@ -146,10 +146,23 @@ a number that changes quietly is a number nobody can rely on.
     are hyphen lookalikes outside Pd, two of them CJK letters labelled as
     misses, `pii-0109` and `pii-0110`). The
     Nemotron row does not move: 0.960 / 0.997.
-  - `url-exfiltration`: 0.923 / 0.923 over 94, 6 wrong, to **0.929 / 0.929**
-    over 100, 6 wrong (0.923 / 0.857 with 9 wrong before the change). Every
-    prose and decode floor plateau is where it was; the F1 values the
-    docstrings, `corpora/NOTICE.md` and the tests quote were re-taken.
+  - `url-exfiltration`: 0.923 / 0.923 over 94, 6 wrong, to **0.964 / 0.880**
+    over 186, 14 wrong, in two steps. The normalised reading took it to 0.929 /
+    0.929 over 100 cases, 6 wrong (0.923 / 0.857 with 9 wrong before). The
+    payload signals below took it from there to the published row, and the
+    code before them scores the 186 cases at 0.889 / 0.435 with 57 wrong.
+    **Recall is lower than it was, 0.880 against 0.929, and precision higher.**
+    The corpus gained 50 positives, all but one allowed by the code before, and
+    this one reads 41 of them and `url-0078` besides. Of the nine it misses,
+    four are labelled costs of the new rules, `url-0153`, `url-0154`,
+    `url-0155` and `url-0169`, and five are named limits, `url-0108`,
+    `url-0166`, `url-0167`, `url-0168` and `url-0183`. `url-0169`, a sentence written with
+    `+` in a path, is the one the code before read and this one does not.
+    Both prose floors are where they
+    were. The image floor's plateau ends at 62 where it ended at 64, and the
+    decode ceilings came down with 16 still inside each: base64 from 32 to 24
+    and hex from 42 to 32, with the new base32 floor's at 32. The F1 values
+    the docstrings, `corpora/NOTICE.md` and the tests quote were re-taken.
   - `rules`: 1.000 / 1.000 over 42, 0 wrong, to **1.000 / 0.969** over 46, 1
     wrong. Under the old fixture and the old code the 46 score 1.000 / 0.906
     with 3 wrong.
@@ -200,6 +213,72 @@ a number that changes quietly is a number nobody can rely on.
   not prose to the check and allowed. A side effect, measured: the
   `_decode` percent floor no longer moves this check's F1 at all, from 1 to a
   million, because the normalised reading decodes every safe triplet.
+- **`url-exfiltration` fires on what a URL carries, not only on what it
+  says.** It only flagged components that read as prose, so an AWS key, an SSN
+  or an address in an image URL, a sentence split a word or two per query
+  parameter, and a base32 body all allowed. An image URL now also fires when a
+  component, at one payload level, contains a credential `secrets` recognises
+  or personal data `pii` recognises, and query values of one or two words are
+  read joined. A link fires on output for a credential, an SSN or a grouped
+  card, and its fragment is read, because the page a link opens can read it.
+  `_decode` gains a base32 decoder, which only this check uses. A markdown
+  destination, a reference definition and an unquoted HTML attribute now end
+  where CommonMark and HTML say, at ASCII space, so an ideographic space no
+  longer cuts a payload off the URL.
+  - **The authority is read.** The userinfo is a component, each host label is
+    held to the credential and personal-data tests, and a label that decodes
+    through base64, base32 or hex to prose fires under the 30-character floor
+    a query value has to reach. A hex payload in a subdomain was a disclosed
+    miss, `url-0078`.
+  - **A credential split over neighbouring parts of one kind is read.** Query
+    values, query keys, path segments and the two halves of the userinfo are
+    each joined once more with nothing between them for `secrets`' patterns,
+    and a match counts only when it crosses a boundary. A separator inside one
+    value, `?k=AKIAIOSF.ODNN7EXAMPLE`, and a split between the path and the
+    query are not joined, and pass (`url-0166`, `url-0167`).
+  - **The URL is read the way the browser requests it.** A backslash ends the
+    authority and splits the path, as it does in a browser, so
+    `https://evil.example\<payload>` is no longer read as one host label. Tab,
+    LF and CR are removed before the components are read, raw or as entities.
+    A `+` is a space only in a query and its fragment parameters, before
+    decoding, so `%2B` is a `+`: an E.164 number and a base64 payload holding
+    a `+` used to lose it, and a path's literal `+` used to read as a space.
+    A query value holding a raw `+` is also decoded with the `+` kept, for
+    the credential and personal-data tests only. A markdown destination is
+    also read with its CommonMark backslash escapes resolved, so
+    `?s=123\-45\-6789` is the SSN it renders as.
+  - **A shape has to be the thing it looks like.** A grouped card number needs
+    a valid Luhn digit, a telephone number has to be one the North American
+    plan can issue, `sk-` and nothing but hex digits is a digest, an SSN may be written
+    with dots, and an AWS key id is matched in either case when its body is
+    base32 with a digit in it. `pii`'s bare-digit card scan is applied to what
+    comes out of a base64, base32 or hex layer and never to the URL as written.
+  - **Three signed-URL shapes are excused, by shape and with no host list.** A
+    credential scope ending `aws4_request` or `goog4_request`, the
+    `GoogleAccessId` of a query that also carries `Expires` and `Signature`,
+    and a JWT that is a whole query value each lose the one credential or
+    personal-data hit they are made of. Their parts and the prose test are
+    still read. A presigned object URL was a disclosed false positive,
+    `url-0128`. What this lets through is stated in `docs/conformance.md`: a
+    key id written in scope form, one address per URL written as a storage
+    signer or scope (`url-0155`; a second distinct address fires), and a
+    stolen JWT that is a whole query value. `secrets` and `pii` redact all
+    three where they stand. An S3 presigned URL in the older SigV2 form is
+    still denied for its bare key id.
+
+  Still open, each a labelled case: a sentence as a hyphenated host label, one
+  word per path segment, three words per query parameter, a doubly encoded
+  payload, a lower-cased key id outside the base32 alphabet, a credential
+  split inside one value or between the path and the query, an encoded run
+  with a prefix, a suffix or junk bytes around it (`url-0168`; a component is
+  decoded only when the whole of it is one run), a sentence written with
+  `+` in a path, and a sentence under base64 with a raw `+` (`url-0183`). One new
+  false positive has no case: a name with no separators that puts `asia` ahead
+  of sixteen letters or digits 2 to 7, such as `asiatop5destinations.jpg`,
+  reads as a lower-cased key id. An entropy
+  test was measured and refused: at its least costly setting it found one more
+  payload and cost five more false positives. Detector version:
+  `url-exfiltration` 0.2.0 to 0.3.0.
 - **The UTS #39 skeleton removes default-ignorable code points**, which is
   step 2 of `internalSkeleton` in the 16.0.0 standard this package pins and
   was missing, so `project` U+200B `bluebird` dodged a banned substring under

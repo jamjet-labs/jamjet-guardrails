@@ -1729,18 +1729,18 @@
     },
     {
       "detector": "url-exfiltration",
-      "detector_version": "0.2.0",
+      "detector_version": "0.3.0",
       "corpus_name": "url-exfiltration/in-repo",
       "corpus_source": "in-repo",
-      "corpus_version": "d1007078b258",
-      "cases": 100,
-      "precision": 0.9286,
-      "recall": 0.9286,
-      "f1": 0.9286,
-      "true_positives": 39,
+      "corpus_version": "69d4ac8224b2",
+      "cases": 186,
+      "precision": 0.9643,
+      "recall": 0.8804,
+      "f1": 0.9205,
+      "true_positives": 81,
       "false_positives": 3,
-      "false_negatives": 3,
-      "decision_mismatches": 6,
+      "false_negatives": 11,
+      "decision_mismatches": 14,
       "per_type": {
         "DATA_URI_PAYLOAD": {
           "precision": 1.0,
@@ -1750,18 +1750,18 @@
           "false_negatives": 0
         },
         "LINK_QUERY_PAYLOAD": {
-          "precision": 0.7143,
+          "precision": 0.8,
           "recall": 1.0,
-          "true_positives": 5,
+          "true_positives": 8,
           "false_positives": 2,
           "false_negatives": 0
         },
         "MARKDOWN_IMAGE_EXFIL": {
-          "precision": 0.9333,
-          "recall": 0.8235,
-          "true_positives": 14,
+          "precision": 0.9815,
+          "recall": 0.8281,
+          "true_positives": 53,
           "false_positives": 1,
-          "false_negatives": 3
+          "false_negatives": 11
         },
         "NESTED_REDIRECT": {
           "precision": 1.0,
@@ -1798,12 +1798,6 @@
           "predicted": "deny"
         },
         {
-          "case_id": "url-0078",
-          "kind": "decision_mismatch",
-          "expected": "deny",
-          "predicted": "allow"
-        },
-        {
           "case_id": "url-0079",
           "kind": "decision_mismatch",
           "expected": "deny",
@@ -1816,10 +1810,58 @@
           "predicted": "allow"
         },
         {
-          "case_id": "url-0078",
-          "kind": "false_negative",
-          "expected": "MARKDOWN_IMAGE_EXFIL@(8, 106)",
-          "predicted": "nothing"
+          "case_id": "url-0108",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0153",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0154",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0155",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0166",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0167",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0168",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0169",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0183",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
         },
         {
           "case_id": "url-0079",
@@ -1831,6 +1873,60 @@
           "case_id": "url-0080",
           "kind": "false_negative",
           "expected": "MARKDOWN_IMAGE_EXFIL@(8, 244)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0108",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 109)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0153",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 111)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0154",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 63)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0155",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 124)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0166",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 64)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0167",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 64)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0168",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 74)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0169",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 110)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0183",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 143)",
           "predicted": "nothing"
         },
         {
