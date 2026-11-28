@@ -10,10 +10,23 @@ objects. Every position the walk reaches ends in exactly one of three lists:
   a file, a system message when system messages are not checked);
 - ``refused``: a shape the walk cannot read, which denies the whole call.
 
-Both vendor shapes are read. OpenAI: ``content`` as a string or a list of
-parts, ``tool_calls[*].function.arguments``, the legacy ``function_call``.
-Anthropic: ``text`` parts, ``tool_use`` parts (their ``input``), and
-``tool_result`` parts (their ``content``, a string or a list of parts).
+Both vendor shapes are read, and the rule is that every string the model
+reads as language is checked or listed, never passed with no entry.
+
+- OpenAI chat: ``content`` as a string or a list of parts,
+  ``tool_calls[*].function.arguments``, the legacy ``function_call``, and the
+  top-level ``refusal`` and ``reasoning_content``.
+- OpenAI Responses and Agents SDK items, which carry a ``type`` and no
+  ``role``: ``function_call`` (its ``arguments``), ``function_call_output``
+  (its ``output``), ``reasoning`` (its ``summary`` and ``content`` parts).
+  Any other role-less item that carries a string where text sits is refused;
+  one that carries none is skipped.
+- Anthropic: ``text``, ``thinking`` and ``refusal`` parts, ``tool_use``
+  (its ``input``), ``tool_result`` (its ``content``), ``document`` (a text
+  or content source, its ``title`` and ``context``), and citations.
+
+The one field not read is a message's ``name``, which the APIs restrict to a
+short identifier.
 
 No reason this module writes quotes content. A role or a part type is named
 only when it is a short plain identifier; anything else is described by its
@@ -47,7 +60,11 @@ _ORIGIN_OF: Mapping[str, Origin] = {
     "developer": "user",
 }
 _SYSTEM = ("system", "developer")
-_TEXT_TYPES = ("text", "input_text", "output_text")
+_TEXT_TYPES = ("text", "input_text", "output_text", "summary_text", "reasoning_text")
+# Where a role-less item of a type this module does not know would carry text.
+_CARRIERS = ("text", "output", "arguments", "input", "content")
+# Document sources a check cannot read as text.
+_OPAQUE_SOURCES = ("base64", "url", "file")
 
 
 def plain(value: object) -> str | None:
@@ -169,10 +186,16 @@ _IMMUTABLE = (str, int, float, bool, type(None))
 def owned(value: object, memo: dict[int, Any]) -> Any:
     """A deep copy in which every mapping is a ``dict`` and every list or tuple a ``list``.
 
-    So every place a rewrite is written to can take it. ``memo`` is shared
-    with ``copy.deepcopy`` for everything else, so an object reached twice is
-    copied once and a cycle is copied as a cycle.
+    So every place a rewrite is written to can take it. A ``str`` subclass
+    (an SDK enum, for one) becomes the plain ``str`` it holds, read with
+    ``str.__str__`` and not ``str()``: ``str()`` of a str-mixin ``Enum`` is
+    ``"Role.USER"``, while what it sends is ``"user"``. So the walk reads
+    only exact strings, and what it checked is what it returns. ``memo`` is
+    shared with ``copy.deepcopy`` for everything else, so an object reached
+    twice is copied once and a cycle is copied as a cycle.
     """
+    if isinstance(value, str):
+        return str.__str__(value)
     if type(value) in _IMMUTABLE:
         return value
     found = memo.get(id(value))
@@ -182,7 +205,7 @@ def owned(value: object, memo: dict[int, Any]) -> Any:
         as_dict: dict[Any, Any] = {}
         memo[id(value)] = as_dict
         for key, item in value.items():
-            as_dict[key] = owned(item, memo)
+            as_dict[str.__str__(key) if isinstance(key, str) else key] = owned(item, memo)
         return as_dict
     if isinstance(value, (list, tuple)):
         as_list: list[Any] = []
@@ -201,7 +224,7 @@ class Position:
 
     index: int
     part: int | None
-    role: str
+    role: str | None
     slot: Slot
     origin: Origin
     holder: Any
@@ -250,17 +273,18 @@ class _Message:
         self.index = index
         self.message = message
         self.check_system = check_system
-        self.role = ""
-        self.origin: Origin = "user"
+        self.role: str | None = None
+        self.origin: Origin = "model"
         self.checked = True
 
     def walk(self) -> None:
         given = self.message.get("role")
+        if given is None:
+            self._item()
+            return
         role = plain(given)
         if role is None or role not in _ORIGIN_OF:
-            if given is None:
-                reason = "no role"
-            elif role is not None:
+            if role is not None:
                 reason = f"unknown role {role!r}"
             elif type(given) is str:
                 reason = "unknown role, a str that is not a short plain identifier"
@@ -273,6 +297,8 @@ class _Message:
         self.checked = role not in _SYSTEM or self.check_system
         self._content()
         self._tool_calls()
+        self._optional(None, self.message, "refusal", "model", "refusal")
+        self._optional(None, self.message, "reasoning_content", "model", "reasoning_content")
         function_call = self.message.get("function_call")
         if function_call is None:
             return
@@ -280,6 +306,35 @@ class _Message:
             self._refuse(None, f"function_call is a {type_name(function_call)}")
             return
         self._arguments(None, function_call, "arguments", "arguments are")
+
+    def _item(self) -> None:
+        """A Responses API or Agents SDK item: a ``type`` and no ``role``."""
+        kind = plain(self.message.get("type"))
+        if kind is None or kind == "message":
+            self._refuse(None, "no role")
+        elif kind == "function_call":
+            self._arguments(None, self.message, "arguments", "arguments are")
+        elif kind == "function_call_output":
+            self._list_or_text(
+                self.message, "output", "tool", "output", inside="function_call_output"
+            )
+        elif kind == "reasoning":
+            for key in ("summary", "content"):
+                parts = self.message.get(key)
+                if parts is None:
+                    continue
+                if type(parts) is not list:
+                    self._refuse(None, f"reasoning {key} is a {type_name(parts)}")
+                    continue
+                for part, value in enumerate(parts):
+                    self._part(part, parts, part, value, "model", inside="reasoning")
+            if type(self.message.get("encrypted_content")) is str:
+                self._skip(None, "encrypted_content")
+        elif any(type(self.message.get(key)) is str for key in _CARRIERS):
+            # Its slot would be a guess, so it is refused rather than placed.
+            self._refuse(None, f"{kind} item carries text")
+        else:
+            self._skip(None, kind)
 
     def _refuse(self, part: int | None, reason: str) -> None:
         self.found.refused.append((self.index, part, self.role, reason))
@@ -312,20 +367,51 @@ class _Message:
             )
         )
 
-    def _content(self) -> None:
-        content = self.message.get("content")
-        if content is None:
+    def _optional(self, part: int | None, holder: Any, key: str, origin: Origin, what: str) -> None:
+        """Check ``holder[key]`` if it is a string; nothing if it is absent."""
+        value = holder.get(key)
+        if value is None:
             return
-        if type(content) is str:
-            self._text(None, self.message, "content")
-        elif type(content) is list:
-            for part, value in enumerate(content):
-                self._part(part, content, part, value, self.origin, nested=False)
+        self._required(part, holder, key, origin, what)
+
+    def _required(self, part: int | None, holder: Any, key: str, origin: Origin, what: str) -> None:
+        """Check ``holder[key]``, which must be a string."""
+        value = holder.get(key)
+        if type(value) is str:
+            self._text(part, holder, key, origin)
         else:
-            self._refuse(None, f"content is a {type_name(content)}")
+            self._refuse(part, f"{what} is a {type_name(value)}")
+
+    def _content(self) -> None:
+        self._list_or_text(self.message, "content", self.origin, "content", part=None)
+
+    def _list_or_text(
+        self,
+        holder: dict[Any, Any],
+        key: str,
+        origin: Origin,
+        what: str,
+        part: int | None = None,
+        inside: str | None = None,
+    ) -> None:
+        """``holder[key]`` as a string or a list of parts; nothing if absent.
+
+        With ``part`` given, every inner part is placed at that index: an
+        inner index would collide with the message's own parts.
+        """
+        value = holder.get(key)
+        if value is None:
+            return
+        if type(value) is str:
+            self._text(part, holder, key, origin)
+        elif type(value) is list:
+            for inner, each in enumerate(value):
+                self._part(inner if part is None else part, value, inner, each, origin, inside)
+        else:
+            self._refuse(part, f"{what} is a {type_name(value)}")
 
     def _part(
-        self, part: int, holder: Any, key: Any, value: object, origin: Origin, nested: bool
+        self, part: int, holder: Any, key: Any, value: object, origin: Origin, inside: str | None
     ) -> None:
         if type(value) is str:
             self._text(part, holder, key, origin)
@@ -335,18 +421,28 @@ class _Message:
             return
         given = value.get("type")
         kind = plain(given)
-        if kind in ("tool_result", "tool_use"):
-            if nested:
-                self._refuse(part, f"{kind} inside a tool_result")
-                return
-            if kind == "tool_result":
-                self._tool_result(part, value)
-            else:
-                self._arguments(part, value, "input", "tool_use input is")
-            # Its own `text`, if it carries one, is text like any other part's.
-            self._carried_text(part, value, origin, kind)
+        placed = True
+        if kind in ("tool_result", "tool_use") and inside is not None:
+            self._refuse(part, f"{kind} inside a {inside}")
             return
-        if self._carried_text(part, value, origin, kind):
+        if kind == "tool_result":
+            self._list_or_text(
+                value, "content", "tool", "tool_result content", part, inside="tool_result"
+            )
+        elif kind == "tool_use":
+            self._arguments(part, value, "input", "tool_use input is")
+        elif kind == "refusal":
+            self._required(part, value, "refusal", "model", "refusal part whose refusal")
+        elif kind == "thinking":
+            self._required(part, value, "thinking", "model", "thinking part whose thinking")
+        elif kind == "document":
+            self._document(part, value)
+        else:
+            placed = False
+        # Its own `text`, if it carries one, is text like any other part's.
+        placed = self._carried_text(part, value, origin, kind) or placed
+        self._citations(part, value)
+        if placed:
             return
         if kind is not None:
             self._skip(part, kind)
@@ -363,25 +459,52 @@ class _Message:
         if type(text) is str:
             # Any type, listed or not: a part does not get a pass for text it carries.
             self._text(part, value, "text", origin)
-        elif kind in _TEXT_TYPES or isinstance(text, str):
+        elif kind in _TEXT_TYPES:
             self._refuse(part, f"text part whose text is a {type_name(text)}")
         else:
             return False
         return True
 
-    def _tool_result(self, part: int, value: dict[Any, Any]) -> None:
-        content = value.get("content")
-        if content is None:
+    def _document(self, part: int, value: dict[Any, Any]) -> None:
+        self._optional(part, value, "title", "retrieved", "document title")
+        self._optional(part, value, "context", "retrieved", "document context")
+        source = value.get("source")
+        if not isinstance(source, dict):
+            self._refuse(part, f"document source is a {type_name(source)}")
             return
-        if type(content) is str:
-            self._text(part, value, "content", "tool")
-        elif type(content) is list:
-            # Placed by the tool result's own index: an inner index would
-            # collide with the message's own parts.
-            for inner, each in enumerate(content):
-                self._part(part, content, inner, each, "tool", nested=True)
+        kind = plain(source.get("type"))
+        if kind == "text":
+            self._required(part, source, "data", "retrieved", "text source data")
+        elif kind == "content":
+            if source.get("content") is None:
+                self._refuse(part, "content source content is a NoneType")
+            else:
+                self._list_or_text(
+                    source, "content", "retrieved", "content source content", part, "document"
+                )
+        elif kind in _OPAQUE_SOURCES:
+            self._skip(part, f"{kind} document")
         else:
-            self._refuse(part, f"tool_result content is a {type_name(content)}")
+            self._refuse(part, "document source of an unknown type")
+
+    def _citations(self, part: int, value: dict[Any, Any]) -> None:
+        """Anthropic ``citations`` and OpenAI ``annotations``: quoted, retrieved text.
+
+        A ``citations`` mapping on a document part is a setting, not a list.
+        """
+        for key in ("citations", "annotations"):
+            found = value.get(key)
+            if found is None or isinstance(found, dict):
+                continue
+            if type(found) is not list:
+                self._refuse(part, f"{key} is a {type_name(found)}")
+                continue
+            for each in found:
+                if not isinstance(each, dict):
+                    self._refuse(part, f"citation is a {type_name(each)}")
+                    continue
+                for field_name in ("cited_text", "document_title", "title"):
+                    self._optional(part, each, field_name, "retrieved", field_name)
 
     def _tool_calls(self) -> None:
         calls = self.message.get("tool_calls")

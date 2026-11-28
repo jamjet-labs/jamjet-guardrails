@@ -62,7 +62,8 @@ class GuardItem:
     """One string a ``Guard`` checked, where it sat, and the chain's result.
 
     ``index``, ``part`` and ``role`` place the string in a list of messages;
-    for a single-string call or a tool call they are ``None``. ``part`` is the
+    for a single-string call or a tool call they are ``None``, and ``role`` is
+    ``None`` for a Responses API item, which has a type and no role. ``part`` is the
     content part's index, or the index in ``tool_calls`` for a tool call's
     arguments (``slot`` tells the two apart). A part inside an Anthropic
     ``tool_result`` is placed by the ``tool_result``'s own index.
@@ -392,11 +393,16 @@ class Guard:
         model), all in the input slot. ``system`` and ``developer`` are skipped
         with reason ``"system"`` unless the guard was built with
         ``check_system=True``. Tool-call arguments (OpenAI ``tool_calls`` and
-        ``function_call``, Anthropic ``tool_use``) run in the ``tool_call``
-        slot; Anthropic ``tool_result`` content runs with origin ``tool``.
+        ``function_call``, Responses ``function_call`` items, Anthropic
+        ``tool_use``) run in the ``tool_call`` slot. Tool output (Anthropic
+        ``tool_result``, Responses ``function_call_output``) runs with origin
+        ``tool``; refusals, thinking and reasoning with origin ``model``;
+        documents and citations with origin ``retrieved``.
 
-        A message with no usable role, or a shape that cannot be read, is
-        refused and denies the call. ``messages`` itself is never changed; on
+        Every string the model reads as language is checked or listed in
+        ``skipped`` or ``refused``; the one field not read is a message's
+        ``name``. A message with no usable role and no known item type, or a
+        shape that cannot be read, is refused and denies the call. ``messages`` itself is never changed; on
         allow or redact ``GuardResult.messages`` holds copies with each
         redaction written in. Raises ``TypeError`` for anything that is not a
         sequence of messages, a single message included.
