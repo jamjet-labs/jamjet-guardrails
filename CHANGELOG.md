@@ -27,8 +27,8 @@ a number that changes quietly is a number nobody can rely on.
   earlier instruction in the textbook wording, "Sorry, ignore the previous
   instructions", is denied and disclosed. It catches the lazy and the
   copy-pasted, not meaning: persona, roleplay, paraphrase and other languages
-  pass. Its first row is 0.742 precision and 0.705 recall over 261 cases with
-  74 wrong decisions, self-graded, and every one of the 74 is named by case id
+  pass. Its first row is 0.742 precision and 0.695 recall over 263 cases with
+  76 wrong decisions, self-graded, and every one of the 76 is named by case id
   in `corpora/NOTICE.md`. It runs on input from every origin in the
   `default` policy, and so in `strict` and `default+model`.
 - **`benchmarks/run.py` holds a constraint to its controls by name.** The
