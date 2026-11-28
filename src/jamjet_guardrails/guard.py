@@ -21,20 +21,13 @@ writes rewrites back and decides.
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
-from jamjet_guardrails._messages import (
-    Refusal,
-    Slot,
-    decode_arguments,
-    encode_rewrite,
-    type_name,
-    walk,
-)
+from jamjet_guardrails._arguments import Refusal, decode_arguments, encode_rewrite
+from jamjet_guardrails._messages import Slot, fresh, is_identifier, type_name, walk
 from jamjet_guardrails.audit import audit_record
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.errors import GuardrailUnavailableError
@@ -68,6 +61,13 @@ class GuardItem:
     arguments (``slot`` tells the two apart). A part inside an Anthropic
     ``tool_result`` is placed by the ``tool_result``'s own index.
 
+    ``field`` is the path inside the message, such as ``"content[2].text"`` or
+    ``"tool_calls[0].function.arguments"``, built only from key names and
+    indices the walker chose; a key that is not path-safe appears as ``?<n>``,
+    its position in its mapping. No two items of one call share ``(index,
+    part, field)``. It is ``None`` for the text of a single-string call or a
+    tool call's arguments, and ``"name"`` for a tool name that was checked.
+
     ``result`` holds the checked content and is left out of ``repr``.
     """
 
@@ -77,24 +77,28 @@ class GuardItem:
     part: int | None
     role: str | None
     result: ChainResult = field(repr=False)
+    field: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Skipped:
     """One position that was not checked, and why.
 
-    In ``GuardResult.skipped`` it was seen, is not text, and passed through
-    on purpose: an image, a file, or a system message when system messages
-    are not checked. In ``GuardResult.refused`` it could not be read or may
-    not pass, and it denied the call. ``index`` is ``None`` for a call that is
-    not a list of messages. ``role`` and ``reason`` never carry content: a
-    role is kept only when it is a short plain identifier.
+    In ``GuardResult.skipped`` it was seen and passed through on purpose: a
+    media part (an image, audio, a file), or a text of a system message when
+    system messages are not checked. In ``GuardResult.refused`` it could not
+    be read or may not pass, and it denied the call. ``index`` is ``None`` for
+    a call that is not a list of messages. ``field`` is the path inside the
+    message, as on ``GuardItem``, or ``None`` for a whole message or call.
+    ``role``, ``field`` and ``reason`` never carry content: a role is kept
+    only when it is a short plain identifier.
     """
 
     index: int | None
     part: int | None
     role: str | None
     reason: str
+    field: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,9 +134,10 @@ class GuardResult:
         """The audit record of the call, JSON-safe, with no content in it.
 
         ``{"decision", "items", "skipped", "refused"}``. Each item has
-        ``slot``, ``origin``, ``index``, ``part``, ``role`` and ``record``,
-        which is ``audit_record`` of its ``ChainResult``. Each skipped or
-        refused entry has ``index``, ``part``, ``role`` and ``reason``. Every
+        ``slot``, ``origin``, ``index``, ``part``, ``role``, ``field`` and
+        ``record``, which is ``audit_record`` of its ``ChainResult``. Each
+        skipped or refused entry has ``index``, ``part``, ``role``, ``field``
+        and ``reason``. Every
         key is always present. Neither ``text`` nor ``messages`` is in it,
         under any key.
 
@@ -148,6 +153,7 @@ class GuardResult:
                     "index": item.index,
                     "part": item.part,
                     "role": item.role,
+                    "field": item.field,
                     "record": audit_record(item.result),
                 }
                 for item in self.items
@@ -158,7 +164,13 @@ class GuardResult:
 
 
 def _entry(entry: Skipped) -> dict[str, Any]:
-    return {"index": entry.index, "part": entry.part, "role": entry.role, "reason": entry.reason}
+    return {
+        "index": entry.index,
+        "part": entry.part,
+        "role": entry.role,
+        "field": entry.field,
+        "reason": entry.reason,
+    }
 
 
 class Blocked(Exception):
@@ -395,43 +407,53 @@ class Guard:
         ``check_system=True``. Tool-call arguments (OpenAI ``tool_calls`` and
         ``function_call``, Responses ``function_call`` items, Anthropic
         ``tool_use``) run in the ``tool_call`` slot. Tool output (Anthropic
-        ``tool_result``, Responses ``function_call_output``) runs with origin
+        ``tool_result``, Responses ``function_call_output``, and any part or
+        item whose type ends in ``_result`` or ``_output``) runs with origin
         ``tool``; refusals, thinking and reasoning with origin ``model``;
         documents and citations with origin ``retrieved``.
 
-        Every string the model reads as language is checked or listed in
-        ``skipped`` or ``refused``; the one field not read is a message's
-        ``name``. A message with no usable role and no known item type, or a
-        shape that cannot be read, is refused and denies the call. ``messages`` itself is never changed; on
-        allow or redact ``GuardResult.messages`` holds copies with each
-        redaction written in. Raises ``TypeError`` for anything that is not a
-        sequence of messages, a single message included.
+        Every key is a known text carrier, on the short opaque table (ids,
+        types, signatures, encrypted content, cache settings, and media
+        payloads inside a media part), or checked generically: every string
+        under a key, part type or item type this guard does not know is
+        checked as text, so no shape passes unread. A ``name`` or a key that
+        is a plain identifier is not checked; any other is. Media parts and
+        unchecked system messages are listed in ``skipped``. A message with no
+        usable role or item type, a known field of the wrong type, nesting
+        deeper than 64 levels or a cycle is refused and denies the call.
+        ``messages`` itself is never changed; on allow or redact
+        ``GuardResult.messages`` holds copies with each redaction written in.
+        Raises ``TypeError`` for anything that is not a sequence of messages,
+        a single message included.
         """
         walked = walk(messages, check_system=self._check_system)
         items: list[GuardItem] = []
         refused = [Skipped(*note) for note in walked.refused]
         for position in walked.positions:
             where = (position.index, position.part, position.role)
-            value = position.holder[position.key]
-            decoded = decode_arguments(value) if position.arguments else None
+            value = position.key if position.kind == "key" else position.holder[position.key]
+            decoded = decode_arguments(value) if position.kind == "arguments" else None
             if isinstance(decoded, Refusal):
-                refused.append(Skipped(*where, decoded.reason))
+                refused.append(Skipped(*where, decoded.reason, position.field))
                 continue
             text = value if decoded is None else decoded.text
-            found = self._item(position.slot, position.origin, text, *where)
+            found = self._item(position.slot, position.origin, text, *where, position.field)
             if isinstance(found, Skipped):
                 refused.append(found)
                 continue
             items.append(found)
             if found.result.decision != "redact":
                 continue
-            rewritten = (
-                found.result.content
-                if decoded is None
-                else self._arguments_after(found, decoded.form)
-            )
+            rewritten: object
+            if position.kind == "key":
+                rewritten = Refusal("a redacted key cannot be written back")
+            elif position.slot == "tool_call":
+                form = "raw" if decoded is None else decoded.form
+                rewritten = self._arguments_after(found, form)
+            else:
+                rewritten = found.result.content
             if isinstance(rewritten, Refusal):
-                refused.append(Skipped(*where, rewritten.reason))
+                refused.append(Skipped(*where, rewritten.reason, position.field))
             else:
                 position.holder[position.key] = rewritten
         return self._finish(
@@ -443,11 +465,15 @@ class Guard:
         )
 
     def messages(self, messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        """The messages to send, redacted where needed. Raises ``Blocked`` on deny."""
+        """The messages to send, redacted where needed. Raises ``Blocked`` on deny.
+
+        Fresh copies: editing them does not change the ``GuardResult`` that
+        was recorded.
+        """
         result = self.check_messages(messages)
         if result.decision == "deny" or result.messages is None:
             raise Blocked(result)
-        return list(result.messages)
+        return fresh(result.messages)
 
     def check_tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> GuardResult:
         """Check the arguments a model wrote for a tool. Never raises on a decision.
@@ -464,27 +490,14 @@ class Guard:
         that no longer parses where the original did is refused. On allow,
         ``text`` is the string given, or a mapping's JSON text.
 
-        ``name`` is validated, not checked. Raises ``TypeError`` for a ``name``
-        that is not a ``str`` or ``arguments`` that are neither a ``str`` nor a
-        mapping.
+        A ``name`` that is a plain identifier (1 to 128 characters from
+        ``A-Z a-z 0-9 _ . : / -``) is not checked; any other name is checked in
+        the ``tool_call`` slot as an item with ``field="name"``, and a
+        redaction of it is refused, since only the arguments are handed back.
+        Raises ``TypeError`` for a ``name`` that is not a ``str`` or
+        ``arguments`` that are neither a ``str`` nor a mapping.
         """
-        _name(name)
-        if not isinstance(arguments, (str, Mapping)):
-            raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
-        decoded = decode_arguments(arguments)
-        if isinstance(decoded, Refusal):
-            return self._finish([], [], [Skipped(None, None, None, decoded.reason)], None, None)
-        found = self._item("tool_call", "model", decoded.text, None, None, None)
-        if isinstance(found, Skipped):
-            return self._finish([], [], [found], None, None)
-        if found.result.decision == "redact":
-            rewritten = self._arguments_after(found, decoded.form)
-            if isinstance(rewritten, Refusal):
-                refusal = Skipped(None, None, None, rewritten.reason)
-                return self._finish([found], [], [refusal], None, None)
-            return self._finish([found], [], [], found.result.content, None)
-        given = arguments if isinstance(arguments, str) else decoded.text
-        return self._finish([found], [], [], given, None)
+        return self._check_call(name, arguments)[0]
 
     def tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> str | Mapping[str, Any]:
         """The arguments to run the tool with. Raises ``Blocked`` on deny.
@@ -492,21 +505,52 @@ class Guard:
         On allow, ``arguments`` itself. On a rewrite, the rewritten JSON text
         for a string, or a new ``dict`` for a mapping.
         """
-        result = self.check_tool_call(name, arguments)
-        text = _passed(result)
-        if result.decision == "allow":
-            return arguments
-        if isinstance(arguments, str):
-            return text
-        return cast(dict[str, Any], json.loads(text))
+        result, arguments_to_use = self._check_call(name, arguments)
+        _passed(result)
+        return cast("str | Mapping[str, Any]", arguments_to_use)
+
+    def _check_call(
+        self, name: str, arguments: str | Mapping[str, Any]
+    ) -> tuple[GuardResult, object]:
+        """The result, and the arguments to hand back: given, or the rewrite as parsed."""
+        _name(name)
+        if not isinstance(arguments, (str, Mapping)):
+            raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
+        items, refused = self._name_item(name, "tool_call", "model")
+        decoded = decode_arguments(arguments)
+        if isinstance(decoded, Refusal):
+            refused.append(Skipped(None, None, None, decoded.reason))
+            return self._finish(items, [], refused, None, None), None
+        found = self._item("tool_call", "model", decoded.text, None, None, None)
+        if isinstance(found, Skipped):
+            refused.append(found)
+            return self._finish(items, [], refused, None, None), None
+        items.append(found)
+        if found.result.decision == "redact":
+            rewritten = self._arguments_after(found, decoded.form)
+            if isinstance(rewritten, Refusal):
+                refused.append(Skipped(None, None, None, rewritten.reason))
+                return self._finish(items, [], refused, None, None), None
+            return self._finish(items, [], refused, found.result.content, None), rewritten
+        given = arguments if isinstance(arguments, str) else decoded.text
+        return self._finish(items, [], refused, given, None), arguments
 
     def check_tool_result(self, name: str, text: str) -> GuardResult:
         """Check what a tool returned, under the input list for origin ``tool``.
 
-        ``name`` is validated, not checked. Never raises on a decision.
+        ``name`` is read as ``check_tool_call`` reads it, checked as an input
+        with origin ``tool`` unless it is a plain identifier. Never raises on a
+        decision.
         """
         _name(name)
-        return self._single("input", "tool", _text(text))
+        content = _text(text)
+        items, refused = self._name_item(name, "input", "tool")
+        found = self._item("input", "tool", content, None, None, None)
+        if isinstance(found, Skipped):
+            refused.append(found)
+            return self._finish(items, [], refused, None, None)
+        items.append(found)
+        return self._finish(items, [], refused, found.result.content, None)
 
     def tool_result(self, name: str, text: str) -> str:
         """The tool's text to give the model, redacted if needed. Raises ``Blocked`` on deny."""
@@ -522,18 +566,38 @@ class Guard:
         index: int | None,
         part: int | None,
         role: str | None,
+        where: str | None = None,
     ) -> GuardItem | Skipped:
         """Run one slot's chain over one string: an item, or a refused entry."""
         if not _encodable(text):
-            return Skipped(index, part, role, _SURROGATE)
+            return Skipped(index, part, role, _SURROGATE, where)
         if slot == "input":
             outcome = self._input[origin].run(text, Context(direction="input", origin=origin))
         else:
             chain = self._tool_call if slot == "tool_call" else self._output
             outcome = chain.run(text, Context(direction="output", origin=origin))
         return GuardItem(
-            slot=slot, origin=origin, index=index, part=part, role=role, result=outcome
+            slot=slot, origin=origin, index=index, part=part, role=role, result=outcome, field=where
         )
+
+    def _name_item(
+        self, name: str, slot: Slot, origin: Origin
+    ) -> tuple[list[GuardItem], list[Skipped]]:
+        """A tool name: nothing if it is a plain identifier, else checked where it stands.
+
+        The methods hand back only the arguments or the text, so a redacted
+        name cannot be passed on; it is refused.
+        """
+        text = str.__str__(name)
+        if is_identifier(text):
+            return [], []
+        found = self._item(slot, origin, text, None, None, None, "name")
+        if isinstance(found, Skipped):
+            return [], [found]
+        if found.result.decision == "redact":
+            reason = "a redacted tool name cannot be passed on"
+            return [found], [Skipped(None, None, None, reason, "name")]
+        return [found], []
 
     def _single(self, slot: Slot, origin: Origin, text: str) -> GuardResult:
         found = self._item(slot, origin, text, None, None, None)

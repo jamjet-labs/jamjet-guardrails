@@ -13,7 +13,9 @@ from __future__ import annotations
 import copy
 import enum
 import json
-from collections.abc import Callable, Iterator, Mapping
+import re
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -27,11 +29,13 @@ from jamjet_guardrails import (
     Finding,
     Guard,
     GuardItem,
+    GuardrailUnavailableError,
     GuardResult,
     Kind,
     Provenance,
     Skipped,
     Verdict,
+    _messages,
     load_policy,
     register,
     saw,
@@ -221,10 +225,17 @@ def test_text_parts_are_checked_and_other_parts_are_listed_as_skipped() -> None:
         "text under an unknown type",
     ]
     assert [item.part for item in result.items] == [0, 2, 3, 4, 6]
+    assert [item.field for item in result.items] == [
+        "content[0].text",
+        "content[2]",
+        "content[3].text",
+        "content[4].text",
+        "content[6].text",
+    ]
     assert result.skipped == (
-        Skipped(index=0, part=1, role="user", reason="image_url"),
-        Skipped(index=0, part=5, role="user", reason="input_audio"),
-        Skipped(index=0, part=7, role="user", reason="file"),
+        Skipped(index=0, part=1, role="user", reason="image_url", field="content[1]"),
+        Skipped(index=0, part=5, role="user", reason="input_audio", field="content[5]"),
+        Skipped(index=0, part=7, role="user", reason="file", field="content[7]"),
     )
     assert result.refused == ()
     assert result.messages is not None
@@ -317,7 +328,9 @@ def test_anthropic_tool_use_and_tool_result_parts_are_checked() -> None:
         (1, 1, "user", "input", "tool"),
         (1, 3, "user", "input", "user"),
     ]
-    assert result.skipped == (Skipped(index=1, part=1, role="user", reason="image"),)
+    assert result.skipped == (
+        Skipped(index=1, part=1, role="user", reason="image", field="content[1].content[1]"),
+    )
 
 
 def test_tool_use_and_tool_result_are_checked_under_any_role() -> None:
@@ -448,11 +461,6 @@ def test_a_message_that_is_not_a_mapping_is_refused(message: object, reason: str
     ("message", "where", "reason"),
     [
         ({"role": "user", "content": 42}, (0, None, "user"), "content is a int"),
-        (
-            {"role": "user", "content": {"type": "text", "text": PLAIN}},
-            (0, None, "user"),
-            "content is a dict",
-        ),
         ({"role": "user", "content": b"bytes"}, (0, None, "user"), "content is a bytes"),
         ({"role": "user", "content": [PLAIN, 42]}, (0, 1, "user"), "part is a int"),
         ({"role": "user", "content": [[PLAIN]]}, (0, 0, "user"), "part is a list"),
@@ -488,14 +496,6 @@ def test_a_message_that_is_not_a_mapping_is_refused(message: object, reason: str
             "tool call is a str",
         ),
         (
-            {
-                "role": "assistant",
-                "tool_calls": [{"type": "custom", "custom": {"input": TAGGED}}],
-            },
-            (0, 0, "assistant"),
-            "tool call has no function",
-        ),
-        (
             {"role": "assistant", "tool_calls": [{"function": "search"}]},
             (0, 0, "assistant"),
             "function is a str",
@@ -523,9 +523,11 @@ def test_a_shape_the_walker_cannot_read_is_refused(
 
 
 def test_an_unhashable_part_type_is_read_without_raising() -> None:
+    # `type` is opaque, so its value is never read; an untyped part is no longer
+    # listed, since nothing unrecognised is skipped.
     result = Guard().check_messages([{"role": "user", "content": [{"type": ["text"]}]}])
     assert result.decision == "allow"
-    assert result.skipped == (Skipped(index=0, part=0, role="user", reason="untyped part"),)
+    assert (result.items, result.skipped, result.refused) == ((), (), ())
 
 
 def test_a_message_that_cannot_be_copied_is_refused() -> None:
@@ -543,9 +545,11 @@ def test_a_message_that_cannot_be_copied_is_refused() -> None:
             return 1
 
     result = Guard().check_messages([cyclic, Unreadable()])
-    # A cycle copies like `copy.deepcopy` copies it, and the walk never follows it.
-    assert _where(result) == [(0, 0, "user", "input", "user")]
+    # Every key is now read, `self` too, so a cycle can no longer be stepped
+    # around: it is refused.
+    assert result.items == ()
     assert result.refused == (
+        Skipped(index=0, part=None, role=None, reason="holds a cycle"),
         Skipped(index=1, part=None, role=None, reason="could not be read: RuntimeError raised"),
     )
     assert KEPT not in str(Blocked(result))
@@ -567,7 +571,9 @@ def test_a_lone_surrogate_in_message_text_denies_without_raising() -> None:
     assert result.decision == "deny"
     assert result.items == ()
     assert result.refused == (
-        Skipped(index=0, part=None, role="user", reason="text holds a lone surrogate"),
+        Skipped(
+            index=0, part=None, role="user", reason="text holds a lone surrogate", field="content"
+        ),
     )
 
 
@@ -815,31 +821,38 @@ def test_a_str_subclass_role_is_read_as_its_value() -> None:
 
 
 @pytest.mark.parametrize(
-    ("item", "entry"),
+    ("item", "where"),
     [
-        ({"type": "custom_tool_call", "name": "f", "input": TAGGED}, "refused"),
-        ({"type": "mcp_call", "name": "f", "arguments": "{}", "output": "x"}, "refused"),
-        ({"type": "custom_tool_call_output", "output": "x"}, "refused"),
-        ({"type": "frobnicate", "text": "x"}, "refused"),
-        ({"type": "frobnicate", "content": "x"}, "refused"),
-        ({"type": "computer_call", "action": {"type": "click", "x": 1}}, "skipped"),
-        ({"type": "web_search_call", "action": {"query": "x"}}, "skipped"),
-        ({"type": "item_reference", "id": "msg_1"}, "skipped"),
+        (
+            {"type": "custom_tool_call", "name": "f", "input": TAGGED},
+            [(None, "input", "tool_call", "model")],
+        ),
+        (
+            {"type": "mcp_call", "name": "f", "arguments": "{}", "output": TAGGED},
+            [(None, "arguments", "tool_call", "model"), (None, "output", "input", "tool")],
+        ),
+        (
+            {"type": "custom_tool_call_output", "output": TAGGED},
+            [(None, "output", "input", "tool")],
+        ),
+        ({"type": "frobnicate", "text": TAGGED}, [(None, "text", "input", "tool")]),
+        ({"type": "frobnicate", "content": TAGGED}, [(None, "content", "input", "tool")]),
+        ({"type": "computer_call", "action": {"type": "click", "x": 1}}, []),
+        (
+            {"type": "web_search_call", "action": {"query": TAGGED}},
+            [(None, "action.query", "input", "tool")],
+        ),
+        ({"type": "item_reference", "id": "msg_1"}, []),
     ],
 )
-def test_other_roleless_items_are_refused_if_they_carry_text_else_skipped(
-    item: dict[str, Any], entry: str
+def test_other_roleless_items_are_checked_and_never_refused_for_being_unknown(
+    item: dict[str, Any], where: list[tuple[int | None, str, str, str]]
 ) -> None:
+    """R1: every string under an unknown item is checked; nothing is skipped or refused."""
     result = Guard().check_messages([item])
-    kind = item["type"]
-    if entry == "refused":
-        assert result.decision == "deny"
-        assert result.refused == (
-            Skipped(index=0, part=None, role=None, reason=f"{kind} item carries text"),
-        )
-    else:
-        assert (result.decision, result.refused) == ("allow", ())
-        assert result.skipped == (Skipped(index=0, part=None, role=None, reason=kind),)
+    assert (result.skipped, result.refused) == ((), ())
+    assert [(i.part, i.field, i.slot, i.origin) for i in result.items] == where
+    assert result.decision == ("deny" if where else "allow")
 
 
 @pytest.mark.parametrize(
@@ -869,13 +882,20 @@ def test_a_roleless_item_with_no_usable_type_is_refused(item: dict[str, Any]) ->
 def test_opaque_parts_are_skipped_with_their_type(part: dict[str, Any], reason: str) -> None:
     result = Guard().check_messages([{"role": "user", "content": [part]}])
     assert (result.decision, result.items, result.refused) == ("allow", (), ())
-    assert result.skipped == (Skipped(index=0, part=0, role="user", reason=reason),)
+    field = "content[0].source" if part["type"] == "document" else "content[0]"
+    assert result.skipped == (Skipped(index=0, part=0, role="user", reason=reason, field=field),)
 
 
-def test_reasoning_encrypted_content_is_listed_as_skipped() -> None:
-    item = {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA"}
+def test_reasoning_encrypted_content_is_opaque() -> None:
+    """R1: `encrypted_content` is on the opaque table, so it has no entry at all."""
+    item = {"type": "reasoning", "summary": [], "encrypted_content": TAGGED}
     result = Guard().check_messages([item])
-    assert result.skipped == (Skipped(index=0, part=None, role=None, reason="encrypted_content"),)
+    assert (result.decision, result.items, result.skipped, result.refused) == (
+        "allow",
+        (),
+        (),
+        (),
+    )
 
 
 @pytest.mark.parametrize(
@@ -896,11 +916,6 @@ def test_reasoning_encrypted_content_is_listed_as_skipped() -> None:
             {"role": "user", "content": [{"type": "document", "source": "x"}]},
             (0, 0, "user"),
             "document source is a str",
-        ),
-        (
-            {"role": "user", "content": [{"type": "document", "source": {"type": "audio"}}]},
-            (0, 0, "user"),
-            "document source of an unknown type",
         ),
         (
             {"role": "user", "content": [{"type": "document", "source": {"type": "text"}}]},
@@ -953,12 +968,17 @@ def test_document_citation_settings_are_not_citations() -> None:
     assert (result.decision, result.refused) == ("allow", ())
 
 
-def test_the_name_on_a_message_is_the_one_field_not_checked() -> None:
-    """APIs restrict it to a short identifier; it is neither checked nor an entry."""
-    result = Guard().check_messages([{"role": "user", "name": TAGGED, "content": "hi"}])
-    assert result.decision == "allow"
-    assert (result.skipped, result.refused) == ((), ())
-    assert _where(result) == [(0, None, "user", "input", "user")]
+def test_the_name_on_a_message_is_checked_unless_it_is_a_plain_identifier() -> None:
+    """R2: a plain identifier is opaque; any other name is text under the role's origin."""
+    hidden = Guard().check_messages([{"role": "user", "name": TAGGED, "content": "hi"}])
+    assert hidden.decision == "deny"
+    assert [(i.field, i.slot, i.origin, i.result.decision) for i in hidden.items] == [
+        ("content", "input", "user", "allow"),
+        ("name", "input", "user", "deny"),
+    ]
+    plain = Guard().check_messages([{"role": "user", "name": "alice_01", "content": "hi"}])
+    assert [i.field for i in plain.items] == ["content"]
+    assert (plain.decision, plain.skipped, plain.refused) == ("allow", (), ())
 
 
 # --- system ----------------------------------------------------------------------
@@ -975,9 +995,9 @@ def test_system_is_skipped_by_default_and_checked_with_check_system(role: str) -
     assert by_default.decision == "allow"
     assert _where(by_default) == [(2, None, "user", "input", "user")]
     assert by_default.skipped == (
-        Skipped(index=0, part=None, role=role, reason="system"),
-        Skipped(index=1, part=0, role=role, reason="system"),
-        Skipped(index=1, part=1, role=role, reason="image"),
+        Skipped(index=0, part=None, role=role, reason="system", field="content"),
+        Skipped(index=1, part=0, role=role, reason="system", field="content[0].text"),
+        Skipped(index=1, part=1, role=role, reason="image", field="content[1]"),
     )
     assert by_default.messages is not None
     assert by_default.messages[0]["content"] == TAGGED
@@ -989,7 +1009,9 @@ def test_system_is_skipped_by_default_and_checked_with_check_system(role: str) -
         (1, 0, role, "input", "user"),
         (2, None, "user", "input", "user"),
     ]
-    assert checked.skipped == (Skipped(index=1, part=1, role=role, reason="image"),)
+    assert checked.skipped == (
+        Skipped(index=1, part=1, role=role, reason="image", field="content[1]"),
+    )
 
 
 # --- tool calls ------------------------------------------------------------------
@@ -1252,20 +1274,28 @@ def test_to_dict_lists_refused_and_skipped_with_no_content() -> None:
     result = Guard().check_messages(conversation)
     record = result.to_dict()
     assert list(record) == ["decision", "items", "skipped", "refused"]
-    assert record["skipped"] == [{"index": 0, "part": 1, "role": "user", "reason": "image"}]
+    assert record["skipped"] == [
+        {"index": 0, "part": 1, "role": "user", "field": "content[1]", "reason": "image"}
+    ]
     assert record["refused"] == [
         {
             "index": 1,
             "part": None,
             "role": None,
+            "field": None,
             "reason": "unknown role, a str that is not a short plain identifier",
         },
         {
             "index": 2,
             "part": 0,
             "role": "assistant",
+            "field": "tool_calls[0].function.arguments",
             "reason": "redaction blocked by policy (secrets)",
         },
+    ]
+    assert [item["field"] for item in record["items"]] == [
+        "content[0].text",
+        "tool_calls[0].function.arguments",
     ]
     written = json.dumps(record, allow_nan=False)
     for marker in (KEPT, EMAIL, KEY):
@@ -1308,10 +1338,10 @@ _ORIGIN_OF = {
     "developer": "user",
 }
 
-# One expected position: (index, part, slot, origin, text) for an item, or
-# (index, part, reason) for a skipped entry. The strategy writes these down as it
-# builds each message, from the shape it chose, so the count cannot be derived
-# from the walker it is checking.
+# One expected position: (index, part, field, slot, origin, text) for an item, or
+# (index, part, field, reason) for a skipped entry. The strategy writes these
+# down as it builds each message, from the shape it chose, so the count cannot
+# be derived from the walker it is checking.
 Expected = tuple[Any, ...]
 
 
@@ -1324,17 +1354,20 @@ class _Expect:
         self.unchecked = role in ("system", "developer") and not check_system
         self.entries: list[Expected] = []
 
-    def text(self, part: int | None, text: str, slot: str = "input", at: str = "") -> None:
+    def text(
+        self, part: int | None, field: str, text: str, slot: str = "input", at: str = ""
+    ) -> None:
         if self.unchecked:
-            self.entries.append((self.index, part, "system"))
+            self.entries.append((self.index, part, field, "system"))
         else:
-            self.entries.append((self.index, part, slot, at or self.origin, text))
+            self.entries.append((self.index, part, field, slot, at or self.origin, text))
 
-    def arguments(self, part: int | None, words: str) -> None:
-        self.text(part, json.dumps({"q": words}, ensure_ascii=False), "tool_call", "model")
+    def arguments(self, part: int | None, field: str, words: str) -> None:
+        text = json.dumps({"q": words}, ensure_ascii=False)
+        self.text(part, field, text, "tool_call", "model")
 
-    def skipped(self, part: int | None, reason: str) -> None:
-        self.entries.append((self.index, part, reason))
+    def skipped(self, part: int | None, field: str, reason: str) -> None:
+        self.entries.append((self.index, part, field, reason))
 
 
 def _parts(draw: st.DrawFn, expect: _Expect) -> list[Any]:
@@ -1342,60 +1375,61 @@ def _parts(draw: st.DrawFn, expect: _Expect) -> list[Any]:
     for part in range(draw(st.integers(min_value=0, max_value=4))):
         kind = draw(st.sampled_from(_PART_KINDS))
         words = draw(_WORDS)
+        at = f"content[{part}]"
         if kind == "text":
             kind_name = draw(st.sampled_from(("text", "input_text", "output_text")))
             parts.append({"type": kind_name, "text": words})
-            expect.text(part, words)
+            expect.text(part, f"{at}.text", words)
         elif kind == "bare":
             parts.append(words)
-            expect.text(part, words)
+            expect.text(part, at, words)
         elif kind == "image":
             parts.append({"type": "image_url", "image_url": {"url": "x"}})
-            expect.skipped(part, "image_url")
+            expect.skipped(part, at, "image_url")
         elif kind == "noted":
             parts.append({"type": "note", "text": words})
-            expect.text(part, words)
+            expect.text(part, f"{at}.text", words)
         elif kind == "result":
             parts.append({"type": "tool_result", "content": words})
-            expect.text(part, words, at="tool")
+            expect.text(part, f"{at}.content", words, at="tool")
         elif kind == "nested":
             inner = [{"type": "text", "text": words}, {"type": "image", "source": {}}, words]
             parts.append({"type": "tool_result", "content": inner})
-            expect.text(part, words, at="tool")
-            expect.skipped(part, "image")
-            expect.text(part, words, at="tool")
+            expect.text(part, f"{at}.content[0].text", words, at="tool")
+            expect.skipped(part, f"{at}.content[1]", "image")
+            expect.text(part, f"{at}.content[2]", words, at="tool")
         elif kind == "refusal":
             parts.append({"type": "refusal", "refusal": words})
-            expect.text(part, words, at="model")
+            expect.text(part, f"{at}.refusal", words, at="model")
         elif kind == "thinking":
             parts.append({"type": "thinking", "thinking": words, "signature": "s"})
-            expect.text(part, words, at="model")
+            expect.text(part, f"{at}.thinking", words, at="model")
         elif kind == "redacted":
             parts.append({"type": "redacted_thinking", "data": "opaque"})
-            expect.skipped(part, "redacted_thinking")
+            expect.skipped(part, at, "redacted_thinking")
         elif kind == "document":
             source = draw(st.sampled_from(("text", "content", "url")))
             document: dict[str, Any] = {"type": "document", "title": words}
-            expect.text(part, words, at="retrieved")
+            expect.text(part, f"{at}.title", words, at="retrieved")
             if source == "text":
                 document["source"] = {"type": "text", "data": words}
-                expect.text(part, words, at="retrieved")
+                expect.text(part, f"{at}.source.data", words, at="retrieved")
             elif source == "content":
                 document["source"] = {"type": "content", "content": [words, {"type": "image"}]}
-                expect.text(part, words, at="retrieved")
-                expect.skipped(part, "image")
+                expect.text(part, f"{at}.source.content[0]", words, at="retrieved")
+                expect.skipped(part, f"{at}.source.content[1]", "image")
             else:
                 document["source"] = {"type": "url", "url": "https://x"}
-                expect.skipped(part, "url document")
+                expect.skipped(part, f"{at}.source", "url document")
             parts.append(document)
         elif kind == "cited":
             citations = [{"type": "char_location", "cited_text": words}]
             parts.append({"type": "text", "text": words, "citations": citations})
-            expect.text(part, words)
-            expect.text(part, words, at="retrieved")
+            expect.text(part, f"{at}.text", words)
+            expect.text(part, f"{at}.citations[0].cited_text", words, at="retrieved")
         else:
             parts.append({"type": "tool_use", "input": {"q": words}})
-            expect.arguments(part, words)
+            expect.arguments(part, f"{at}.input", words)
     return parts
 
 
@@ -1420,27 +1454,27 @@ def _roleless(draw: st.DrawFn, expect: _Expect) -> dict[str, Any]:
     kind = draw(st.sampled_from(("function_call", "output", "outputs", "reasoning", "reference")))
     words = draw(_WORDS)
     if kind == "function_call":
-        expect.arguments(None, words)
+        expect.arguments(None, "arguments", words)
         return {"type": "function_call", "name": "f", "arguments": json.dumps({"q": words})}
     if kind == "output":
-        expect.text(None, words, at="tool")
+        expect.text(None, "output", words, at="tool")
         return {"type": "function_call_output", "call_id": "c", "output": words}
     if kind == "outputs":
-        expect.text(0, words, at="tool")
-        expect.skipped(1, "input_image")
+        expect.text(0, "output[0].text", words, at="tool")
+        expect.skipped(1, "output[1]", "input_image")
         output = [{"type": "input_text", "text": words}, {"type": "input_image"}]
         return {"type": "function_call_output", "output": output}
     if kind == "reasoning":
-        expect.text(0, words)
-        expect.text(0, words)
-        expect.skipped(None, "encrypted_content")
+        expect.text(0, "summary[0].text", words)
+        expect.text(0, "content[0].text", words)
+        # `encrypted_content` is on the opaque table: no entry.
         return {
             "type": "reasoning",
             "summary": [{"type": "summary_text", "text": words}],
             "content": [{"type": "reasoning_text", "text": words}],
             "encrypted_content": "gAAAA",
         }
-    expect.skipped(None, "item_reference")
+    # Every key of an item reference is opaque: no entry.
     return {"type": "item_reference", "id": "msg_1"}
 
 
@@ -1466,7 +1500,7 @@ def _conversation(draw: st.DrawFn) -> tuple[bool, list[dict[str, Any]], list[Exp
             message["content"] = None
         elif shape == "str":
             message["content"] = draw(_WORDS)
-            expect.text(None, message["content"])
+            expect.text(None, "content", message["content"])
         elif shape == "parts":
             message["content"] = _parts(draw, expect)
         if role == "assistant" and draw(st.booleans()):
@@ -1475,11 +1509,11 @@ def _conversation(draw: st.DrawFn) -> tuple[bool, list[dict[str, Any]], list[Exp
                 words = draw(_WORDS)
                 # Written with ASCII escapes, as an SDK writes them.
                 calls.append(_call(json.dumps({"q": words}), index=number))
-                expect.arguments(number, words)
+                expect.arguments(number, f"tool_calls[{number}].function.arguments", words)
             message["tool_calls"] = calls
         if role == "assistant" and draw(st.booleans()):
             message["refusal"] = draw(_WORDS)
-            expect.text(None, message["refusal"])
+            expect.text(None, "refusal", message["refusal"])
         messages.append(message)
         expected += expect.entries
     return check_system, messages, expected
@@ -1495,18 +1529,924 @@ def test_every_text_bearing_position_is_an_item_or_skipped(
     assert result.refused == ()
     assert len(result.items) + len(result.skipped) == len(expected)
 
-    want_items = [entry for entry in expected if len(entry) == 5]
-    want_skipped = [entry for entry in expected if len(entry) == 3]
+    want_items = [entry for entry in expected if len(entry) == 6]
+    want_skipped = [entry for entry in expected if len(entry) == 4]
     got_items = [
-        (item.index, item.part, item.slot, item.origin, item.result.verdicts[0].saw)
+        (item.index, item.part, item.field, item.slot, item.origin, item.result.verdicts[0].saw)
         for item in result.items
     ]
     assert sorted(got_items, key=repr) == sorted(
-        [(i, p, slot, origin, saw(text)) for i, p, slot, origin, text in want_items], key=repr
+        [(i, p, f, slot, origin, saw(text)) for i, p, f, slot, origin, text in want_items],
+        key=repr,
     )
-    got_skipped = [(entry.index, entry.part, entry.reason) for entry in result.skipped]
+    got_skipped = [(entry.index, entry.part, entry.field, entry.reason) for entry in result.skipped]
     assert sorted(got_skipped, key=repr) == sorted(want_skipped, key=repr)
+    # No two items share a position.
+    places = [(item.index, item.part, item.field) for item in result.items]
+    assert len(places) == len(set(places))
     assert messages == before
     if result.decision == "allow":
         assert result.messages is not None
         assert list(result.messages) == messages
+
+
+# --- fix round 1: one rule, no unlisted case ----------------------------------------
+#
+# Every key is a known text carrier, on the opaque table, or checked generically.
+# The tests below pin the table, then put text under shapes the walker has no
+# branch for and ask that it is found.
+
+
+def test_the_opaque_table_is_exactly_this() -> None:
+    """Adding a key here stops it being checked anywhere: a reviewed, deliberate act."""
+    assert (
+        frozenset(
+            {
+                "role",
+                "type",
+                "id",
+                "tool_call_id",
+                "call_id",
+                "tool_use_id",
+                "status",
+                "index",
+                "signature",
+                "encrypted_content",
+                "cache_control",
+                "is_error",
+                "phase",
+            }
+        )
+        == _messages.OPAQUE_KEYS
+    )
+    assert frozenset({"data", "url", "file_id", "media_type", "detail", "format"}) == (
+        _messages.MEDIA_KEYS
+    )
+    assert (
+        frozenset(
+            {
+                "image",
+                "image_url",
+                "input_image",
+                "audio",
+                "input_audio",
+                "video",
+                "video_url",
+                "input_video",
+                "file",
+                "input_file",
+                "base64",
+                "url",
+            }
+        )
+        == _messages.MEDIA_TYPES
+    )
+    assert dict(_messages.OPAQUE_PARTS) == {"redacted_thinking": "data"}
+
+
+_UNRECOGNISED: list[tuple[str, Build, Read, tuple[int | None, str, str, str]]] = [
+    (
+        "litellm thinking_blocks",
+        lambda p: {
+            "role": "assistant",
+            "content": "ok",
+            "thinking_blocks": [{"type": "thinking", "thinking": p, "signature": "s"}],
+        },
+        lambda m: m["thinking_blocks"][0]["thinking"],
+        (None, "thinking_blocks[0].thinking", "input", "model"),
+    ),
+    (
+        "output key on a tool message",
+        lambda p: {"role": "tool", "content": "ok", "output": p},
+        lambda m: m["output"],
+        (None, "output", "input", "tool"),
+    ),
+    (
+        "user message typed as function_call_output",
+        lambda p: {"role": "user", "type": "function_call_output", "output": p},
+        lambda m: m["output"],
+        (None, "output", "input", "user"),
+    ),
+    (
+        "unknown key holding a list of strings",
+        lambda p: {"role": "user", "content": "hi", "extra": ["a b", p]},
+        lambda m: m["extra"][1],
+        (None, "extra[1]", "input", "user"),
+    ),
+    (
+        "unknown key holding a list of parts",
+        lambda p: {"role": "assistant", "blocks": [{"type": "text", "text": p}]},
+        lambda m: m["blocks"][0]["text"],
+        (None, "blocks[0].text", "input", "model"),
+    ),
+    (
+        "unknown key holding a nested dict",
+        lambda p: {"role": "user", "content": "hi", "meta": {"note": {"body": p}}},
+        lambda m: m["meta"]["note"]["body"],
+        (None, "meta.note.body", "input", "user"),
+    ),
+    (
+        "assistant audio transcript",
+        lambda p: {"role": "assistant", "audio": {"id": "a1", "transcript": p}},
+        lambda m: m["audio"]["transcript"],
+        (None, "audio.transcript", "input", "model"),
+    ),
+    (
+        "unknown part with content",
+        lambda p: {"role": "user", "content": [{"type": "foo", "content": p}]},
+        lambda m: m["content"][0]["content"],
+        (0, "content[0].content", "input", "user"),
+    ),
+    (
+        "unknown part with output",
+        lambda p: {"role": "user", "content": [{"type": "foo", "output": p}]},
+        lambda m: m["content"][0]["output"],
+        (0, "content[0].output", "input", "user"),
+    ),
+    (
+        "unknown part with input",
+        lambda p: {"role": "user", "content": [{"type": "foo", "input": p}]},
+        lambda m: m["content"][0]["input"],
+        (0, "content[0].input", "input", "user"),
+    ),
+    (
+        "unknown part with title",
+        lambda p: {"role": "user", "content": [{"type": "foo", "title": p}]},
+        lambda m: m["content"][0]["title"],
+        (0, "content[0].title", "input", "user"),
+    ),
+    (
+        "search_result part",
+        lambda p: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "search_result",
+                    "source": "s",
+                    "title": "t",
+                    "content": [{"type": "text", "text": p}],
+                }
+            ],
+        },
+        lambda m: m["content"][0]["content"][0]["text"],
+        (0, "content[0].content[0].text", "input", "tool"),
+    ),
+    (
+        "search_result inside a tool_result",
+        lambda p: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "x",
+                    "content": [
+                        {"type": "search_result", "content": [{"type": "text", "text": p}]}
+                    ],
+                }
+            ],
+        },
+        lambda m: m["content"][0]["content"][0]["content"][0]["text"],
+        (0, "content[0].content[0].content[0].text", "input", "tool"),
+    ),
+    (
+        "web_search_tool_result title",
+        lambda p: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "x",
+                    "content": [
+                        {"type": "web_search_result", "title": p, "encrypted_content": "e"}
+                    ],
+                }
+            ],
+        },
+        lambda m: m["content"][0]["content"][0]["title"],
+        (0, "content[0].content[0].title", "input", "tool"),
+    ),
+    (
+        "server_tool_use input",
+        lambda p: {
+            "role": "assistant",
+            "content": [
+                {"type": "server_tool_use", "id": "x", "name": "web_search", "input": {"q": p}}
+            ],
+        },
+        lambda m: m["content"][0]["input"]["q"],
+        (0, "content[0].input", "tool_call", "model"),
+    ),
+    (
+        "mcp_tool_use input",
+        lambda p: {
+            "role": "assistant",
+            "content": [
+                {"type": "mcp_tool_use", "name": "f", "server_name": "s", "input": {"q": p}}
+            ],
+        },
+        lambda m: m["content"][0]["input"]["q"],
+        (0, "content[0].input", "tool_call", "model"),
+    ),
+    (
+        "custom_tool_call_output with parts",
+        lambda p: {
+            "type": "custom_tool_call_output",
+            "call_id": "c",
+            "output": [{"type": "input_text", "text": p}],
+        },
+        lambda m: m["output"][0]["text"],
+        (None, "output[0].text", "input", "tool"),
+    ),
+    (
+        "mcp_call output",
+        lambda p: {"type": "mcp_call", "id": "m", "name": "x", "arguments": "{}", "output": p},
+        lambda m: m["output"],
+        (None, "output", "input", "tool"),
+    ),
+    (
+        "mcp_call arguments with JSON escapes",
+        lambda p: {"type": "mcp_call", "name": "x", "arguments": json.dumps({"q": p})},
+        lambda m: json.loads(m["arguments"])["q"],
+        (None, "arguments", "tool_call", "model"),
+    ),
+    (
+        "custom_tool_call input",
+        lambda p: {"type": "custom_tool_call", "call_id": "c", "name": "f", "input": p},
+        lambda m: m["input"],
+        (None, "input", "tool_call", "model"),
+    ),
+    (
+        "unknown role-less item with parts",
+        lambda p: {"type": "foo", "content": [{"type": "text", "text": p}]},
+        lambda m: m["content"][0]["text"],
+        (None, "content[0].text", "input", "tool"),
+    ),
+    (
+        "unknown role-less item with a nested dict",
+        lambda p: {"type": "foo", "data": {"text": p}},
+        lambda m: m["data"]["text"],
+        (None, "data.text", "input", "tool"),
+    ),
+    (
+        "citations as a dict",
+        lambda p: {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "ok", "citations": {"cited_text": p}}],
+        },
+        lambda m: m["content"][0]["citations"]["cited_text"],
+        (0, "content[0].citations.cited_text", "input", "retrieved"),
+    ),
+    (
+        "content as a single part",
+        lambda p: {"role": "user", "content": {"type": "text", "text": p}},
+        lambda m: m["content"]["text"],
+        (None, "content.text", "input", "user"),
+    ),
+    (
+        "chat custom tool call",
+        lambda p: {
+            "role": "assistant",
+            "tool_calls": [{"id": "c", "type": "custom", "custom": {"name": "f", "input": p}}],
+        },
+        lambda m: m["tool_calls"][0]["custom"]["input"],
+        (0, "tool_calls[0].custom.input", "tool_call", "model"),
+    ),
+    (
+        "function name",
+        lambda p: {"role": "assistant", "tool_calls": [_call("{}", name=p)]},
+        lambda m: m["tool_calls"][0]["function"]["name"],
+        (0, "tool_calls[0].function.name", "tool_call", "model"),
+    ),
+    (
+        "tool_use name",
+        lambda p: {"role": "assistant", "content": [{"type": "tool_use", "name": p, "input": {}}]},
+        lambda m: m["content"][0]["name"],
+        (0, "content[0].name", "tool_call", "model"),
+    ),
+    (
+        "responses function_call name",
+        lambda p: {"type": "function_call", "call_id": "c", "name": p, "arguments": "{}"},
+        lambda m: m["name"],
+        (None, "name", "tool_call", "model"),
+    ),
+    (
+        "message name",
+        lambda p: {"role": "assistant", "name": p, "content": "hi"},
+        lambda m: m["name"],
+        (None, "name", "input", "model"),
+    ),
+    (
+        "input_file file_data",
+        lambda p: {
+            "role": "user",
+            "content": [{"type": "input_file", "filename": "a.txt", "file_data": p}],
+        },
+        lambda m: m["content"][0]["file_data"],
+        (0, "content[0].file_data", "input", "user"),
+    ),
+    (
+        "a non-str key in a part",
+        lambda p: {"role": "user", "content": [{"type": "text", "text": "ok", 1: p}]},
+        lambda m: m["content"][0][1],
+        (0, "content[0].?2", "input", "user"),
+    ),
+    (
+        "document source of an unknown type",
+        lambda p: {
+            "role": "user",
+            "content": [{"type": "document", "source": {"type": "newkind", "body": p}}],
+        },
+        lambda m: m["content"][0]["source"]["body"],
+        (0, "content[0].source.body", "input", "retrieved"),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "read", "where"), _UNRECOGNISED, ids=[name for name, *_ in _UNRECOGNISED]
+)
+def test_text_under_an_unrecognised_shape_is_checked(
+    name: str, build: Build, read: Read, where: tuple[int | None, str, str, str]
+) -> None:
+    guard = Guard(_EVERY_SLOT)
+    found = [
+        (item.part, item.field, item.slot, item.origin)
+        for item in guard.check_messages([build("two words")]).items
+    ]
+    assert where in found
+
+    clean = guard.check_messages([build("plain words")])
+    assert (clean.decision, clean.refused) == ("allow", ())
+
+    hidden = guard.check_messages([build(TAGGED)])
+    assert (hidden.decision, hidden.refused) == ("deny", ())
+    denied = [
+        (item.part, item.field, item.slot, item.origin)
+        for item in hidden.items
+        if item.result.decision == "deny"
+    ]
+    assert denied == [where]
+
+    given = build(f"mail {EMAIL}")
+    before = copy.deepcopy(given)
+    sent = guard.messages([given])
+    assert read(sent[0]) == "mail [REDACTED:EMAIL]"
+    assert type(read(sent[0])) is str
+    assert given == before
+
+
+def test_opaque_values_are_not_checked_and_do_not_deny() -> None:
+    """A base64 image, an `encrypted_content` blob and a thinking signature."""
+    conversation: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "x", "data": TAGGED}},
+                {"type": "image_url", "image_url": {"url": TAGGED, "detail": "high"}},
+                {"type": "input_audio", "input_audio": {"data": TAGGED, "format": "wav"}},
+                {"type": "text", "text": "hi", "cache_control": {"type": "x", "note": TAGGED}},
+            ],
+        },
+        {
+            "role": "assistant",
+            "id": TAGGED,
+            "content": [{"type": "thinking", "thinking": "fine", "signature": TAGGED}],
+        },
+        {"type": "reasoning", "summary": [], "encrypted_content": TAGGED, "status": TAGGED},
+        {"role": "tool", "tool_call_id": TAGGED, "content": "ok", "is_error": False},
+    ]
+    result = Guard().check_messages(conversation)
+    assert (result.decision, result.refused) == ("allow", ())
+    assert [(item.index, item.field) for item in result.items] == [
+        (0, "content[3].text"),
+        (1, "content[0].thinking"),
+        (3, "content"),
+    ]
+    assert [(entry.field, entry.reason) for entry in result.skipped] == [
+        ("content[0]", "image"),
+        ("content[1]", "image_url"),
+        ("content[2]", "input_audio"),
+    ]
+
+
+def test_a_media_key_outside_media_is_checked() -> None:
+    """`data` and `url` are opaque only inside a media part or source."""
+    result = Guard().check_messages(
+        [{"role": "user", "content": [{"type": "foo", "data": TAGGED, "url": "a b"}]}]
+    )
+    assert result.decision == "deny"
+    assert [item.field for item in result.items] == ["content[0].data", "content[0].url"]
+
+
+def test_a_key_that_is_not_a_plain_identifier_is_checked_as_text() -> None:
+    guard = Guard(_EVERY_SLOT)
+    hidden = guard.check_messages([{"role": "user", "meta": {TAGGED: "v"}}])
+    assert hidden.decision == "deny"
+    assert [(item.field, item.result.decision) for item in hidden.items] == [
+        ("meta.?0(key)", "deny"),
+        ("meta.?0", "allow"),
+    ]
+    # A redaction cannot be written into a key, so it denies.
+    redacted = guard.check_messages([{"role": "user", "meta": {f"mail {EMAIL}": "v"}}])
+    assert redacted.decision == "deny"
+    assert [(entry.field, entry.reason) for entry in redacted.refused] == [
+        ("meta.?0(key)", "a redacted key cannot be written back")
+    ]
+    # A plain identifier is not checked; two keys that are not path-safe still
+    # get two positions.
+    plain = guard.check_messages([{"role": "user", "meta": {"a.b": "x y", "c:d": "z w"}}])
+    assert [item.field for item in plain.items] == ["meta.?0", "meta.?1"]
+
+
+def test_a_value_that_is_not_json_like_under_an_unknown_key_is_refused() -> None:
+    result = Guard().check_messages([{"role": "user", "content": "hi", "blob": b"bytes"}])
+    assert result.decision == "deny"
+    assert [(entry.field, entry.reason) for entry in result.refused] == [
+        ("blob", "a bytes where text may sit")
+    ]
+
+
+class _FreshView(Mapping[str, Any]):
+    """A read-only view that wraps what it holds anew on every access."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.data = data
+
+    def __getitem__(self, key: str) -> Any:
+        value = self.data[key]
+        if isinstance(value, dict):
+            return _FreshView(value)
+        if isinstance(value, list):
+            return [_FreshView(each) if isinstance(each, dict) else each for each in value]
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.data)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+
+def test_a_view_that_builds_values_fresh_is_copied_message_by_message() -> None:
+    """R4: the copy memo keeps originals alive, so an id is never reused within a call."""
+    raw: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"type": "text", "text": f"clean {i}"}]} for i in range(30)
+    ]
+    guard = Guard()
+    clean = guard.check_messages([_FreshView(message) for message in raw])
+    assert clean.decision == "allow"
+    assert clean.messages is not None
+    assert [m["content"][0]["text"] for m in clean.messages] == [f"clean {i}" for i in range(30)]
+
+    raw.append({"role": "user", "content": [{"type": "text", "text": TAGGED}]})
+    hidden = guard.check_messages([_FreshView(message) for message in raw])
+    assert hidden.decision == "deny"
+    assert [item.index for item in hidden.items if item.result.decision == "deny"] == [30]
+
+
+def test_a_shared_object_is_checked_once_so_a_dag_is_linear() -> None:
+    sub: dict[str, Any] = {"type": "text", "text": "ok"}
+    for level in range(20):
+        sub = {
+            "type": "document",
+            "title": f"level {level}",
+            "source": {"type": "content", "content": [sub, sub]},
+        }
+    start = time.perf_counter()
+    result = Guard().check_messages([{"role": "user", "content": [sub]}])
+    elapsed = time.perf_counter() - start
+    assert (result.decision, result.refused) == ("allow", ())
+    assert len(result.items) == 21
+    assert elapsed < 1.0
+
+
+def test_a_shared_object_is_checked_under_every_origin_that_reads_it() -> None:
+    """Checked once per slot and origin, not once overall: the lists differ."""
+    guard, seen = _spy_guard()
+    shared = {"type": "text", "text": "shared words"}
+    guard.check_messages(
+        [
+            {"role": "user", "content": [shared]},
+            {"role": "user", "content": [{"type": "tool_result", "content": [shared]}]},
+            {"role": "user", "content": [shared]},
+        ]
+    )
+    assert seen == [("input", "user", "shared words"), ("input", "tool", "shared words")]
+
+    # Skipped as system text first does not let it pass unchecked later.
+    seen.clear()
+    result = guard.check_messages(
+        [{"role": "system", "content": [shared]}, {"role": "user", "content": [shared]}]
+    )
+    assert seen == [("input", "user", "shared words")]
+    assert [(entry.index, entry.reason) for entry in result.skipped] == [(0, "system")]
+
+
+def _nested(levels: int, leaf: object, key: str = "next") -> object:
+    value = leaf
+    for _ in range(levels):
+        value = {key: value}
+    return value
+
+
+@pytest.mark.parametrize("key", ["deep", "cache_control"])
+def test_nesting_past_64_levels_is_refused(key: str) -> None:
+    """Under a checked key or an opaque one: the copy bounds every subtree."""
+    at_bound = Guard().check_messages([{"role": "user", key: _nested(63, {"x": TAGGED})}])
+    assert at_bound.refused == ()
+    past = Guard().check_messages([{"role": "user", key: _nested(64, {"x": TAGGED})}])
+    assert past.decision == "deny"
+    assert past.refused == (
+        Skipped(index=0, part=None, role=None, reason="nests deeper than 64 levels"),
+    )
+    lists: Any = "x"
+    for _ in range(64):
+        lists = [lists]
+    assert Guard().check_messages([{"role": "user", key: lists}]).refused == ()
+    past_lists = Guard().check_messages([{"role": "user", key: [lists]}])
+    assert [entry.reason for entry in past_lists.refused] == ["nests deeper than 64 levels"]
+    very = Guard().check_messages([{"role": "user", key: _nested(10_000, "x")}])
+    assert [entry.reason for entry in very.refused] == ["nests deeper than 64 levels"]
+
+
+def test_nesting_built_up_through_shared_objects_is_refused_not_raised() -> None:
+    previous: dict[str, Any] = {"type": "text", "text": TAGGED}
+    messages = []
+    for _ in range(20):
+        current = previous
+        for _ in range(30):
+            current = {"type": "document", "source": {"type": "content", "content": [current]}}
+        messages.append({"role": "user", "content": [current]})
+        previous = current
+    result = Guard().check_messages(messages)
+    assert result.decision == "deny"
+    assert "nests deeper than 64 levels" in [entry.reason for entry in result.refused]
+
+
+def test_a_cycle_is_refused() -> None:
+    document: dict[str, Any] = {"type": "document", "source": {"type": "content", "content": []}}
+    document["source"]["content"].append(document)
+    looped: list[Any] = ["x"]
+    looped.append(looped)
+    for message in (
+        {"role": "user", "content": [document]},
+        {"role": "user", "content": "hi", "extra": looped},
+        {"type": "foo", "data": looped},
+    ):
+        result = Guard().check_messages([message])
+        assert result.decision == "deny"
+        assert [entry.reason for entry in result.refused] == ["holds a cycle"]
+
+
+def test_a_mapping_or_sequence_that_raises_is_refused_not_raised() -> None:
+    class Raising(Mapping[str, Any]):
+        def __getitem__(self, key: str) -> Any:
+            raise RuntimeError(f"cannot read {KEPT}")
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(["role", "content"])
+
+        def __len__(self) -> int:
+            return 2
+
+    class Conversation(Sequence[Any]):
+        def __getitem__(self, index: Any) -> Any:
+            raise LookupError(KEPT)
+
+        def __len__(self) -> int:
+            return 1
+
+    guard = Guard()
+    inner = guard.check_messages([{"role": "user", "content": "hi", "meta": Raising()}])
+    assert inner.refused == (
+        Skipped(index=0, part=None, role=None, reason="could not be read: RuntimeError raised"),
+    )
+    outer = guard.check_messages(Conversation())
+    assert outer.refused == (
+        Skipped(index=None, part=None, role=None, reason="could not be read: LookupError raised"),
+    )
+    assert KEPT not in str(Blocked(inner)) + str(Blocked(outer))
+
+
+def test_an_exception_inside_the_walker_is_refused_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: object) -> None:
+        raise RecursionError(KEPT)
+
+    monkeypatch.setattr(_messages._Walker, "message", broken)
+    result = Guard().check_messages([{"role": "user", "content": "hi"}])
+    assert result.decision == "deny"
+    assert result.refused == (
+        Skipped(index=0, part=None, role=None, reason="could not be read: RecursionError raised"),
+    )
+
+
+# --- names (R2) ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["search", "ns.tool:v1/x-y", "a" * 128])
+def test_a_tool_name_that_is_a_plain_identifier_is_not_checked(name: str) -> None:
+    guard, seen = _spy_guard()
+    result = guard.check_tool_call(name, "{}")
+    assert [item.field for item in result.items] == [None]
+    assert seen == [("output", "model", "{}")]
+    assert [item.field for item in guard.check_tool_result(name, "ok").items] == [None]
+
+
+@pytest.mark.parametrize("name", [TAGGED, "a" * 129, "two words", ""])
+def test_any_other_tool_name_is_checked(name: str) -> None:
+    guard, seen = _spy_guard()
+    call = guard.check_tool_call(name, "{}")
+    assert [(item.field, item.slot, item.origin) for item in call.items] == [
+        ("name", "tool_call", "model"),
+        (None, "tool_call", "model"),
+    ]
+    output = guard.check_tool_result(name, "ok")
+    assert [(item.field, item.slot, item.origin) for item in output.items] == [
+        ("name", "input", "tool"),
+        (None, "input", "tool"),
+    ]
+    assert seen[0] == ("output", "model", name)
+
+
+def test_a_hidden_payload_in_a_tool_name_denies() -> None:
+    guard = Guard()
+    assert guard.check_tool_call(TAGGED, "{}").decision == "deny"
+    assert guard.check_tool_result(TAGGED, "ok").decision == "deny"
+    with pytest.raises(Blocked):
+        guard.tool_call(TAGGED, "{}")
+    with pytest.raises(Blocked):
+        guard.tool_result(TAGGED, "ok")
+
+
+def test_a_redacted_tool_name_denies_because_it_cannot_be_returned() -> None:
+    rewriting = Guard(_EVERY_SLOT)
+    call = rewriting.check_tool_call(f"send to {EMAIL}", "{}")
+    assert call.decision == "deny"
+    assert [(entry.field, entry.reason) for entry in call.refused] == [
+        ("name", "a redacted tool name cannot be passed on")
+    ]
+    output = rewriting.check_tool_result(f"send to {EMAIL}", "ok")
+    assert [(entry.field, entry.reason) for entry in output.refused] == [
+        ("name", "a redacted tool name cannot be passed on")
+    ]
+
+
+# --- the minors (R6) ----------------------------------------------------------------
+
+
+class _NewlineRedactor:
+    """Redacts SECRET under a finding type holding a newline.
+
+    The chain writes ``[REDACTED:<type>]``, so the rewrite carries a literal
+    newline inside a JSON string, which strict JSON cannot read.
+    """
+
+    name: str = "newline-redactor"
+    version: str = "0.0.1"
+    kind: Kind = "constraint"
+    directions: frozenset[Direction] = frozenset({"input", "output"})
+
+    def check(self, content: str, context: Context) -> Verdict:
+        if "SECRET" not in content:
+            return Verdict(
+                decision="allow",
+                content=None,
+                findings=[],
+                provenance=Provenance(kind="constraint", detector=self.name, version=self.version),
+                saw=saw(content),
+            )
+        start = content.index("SECRET")
+        return Verdict(
+            decision="redact",
+            content=content.replace("SECRET", "x"),
+            findings=[Finding(type="ONE\nTWO", span=(start, start + 6))],
+            provenance=Provenance(kind="constraint", detector=self.name, version=self.version),
+            saw=saw(content),
+        )
+
+
+def test_tool_call_returns_the_rewrite_it_already_parsed() -> None:
+    register("newline-redactor", lambda **options: _NewlineRedactor())
+    guard = Guard(
+        {
+            "input": ["pii"],
+            "output": ["pii"],
+            "tool_call": ["newline-redactor"],
+            "on_redact": {"tool_call": "rewrite"},
+        }
+    )
+    assert guard.tool_call("send", {"to": "SECRET"}) == {"to": "[REDACTED:ONE\nTWO]"}
+
+
+def test_messages_returns_fresh_copies_not_the_results_own() -> None:
+    guard = Guard({"input": ["pii"], "output": ["pii"]})
+    seen: list[GuardResult] = []
+    check = guard.check_messages
+
+    def spy(messages: Any) -> GuardResult:
+        seen.append(check(messages))
+        return seen[-1]
+
+    guard.check_messages = spy  # type: ignore[method-assign]
+    sent = guard.messages(
+        [{"role": "user", "content": [{"type": "text", "text": f"mail {EMAIL}"}]}]
+    )
+    (result,) = seen
+    assert result.messages is not None
+    assert sent == list(result.messages)
+    assert sent[0] is not result.messages[0]
+    assert sent[0]["content"] is not result.messages[0]["content"]
+    sent[0]["content"][0]["text"] = "changed"
+    assert result.messages[0]["content"][0]["text"] == "mail [REDACTED:EMAIL]"
+
+
+def test_ten_thousand_messages_take_well_under_a_second() -> None:
+    conversation = [{"role": "user", "content": f"hello there {i}"} for i in range(10_000)]
+    start = time.perf_counter()
+    result = Guard().check_messages(conversation)
+    assert time.perf_counter() - start < 1.0
+    assert len(result.items) == 10_000
+
+
+# --- the property that makes "no unlisted case" checkable ---------------------------
+
+_MARK = "zz MARKER zz"
+
+
+class _MarkerDeny:
+    """Denies exactly the texts that hold the marker."""
+
+    name: str = "marker-deny"
+    version: str = "0.0.1"
+    kind: Kind = "constraint"
+    directions: frozenset[Direction] = frozenset({"input", "output"})
+
+    def check(self, content: str, context: Context) -> Verdict:
+        found = _MARK in content
+        return Verdict(
+            decision="deny" if found else "allow",
+            content=None,
+            findings=[Finding(type="MARK", span=(0, 1))] if found else [],
+            provenance=Provenance(kind="constraint", detector=self.name, version=self.version),
+            saw=saw(content),
+        )
+
+
+# Keys on no table and never a carrier: a marker under them must be found at
+# exactly its own path. Some are not path-safe, so they render as `?n`.
+_UNKNOWN_KEYS: tuple[Any, ...] = ("extra", "meta", "x_1", "a.b", "two words", 7)
+_CARRIER_KEYS = (
+    "content",
+    "text",
+    "tool_calls",
+    "function",
+    "arguments",
+    "input",
+    "output",
+    "source",
+    "citations",
+    "annotations",
+    "name",
+    "summary",
+    "refusal",
+    "thinking",
+    "title",
+    "data",
+    "url",
+)
+_NOISE_KEYS = (*_UNKNOWN_KEYS, "id", "status", "index", "signature", "cache_control")
+_KNOWN_KINDS = ("text", "input_text", "tool_result", "tool_use", "thinking", "refusal")
+_PART_TYPES = (
+    None,
+    "foo",
+    "search_result",
+    "mcp_call",
+    "custom_tool_call",
+    "server_tool_use",
+    "web_search_tool_result",
+    "image",
+    "input_audio",
+    "image_url",
+    "input_file",
+    *_KNOWN_KINDS,
+)
+_ITEM_TYPES = ("foo", "mcp_call", "function_call", "function_call_output", "reasoning")
+_NOISE = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(),
+    st.floats(allow_nan=False),
+    _WORDS,
+    st.lists(_WORDS, max_size=2),
+)
+_PATH_SAFE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
+
+
+def _step(path: str, key: object, ordinal: int) -> str:
+    name = key if isinstance(key, str) and _PATH_SAFE.fullmatch(key) else f"?{ordinal}"
+    return f"{path}.{name}" if path else str(name)
+
+
+@st.composite
+def _marked(draw: st.DrawFn) -> tuple[dict[str, Any], str, bool]:
+    """A message with the marker at one string position, its path, and whether
+    the path runs only through unknown keys and types (so it cannot be refused).
+
+    The marker sits as a value, or as a key, which is not a plain identifier.
+    """
+    role = draw(st.sampled_from((*_ROLES, None)))
+    top: dict[str, Any] = (
+        {"role": role} if role is not None else {"type": draw(st.sampled_from(_ITEM_TYPES))}
+    )
+    plain = True
+    path = ""
+    in_media = False
+    holder: Any = top
+    tuples: list[list[Any]] = []
+    levels = draw(st.integers(min_value=1, max_value=5))
+    for level in range(levels):
+        last = level == levels - 1 or draw(st.integers(min_value=0, max_value=3)) == 0
+        if isinstance(holder, dict):
+            in_media = in_media or holder.get("type") in _messages.MEDIA_TYPES
+            keys = [
+                k
+                for k in (*_UNKNOWN_KEYS, *_CARRIER_KEYS)
+                if not (in_media and k in _messages.MEDIA_KEYS)
+            ]
+            key = draw(st.sampled_from(keys))
+            for noise in draw(st.lists(st.sampled_from(_NOISE_KEYS), max_size=3, unique=True)):
+                if noise != key:
+                    holder[noise] = draw(_NOISE)
+            if last and draw(st.booleans()):
+                path = _step(path, _MARK, len(holder)) + "(key)"
+                holder[_MARK] = draw(_WORDS)
+                break
+            plain = plain and key in _UNKNOWN_KEYS
+            path = _step(path, key, len(holder))
+            holder[key] = None
+            slot: tuple[Any, Any] = (holder, key)
+        else:
+            before = draw(st.lists(_WORDS, max_size=2))
+            holder.extend(before)
+            path = f"{path}[{len(holder)}]"
+            holder.append(None)
+            slot = (holder, len(holder) - 1)
+        if last:
+            slot[0][slot[1]] = _MARK
+            break
+        kind = draw(st.sampled_from(("dict", "list", "tuple")))
+        if kind == "dict":
+            child: Any = {}
+            part_type = draw(st.sampled_from(_PART_TYPES))
+            if part_type is not None:
+                child["type"] = part_type
+                plain = plain and part_type not in _KNOWN_KINDS
+        else:
+            child = []
+            if kind == "tuple":
+                tuples.append(child)
+        slot[0][slot[1]] = child
+        holder = child
+    # Lists the walker reads as tuples too, since a copy turns both into lists.
+    return _tupled(top, {id(each) for each in tuples}), path, plain
+
+
+def _tupled(value: Any, which: set[int]) -> Any:
+    if isinstance(value, dict):
+        return {key: _tupled(each, which) for key, each in value.items()}
+    if isinstance(value, list):
+        items = [_tupled(each, which) for each in value]
+        return tuple(items) if id(value) in which else items
+    return value
+
+
+def _on_path(field: str | None, path: str) -> bool:
+    if field is None:
+        return False
+    return path == field or path.startswith((field + ".", field + "["))
+
+
+@given(_marked())
+def test_a_marker_under_any_key_not_on_the_opaque_table_is_found(
+    case: tuple[dict[str, Any], str, bool],
+) -> None:
+    message, path, plain = case
+    try:
+        register("marker-deny", lambda **options: _MarkerDeny())
+    except GuardrailUnavailableError:
+        pass  # registered by an earlier example of this run; it holds no state
+    lists = ["marker-deny"]
+    guard = Guard({"input": lists, "output": lists, "tool_call": lists}, check_system=True)
+    result = guard.check_messages([message])
+    places = [(item.index, item.part, item.field) for item in result.items]
+    assert len(places) == len(set(places))
+    hits = [item.field for item in result.items if item.result.decision == "deny"]
+    assert result.decision == "deny"
+    if plain:
+        # Nothing known on the path, so nothing can refuse: it is found exactly there.
+        assert result.refused == ()
+        assert hits == [path]
+    else:
+        assert result.refused or any(_on_path(field, path) for field in hits)
