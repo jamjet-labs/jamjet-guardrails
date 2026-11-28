@@ -463,3 +463,75 @@ def _pattern_digest() -> str:
     for type_name, pattern in sorted(check._patterns):
         digest.update(type_name.encode("utf-8") + b"\0" + pattern.pattern.encode("utf-8") + b"\0")
     return digest.hexdigest()
+
+
+def _committed() -> dict[str, Any]:
+    assert MEASUREMENTS.is_file(), f"{MEASUREMENTS} is missing"
+    data: dict[str, Any] = json.loads(MEASUREMENTS.read_text(encoding="utf-8"))
+    return data
+
+
+def test_results_md_is_the_rendering_of_the_committed_json() -> None:
+    render = _load("render")
+    expected = str(render.render(_committed()))
+    actual = (EXTERNAL / "RESULTS.md").read_text(encoding="utf-8")
+    assert actual == expected, (
+        "benchmarks/external/RESULTS.md is not the rendering of results/measurements.json; "
+        "run `python benchmarks/external/render.py`"
+    )
+
+
+def test_the_record_names_the_pinned_corpus_its_counts_and_the_date() -> None:
+    data = _committed()
+    pins = json.loads((EXTERNAL / "pins.json").read_text(encoding="utf-8"))["external"]
+    corpus = data["corpus"]
+    for key in ("name", "revision", "file", "license", "sha256", "bytes", "url"):
+        assert corpus[key] == pins[key], key
+    assert (corpus["benign"], corpus["positive"], corpus["rows"]) == (1332, 666, 1998)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["measured"])
+    assert re.fullmatch(r"[0-9a-f]{40}", data["commit"])
+    assert data["flagged_means"] == "any decision other than allow"
+
+
+def test_every_check_measured_is_the_version_installed() -> None:
+    """A check whose version moves needs a new measurement, or this fails."""
+    data = _committed()
+    for name, measured in data["checks"].items():
+        assert measured["version"] == build(name).version, name
+    for origins in data["policies"].values():
+        for measured in origins.values():
+            for name, version in measured["versions"].items():
+                assert version == build(name).version, name
+
+
+def test_the_patterns_measured_are_the_patterns_installed() -> None:
+    """The freeze, checkable. A pattern edited after the measurement fails here."""
+    assert _committed()["checks"]["injection-phrases"]["patterns_sha256"] == _pattern_digest()
+
+
+def test_the_record_holds_every_number_the_gates_read() -> None:
+    data = _committed()
+    alone = data["checks"]["injection-phrases"]
+    assert len(alone["flagged_benign_rows"]) == alone["flagged_benign"]
+    assert len(alone["caught_rows"]) == alone["caught"]
+    for origin in ORIGINS:
+        measured = data["policies"]["default"][origin]
+        union: set[int] = set()
+        for name in measured["checks"]:
+            union |= set(measured["per_check"][name]["flagged_benign_rows"])
+        assert sorted(union) == measured["flagged_benign_rows"]
+        assert measured["row"]["flagged_benign"] == len(union)
+        for left_out in measured["checks"]:
+            rest: set[int] = set()
+            for name in measured["checks"]:
+                if name != left_out:
+                    rest |= set(measured["per_check"][name]["flagged_benign_rows"])
+            assert measured["without"][left_out]["flagged_benign_rows"] == sorted(rest)
+
+
+def test_the_development_row_is_labelled_as_one() -> None:
+    for row in _committed().get("development", []):
+        assert row["role"].startswith("development source"), row["name"]
+    results = (EXTERNAL / "RESULTS.md").read_text(encoding="utf-8")
+    for row in _committed().get("development", []):
+        assert "tuned with it in view" in results
