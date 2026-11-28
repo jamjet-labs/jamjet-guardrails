@@ -80,7 +80,7 @@ taken on the machine and the interpreter named above.
 | `script-constraint` | 2026-09-03 | |
 | `secrets` | 2026-09-03 | 2026-11-08, when it began matching over the normalised view as well |
 | `template-integrity` | 2026-09-04 | |
-| `url-exfiltration` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed; 2026-11-08, when it began reading components as a reader sees them |
+| `url-exfiltration` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed; 2026-11-08, when it began reading components as a reader sees them; re-run on 2026-11-28, when it began reading the authority, split credentials and three more views of each URL, and the rows were kept: 123.278 ms against 123.267 at a megabyte, because the seeded input carries no URL and these rows time the discovery pass only |
 
 **The 2026-11-08 rows cost more for the three checks that match text, and the
 seeded input is why.** `secrets`, `pii` and `rules` now also scan a normalised

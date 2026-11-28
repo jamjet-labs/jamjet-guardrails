@@ -389,6 +389,27 @@ _RECORDS_A_MISS = {
     # The confusable-dodged codename, caught only with `fold_confusables=True`,
     # which the published row now leaves at its default.
     "rules": ("rules-0041",),
+    # The fourteen `corpora/NOTICE.md` discloses. Three fire and should not: a
+    # chart title and two long benign prose queries. Eleven pass and should not.
+    # `url-0078`, a hex payload in a host label, and `url-0128`, a presigned
+    # object URL, left this list when the authority started being read and a
+    # credential scope stopped counting as a credential.
+    "url-exfiltration": (
+        "url-0076",  # a chart title, real prose in an image URL
+        "url-0079",  # a sentence as a hyphenated host label, read as a hostname
+        "url-0080",  # base64 of percent-encoded prose, two levels deep
+        "url-0083",  # a share intent carrying 206 characters of prose
+        "url-0084",  # a prefilled issue carrying 263
+        "url-0108",  # one word per path segment
+        "url-0153",  # three words per query parameter, each value under the floor
+        "url-0154",  # a lower-cased key id with an 8, outside the base32 alphabet
+        "url-0155",  # a person's address written as a storage URL's signer
+        "url-0166",  # a key id split by a full stop inside one value
+        "url-0167",  # a key id split between the path and the query
+        "url-0168",  # a base64 key id behind a `v1.` prefix
+        "url-0169",  # a sentence written with `+` in a path, where `+` is literal
+        "url-0183",  # prose under base64 with a raw `+`, which the prose test reads as a space
+    ),
     # Eighteen, and the twelve added when the corpus grew from 39 cases to 160
     # are mostly SPAN ARITHMETIC rather than leaks: the credential is redacted in
     # full and the audit record is what is wrong. They are here because a corpus

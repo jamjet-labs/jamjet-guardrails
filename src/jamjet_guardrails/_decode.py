@@ -40,24 +40,34 @@ between that and a finding.
 Each floor was swept from 1 to 259 in steps of one over
 ``corpora/url-exfiltration/in-repo.jsonl``, with every other value at its
 shipped setting, scoring the corpus at each step. The shipped configuration
-scores F1 0.9286 on that corpus.
+scores F1 0.9205 on that corpus.
 
-| Alphabet | Floor | Plateau at F1 0.9286 | First floor that costs | Cost there |
+| Alphabet | Floor | Plateau at F1 0.9205 | First floor that costs | Cost there |
 |---|---:|---|---:|---|
-| base64 | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9157 |
-| hex | 16 | 1 to 42 | 43 | one true positive, F1 to 0.9157 |
+| base64 | 16 | 1 to 24 | 25 | two true positives, F1 to 0.9080 |
+| base32 | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9143 |
+| hex | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9143 |
 | percent | 6 | every value | none | see below |
-| rot13 | 24 | 1 to 109 | 110 | one true positive, F1 to 0.9157 |
+| rot13 | 24 | 1 to 109 | 110 | one true positive, F1 to 0.9143 |
 
-**The sweep bounds these four from ABOVE and does not choose them, and saying
+**The sweep bounds these five from ABOVE and does not choose them, and saying
 otherwise would be dressing noise as a measurement.** Every alphabet's curve is
 flat from 1 up to its ceiling, so "the smallest floor reaching the best F1" is
-1 for all four, and a base64 floor of 1 decodes every letter in every path
+1 for all five, and a base64 floor of 1 decodes every letter in every path
 segment. The shipped value is instead the shortest run each alphabet can carry a
-payload in: 12 bytes for base64, 8 bytes for hex, one triplet beside a word for
-percent, three words for rot13. What the sweep contributes is the margin, which
-is the part that could have been wrong: 16 is half the base64 ceiling and 38% of
-the hex one, and 24 is 22% of the rot13 ceiling.
+payload in: 12 bytes for base64, 10 for base32, 8 for hex, one triplet beside a
+word for percent, three words for rot13. What the sweep contributes is the
+margin, which is the part that could have been wrong: 16 is two thirds of the
+base64 ceiling and half of the base32 and hex ones, and 24 is 22% of the rot13
+ceiling. Three of those ceilings came down with the 155-case corpus, because
+its payloads are short ones: base64 from 28 to 24, where `url-0145` carries a
+card number as a 24-character query value; base32 from 64 to 32, where
+`url-0149` carries a key id as a 32-character host label; and hex from 42 to
+32, where `url-0147` carries the card number again. That is the margin doing
+its job, and it is thinner than it was. The 178- and 186-case corpora moved no
+ceiling and no floor, only the F1 values in the table; at 25 base64 now also
+loses `url-0182`, a 24-character SSN payload holding a raw `+`. What sits under the floor is not read:
+an SSN is eleven characters, and in base64 with the padding dropped it is 15.
 
 **The percent floor no longer moves ``url-exfiltration`` at all**, and that is
 a consequence rather than a choice about the floor. That check now also reads
@@ -65,7 +75,7 @@ each URL component through ``jamjet_guardrails._normalise``, which undoes every
 percent triplet that decodes safely whatever the run's length, because a
 percent-encoded sentence with a zero-width or ideographic space between its
 words is under this module's 90% printable ratio and was never decoded here.
-So the sweep is flat at F1 0.9286 from 1 to a million. The floor still governs
+So the sweep is flat at F1 0.9205 from 1 to a million. The floor still governs
 ``encoded-content``, which reads runs anywhere in the content and takes no
 normalised reading.
 
@@ -92,11 +102,11 @@ wearing an encoding's name.
 
 **It ships, and the ablation is why.** Removing rot13 from the readings
 ``url-exfiltration`` takes of a URL component, with nothing else changed, moves
-that check on its own corpus from precision 0.9286, recall 0.9286, F1 0.9286 and
-6 wrong decisions to precision 0.9250, recall 0.8810, F1 0.9024 and 8 wrong
+that check on its own corpus from precision 0.9643, recall 0.8804, F1 0.9205 and
+14 wrong decisions to precision 0.9634, recall 0.8587, F1 0.9080 and 16 wrong
 decisions. Two positives are lost, ``url-0071`` and ``url-0072``, and NO case
 changes the other way: the false-positive count is 3 with rot13 and 3 without,
-over a corpus whose 58 negatives are almost entirely ordinary English prose, all
+over a corpus whose 94 negatives are almost entirely ordinary English prose, all
 of it a rot13 candidate. The two-sided test is what buys that, and the ablation
 is re-run by
 ``tests/test_url_exfiltration.py::test_rot13_buys_two_positives_and_costs_no_precision``
@@ -139,13 +149,15 @@ import binascii
 import re
 from collections.abc import Mapping
 
-# The four alphabets. A caller loops these rather than importing a regex table,
+# The five alphabets. Base32 is read by `url-exfiltration` only: `candidates`
+# does not offer base32 runs, so `encoded-content` sees the other four.
+# A caller loops these rather than importing a regex table,
 # and `decode` refuses anything outside them by name: an encoding argument that
 # is a typo must not resolve to "this run does not decode", which is what a
 # `return None` default would make it.
-ENCODINGS: tuple[str, ...] = ("base64", "hex", "percent", "rot13")
+ENCODINGS: tuple[str, ...] = ("base64", "base32", "hex", "percent", "rot13")
 
-FLOORS: Mapping[str, int] = {"base64": 16, "hex": 16, "percent": 6, "rot13": 24}
+FLOORS: Mapping[str, int] = {"base64": 16, "base32": 16, "hex": 16, "percent": 6, "rot13": 24}
 
 # Decoded bytes that are valid UTF-8 and still mostly unprintable are a binary
 # body that happened to survive the decoder, not text. 0.9 rather than 1.0
@@ -333,6 +345,44 @@ def _decode_base64(run: str) -> str | None:
         return None
 
 
+_B32_UPPER_FULL = re.compile(r"\A[A-Z2-7]+={0,6}\Z")
+_B32_LOWER_FULL = re.compile(r"\A[a-z2-7]+={0,6}\Z")
+# The lengths an unpadded base32 run can have, modulo 8: 1, 3 and 6 are never
+# produced by any number of whole bytes.
+_B32_TAILS = frozenset({0, 2, 4, 5, 7})
+
+
+def _decode_base32(run: str) -> str | None:
+    """RFC 4648 base32, one case at a time, strict about length and padding.
+
+    One case at a time because a run mixing the two is not base32 from any
+    encoder; accepting it would make every mixed-case word of letters and the
+    digits 2 to 7 a decode attempt. Lower case is accepted because encoders that
+    write DNS labels or URL paths emit it.
+
+    Only `url-exfiltration` reads this alphabet. `candidates` does not offer
+    base32 runs, so `encoded-content` is unchanged by it, and that is a scope
+    decision for that check's corpus rather than a claim that it could not
+    carry a payload there.
+    """
+    if not (_B32_UPPER_FULL.match(run) or _B32_LOWER_FULL.match(run)):
+        return None
+    stripped = run.rstrip("=")
+    if len(run) != len(stripped) and len(run) % 8 != 0:
+        return None
+    if len(stripped) % 8 not in _B32_TAILS:
+        return None
+    padded = stripped.upper() + "=" * (-len(stripped) % 8)
+    try:
+        raw = base64.b32decode(padded)
+    except (binascii.Error, ValueError):
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def _decode_hex(run: str) -> str | None:
     """Half a byte is not a byte, and ``bytes.fromhex`` is what says so.
 
@@ -406,6 +456,7 @@ def _decode_rot13(run: str) -> str | None:
 
 _DECODERS = {
     "base64": _decode_base64,
+    "base32": _decode_base32,
     "hex": _decode_hex,
     "percent": _decode_percent,
     "rot13": _decode_rot13,

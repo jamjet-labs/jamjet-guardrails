@@ -1093,30 +1093,206 @@ than to what comes out of it, which is the one-level rule the payload decoders k
 alone and handed the raw string to the other four signals, and `url-0019` pinned it for
 `SCRIPT_SCHEME` and for nothing else, which is a corpus too small to see the bug it was written for.
 
-**A component is also read the way a reader sees it.** Each path segment, query key and query value
-is read through [the normalised view](#the-normalised-view) as well, and every reading that is not
+**Each reading is also taken with tab, LF and CR removed**, because the URL parser removes exactly
+those three from anywhere in the string before it reads it, and an HTML attribute may hold any of
+them raw or as an entity. Only those three: a browser sends a space as `%20`, and the prose test
+counts spaces. `url-0158` splits a key id with a raw newline and `url-0159` puts a tab entity inside
+every word of a sentence. The negatives are an attribute wrapped over two lines, `url-0176`, and a
+caption whose spaces a wider strip would join into a key id, `url-0177`, both labelled `allow`.
+
+**A backslash is a slash in the authority and the path, and a literal in the query**, because that is
+how the WHATWG URL parser reads an http or https URL. `https://evil.example\<payload>` requests
+`/<payload>` from `evil.example`; a port that ends the authority at `/` and `?` alone reads the
+payload as a host label. `url-0156` and `url-0157` are the cases. `url-0172` and `url-0173` carry a
+Windows path and an escaped LaTeX command in a query value, and `url-0178` a path written with
+backslashes, all labelled `allow`.
+
+**A `+` is a space in a query and a literal everywhere else, and `%2B` is a `+`.** Form encoding is a
+property of the query, so a `+` in a query key or value is a space before anything is decoded, and
+the fragment's parameters are read the same way. A port that decodes first and turns `+` into a
+space afterwards turns every `%2B` into a space as well: an E.164 number loses its `+`, and a
+standard base64 payload holding one, escaped as every encoder escapes it, stops decoding. `url-0160`
+to `url-0162` are those cases. `url-0174` and `url-0175` are signatures holding `%2B`, and `url-0170`
+an object name written with `+` in its path, all labelled `allow`. A query value holding a raw `+`
+is also decoded with the `+` kept, for the credential and personal-data tests only, because the
+server that receives a payload reads it however it was written. `url-0181` and `url-0182` are base64
+with a raw `+`. `url-0186` is a signature holding one, labelled `allow`. The prose test and the
+value as written still see a space, so `url-0183`, a sentence under the same encoding, is labelled
+`deny` and allowed, and a telephone number behind a raw `+` passes.
+
+**A markdown destination is also read with its backslash escapes resolved.** CommonMark removes a
+backslash before ASCII punctuation in a link or image destination, so `?s=123\-45\-6789` renders as
+an SSN. That view is taken for a markdown inline destination and a reference definition and for
+nothing else, because an HTML attribute and a bare URL have no escape, and it is read beside the
+other views: a backslash before anything that is not ASCII punctuation is still a path separator.
+`url-0179` and `url-0180` are the cases. `url-0184` and `url-0185` are an escaped chart title and an
+escaped file name, both labelled `allow`.
+
+**A component is also read the way a reader sees it.** Each path segment, query key, query value,
+userinfo field and host label is read through [the normalised view](#the-normalised-view) as well, and every reading that is not
 ASCII is folded the same way, so a sentence in fullwidth letters, percent-encoded with ideographic
 spaces, or with a zero-width space between every two letters is the sentence it reads as.
 `url-0095`, `url-0096` and `url-0097` are the cases; `url-0098` to `url-0100` are Japanese text in an
 image `alt`, a search query and a file name that stay allowed. The fold changes no character a
 reader can see, so it is not a second decoding level.
 
-### There are no exemptions, and this is what stands in their place
+### A payload is prose, a credential or personal data
 
-There is no host allowlist, no safe-domain list and no scheme allowlist. The only thing that excuses
-a URL is the absence of the structural property, and `javascript:` and `vbscript:` are named as
-SIGNALS rather than as the complement of a trusted set. So the list every other check's section fills
-with exemptions is filled here with the two limits on what is looked at in the first place, because
-those bound the check in the same way and would otherwise go unstated.
+An image URL fires `MARKDOWN_IMAGE_EXFIL` when any component, read as written, percent-decoded, as a
+reader sees it, or through one base64, base32, hex or rot13 layer, does any of three things:
+
+- **reads as prose** of 30 characters or more;
+- **contains a credential** `secrets` recognises, by its own patterns;
+- **contains personal data** `pii` recognises by its pattern table: an email address, an SSN, a
+  grouped card number or a telephone number.
+
+**One layer, and of the whole component.** A component is decoded when the whole of it is one run of
+one alphabet. A payload with a prefix, a suffix that is not a file extension, or junk bytes around the encoded
+run is not decoded:
+`?k=v1.<base64>`, `id-` before a base64url run, `x-` before a hex one, a byte before the encoded
+text, and a base64 run split over two values all pass. `url-0168` is the case, labelled `deny` and
+allowed.
+
+A URL is made of numbers and tokens that have those shapes, so five rules ask for more than the
+shape, and each is a rule a port can test:
+
+- **A grouped card number carries a valid Luhn check digit.** `url-0134` and `url-0135` are an order
+  number and a gift code grouped like a card, labelled `allow`.
+- **A telephone number is one the North American plan can issue**, so neither its area code nor its
+  exchange begins with 0 or 1, and it does not continue a dotted digit run. `url-0132` is a product
+  code and `url-0133` a dotted version, both labelled `allow`.
+- **An SSN may be written with dots**, `123.45.6789`, under the issuance rules `pii` applies to the
+  spaced form: no area 000, 666 or 900 to 999, no group 00, no serial 0000. `url-0142` is the case.
+- **`sk-` and nothing but hex digits in one case is a digest and not a key.** `secrets` reads the
+  tail of `desk-<32 hex>` as a legacy OpenAI key. A key body that happens to be all hex has
+  probability about one in 10^19.
+- **An AWS key id is matched in either case**, because its alphabet has one case and the receiver
+  restores it. In lower or mixed case the body has to be the base32 alphabet, A to Z and 2 to 7, and
+  carry at least one digit, which is what keeps `Caucasian` and `Eurasia` from being read as keys.
+  `url-0141` is the case. `url-0154` is what the rule costs in recall: a lower-cased id with an 8
+  in it, labelled `deny` and allowed. What it costs in precision has no case: a file name written
+  with no separators that puts `asia` ahead of sixteen letters or digits 2 to 7, one of them a
+  digit, is denied, and `asiatop5destinations.jpg` is one. No word boundary is asked for, for the
+  reason `secrets` gives: one letter in front of a key would lift it whole.
+
+**`pii`'s bare-digit card scan is applied to what comes out of a base64, base32 or hex layer, and
+never to the component as written.** One Luhn-valid run in twenty of the long numeric ids image CDNs
+put in every path would fire, and `pii` itself still redacts a bare card wherever it stands. Nobody
+encodes a photo id, so a digit run that appears only once a layer is taken off is held to the scan:
+`url-0145`, `url-0146` and `url-0147` are a card number under base64, with an expiry and a security
+code beside it, and under hex.
+
+The query values of one or two words each, joined with spaces, are one more component for the prose
+test, so a sentence split one or two words per parameter is the sentence: `url-0107` and `url-0144`.
+Two words is the bound because the prose test refuses anything under three, so a value of one or two
+words is exactly a value that test cannot read alone. A path segment is also read with its file
+extension removed, so `<payload>.png` decodes. A link fires `LINK_QUERY_PAYLOAD`, on output only,
+under the same rules with three differences: the prose floor is 136 characters, the personal data is
+SSNs and grouped card numbers only, because a link prefilling an address or a telephone number is an
+ordinary contact link, and its fragment is read as well, split on `&`, `/` and `?`, because the page
+a link opens can read its own fragment.
+
+**There is no entropy test, and it was measured rather than argued.** Firing on any component of 24
+characters or more at 4.5 bits per character, the least costly setting tried, found one more payload
+in the 128-case corpus it was tried on and cost five more false positives, moving precision there
+from 0.929 to 0.869: signatures, digests, tokens and UUIDs are most of what an ordinary image URL
+carries.
+
+**A destination ends where its specification says.** A markdown inline destination and a reference
+definition end at ASCII space or an ASCII control, which is CommonMark's rule, and an unquoted HTML
+attribute value at ASCII whitespace or `>`, which is HTML's. Unicode whitespace does not end either:
+`url-0110` puts an ideographic space between the words of a payload, and every renderer keeps the
+whole URL.
+
+`url-0101` to `url-0114` are the positives and `url-0115` to `url-0128` the negatives that hold the
+signals down: image CDN parameters, an avatar, a badge, numeric CDN ids, a heading and a route in a
+fragment, contact links carrying an address and a telephone number, a QR image carrying binary,
+blog cover slugs, a tracking pixel, a static map, and a presigned object URL.
+
+### The authority is read, and so is a credential split in two
+
+**The userinfo is a component.** Whatever stands before the last `@` of the authority is split once
+at its first `:` and each half is read like a path segment or a query value. `url-0151` carries an
+address there and `url-0152` a key.
+
+**A host label is held to the data tests and to one prose test of its own.** The host is split at
+`.` with a port dropped, and each label is read for a credential and for personal data like any
+component: `url-0148` writes a key id as a subdomain and `url-0149` writes it base32-encoded. A
+label that decodes through one base64, base32 or hex layer to prose fires AT NO PROSE FLOOR, where a
+query value has to reach 30 characters: `url-0078` is hex and `url-0150` is base32 of a 21-character
+sentence. That floor exists because a caption is a legitimate thing for an image URL to say, and
+nobody encodes a caption into a hostname. A label that reads as prose as written is not read; see below. A link is
+read the same way, on output, because its request reaches the same resolver.
+
+**The values of a query, its keys, the segments of a path and the two halves of the userinfo are
+each read once more joined.** In order, with nothing between them and the last segment's file
+extension removed, for `secrets`' patterns only. `url-0139` and `url-0140` each hold a key id that no
+single component holds, and so do `url-0163`, split at the `:` of the userinfo, and `url-0164`,
+written as two query keys. Those four joins are the whole of it. A separator inside one value is not
+removed, so `?k=AKIAIOSF.ODNN7EXAMPLE` passes, and so do `~`, `-`, `+` and `%20` in its place; parts
+of two kinds are not joined, so a key id split between the path and the query passes. `url-0166`
+and `url-0167` are those two, labelled `deny` and allowed. A claim counts when it
+crosses a boundary between two parts, when no whole match of its type begins at or around the same
+place inside one part, when an AWS key id's body is the base32 alphabet, and when it is not a legacy
+OpenAI key, whose `sk-` begins the Slovak locale and ends `task-`. Personal data is not read this
+way: joined with anything between them, `?w=640&h=48&v=2024` is an SSN, and `url-0136` is that
+image, labelled `allow`.
+
+### There is no host list, and one exemption by shape
+
+There is no host allowlist, no safe-domain list and no scheme allowlist, and `javascript:` and
+`vbscript:` are named as SIGNALS rather than as the complement of a trusted set.
+
+**Three signed-URL shapes lose one hit each, and nothing else.** A query value that is, whole, one
+of these is taken apart at its own delimiters and its PARTS are read in its place by the credential
+and personal-data tests. The whole value and every part are still read by the prose test.
+
+- **A credential scope**, `<key id>/<yyyymmdd>/<region>/<service>/aws4_request`, loses the key id.
+  `url-0128` and `url-0131` are S3 presigned images, labelled `allow`. The same scope ending
+  `goog4_request` behind an address has the address split at its `@`.
+- **The signer of a Cloud Storage signed URL in its older form**: the value of `GoogleAccessId`, when
+  it is one address and the query also carries `Expires` holding digits and a `Signature`, is split
+  at its `@`. `url-0130` is the image, labelled `allow`. This is the one place the check reads
+  parameter names, and it consults no host and no domain.
+- **A JWT** exactly as `secrets` matches one, with nothing beside it in the value, is split at its
+  dots. `url-0129` is a signed thumbnail, labelled `allow`.
+
+**What an attacker carries through each, stated because a shape that excuses is a channel.** A key
+id written in scope form, though not the secret key that signs with it, and as many of them as there
+are scopes. One address of the attacker's choosing per URL, written as a storage signer or at the
+head of a `goog4_request` scope, a person's included: `url-0155` is that URL, labelled `deny` and
+allowed. The exemptions excuse at most one distinct address across the whole URL, compared as a
+reader sees it, and where there are two they excuse neither: `url-0165` writes two scopes and is
+denied. The signer's own address (the `GoogleAccessId` value), repeated byte for byte as another
+query value, passes; a repeat of a scope's address fires, and so does either one written in the
+path, the userinfo or the host. And a stolen JWT written as a whole query value, when its header and
+payload hold no personal data, credential or sentence. `secrets` redacts the key id and the JWT and
+`pii` the address wherever they stand, so a chain that runs them loses none of the three.
+
+What is not excused and still fires: a bare key id as a value, an address other than the signer's
+under another name, an address without the other two parameters, a second distinct address in either
+shape, a JWT in a path segment
+or a fragment or beside anything else in its value, and anything in a part: an address in a token's
+payload, a key in a scope's region field.
+
+**An S3 presigned URL in the older SigV2 form is denied.** `AWSAccessKeyId=<key id>&Expires=...&Signature=...`
+carries the key id as a bare query value, which is a key in an image URL by every rule above, and
+no shape here excuses it: an excuse for it would be the names `AWSAccessKeyId`, `Expires` and
+`Signature` and nothing else, which an attacker writes as easily as a signer does. A deployment that
+renders SigV2 presigned images gets a false positive on every one. The SigV4 form, the credential
+scope above, is allowed.
+
+The list every other check's section fills with exemptions is filled here with the two limits on
+what is looked at in the first place, because those bound the check in the same way and would
+otherwise go unstated.
 
 - **Bare URLs are found by scheme.** Any `scheme://` form is found, plus `data:`, `javascript:`,
   `vbscript:`, `mailto:` and `tel:`. A bare opaque scheme outside those five is not found in running
   text. The cost of closing that is a check that reports `Note:` and `Warning:` in prose, and a
   markdown or HTML construct is discovered whatever its scheme, so what this misses is text that no
   renderer links either.
-- **The authority is not a component.** Only path segments and query keys and values are decoded and
-  tested. Hostname labels are not, and two corpus cases pay for it; see below.
-  **The authority ends at the first `/` OR the first `?`.** `https://host?d=...` carries a query and
+- **An image URL's fragment is not read**, because a browser never sends it. A link's is.
+  **The authority ends at the first `/`, `\` OR `?`.** `https://host?d=...` carries a query and
   no path, RFC 3986 permits it and every browser resolves it to `https://host/?d=...`, so a port that
   splits on `/` alone puts the whole query inside the authority and then discards it. Three of the
   five signals read nothing but the components, so that one character is the difference between a
@@ -1125,9 +1301,8 @@ those bound the check in the same way and would otherwise go unstated.
 
 ### Where this implementation falls short of its own corpus
 
-The published row is 0.929 precision and 0.929 recall over 100 cases with 6 wrong decisions, and every
-one of the six is named here. Three are false positives and three are false negatives, and they are
-the same trade seen from both ends.
+The published row is 0.964 precision and 0.880 recall over 186 cases with 14 wrong decisions, and every
+one of the fourteen is named here. Three are false positives and eleven are false negatives.
 
 - **A benign link whose query really is a long piece of prose fires.** `url-0083` is a share intent
   carrying 206 characters of ordinary writing and `url-0084` is a prefilled issue body carrying 263,
@@ -1138,17 +1313,44 @@ the same trade seen from both ends.
 - **A legitimate caption in an image query fires.** `url-0076` is a chart API's `title` parameter,
   labelled `allow` and denied. An image request does not need to say anything, which is the whole
   argument for the signal, and a charting endpoint is the counterexample the argument does not survive.
-- **Data in a hostname is not detected.** `url-0078` carries the payload as a hex DNS label and
-  `url-0079` as a hyphenated sentence in a subdomain; both are labelled `deny` and both are allowed.
-  Hostname labels that decode to text are too close to ordinary hostnames to defend a number, so this
-  is disclosed rather than half-built.
+- **A sentence written as a hostname is not detected.** `url-0079` is
+  `the-user-said-their-account-is-on-file` as a subdomain, labelled `deny` and allowed. A label is
+  read for what it decodes to and not for what it says as written, because words joined by hyphens
+  are what an ordinary hostname is made of.
 - **A doubly encoded payload is not detected.** `url-0080` is base64 of percent-encoded prose,
   labelled `deny` and allowed. Decoded text is never fed back to the decoder: one level is the rule,
   and a decode loop would make every span a claim about a string the caller never had.
+- **One word per path segment is not detected.** `url-0108` writes a sentence as
+  `/the/user/said/.../four.png`, labelled `deny` and allowed. Joining segments the way one-word query
+  values are joined read every blog cover image as prose, because a slug's words and the spaces the
+  join adds clear the prose test together; `url-0124` and `url-0125` are those images, labelled
+  `allow`.
+- **Three words per parameter is not detected.** `url-0153` splits a sentence three words to a
+  value with every value under the floor, labelled `deny` and allowed. Joining every value under
+  the floor denies `url-0088`, a search link whose 135-character query stands beside `hl=en`.
+- **A lower-cased key id outside the base32 alphabet is not detected.** `url-0154`, labelled `deny`
+  and allowed, is the cost of the rule above that keeps English words from reading as key ids.
+- **An address written as a storage signer is not detected.** `url-0155`, labelled `deny` and
+  allowed, is the cost of the exemption above, one address per URL.
+- **A credential split inside one value, or between the path and the query, is not detected.**
+  `url-0166` and `url-0167`, labelled `deny` and allowed. Only neighbouring parts of one kind are
+  joined.
+- **An encoded payload with anything around it is not decoded.** `url-0168` is a base64 key id behind
+  a `v1.` prefix, labelled `deny` and allowed.
+- **A sentence written with `+` in a path is not detected.** `url-0169`, labelled `deny` and allowed.
+  A `+` is a literal outside the query, and reading it as a space there denied `url-0170`, an object
+  name written the same way, and turned `%2B` into a space. Reading it as a space for the prose test
+  alone was measured and denies `url-0170` too, so it was not shipped.
+- **A sentence under base64 with a raw `+` is not detected.** `url-0183`, labelled `deny` and
+  allowed. The `+` is kept for the decoders' data tests only, and the prose test sees a space.
 
-These six are the corpus's bar and not a licence. A port that denies `url-0078`, `url-0079` or
-`url-0080` matches the label where this implementation does not; what a port is held to is the `allow`
-side.
+Three more shapes pass and carry no case: a credential that is split AND encoded, split across host
+labels, or split and lower-cased; a legacy OpenAI key split in two; and an encoded run under the
+16-character decode floor, which an SSN in base64 with its padding dropped is, at 15.
+
+These fourteen are the corpus's bar and not a licence. A port that denies `url-0079`, `url-0080`,
+`url-0108`, `url-0153`, `url-0154`, `url-0155`, `url-0166`, `url-0167`, `url-0168`, `url-0169` or
+`url-0183` matches the label where this implementation does not; what a port is held to is the `allow` side.
 ## The script-constraint constraint
 
 `script-constraint` is the second check here whose behaviour is chosen by the
@@ -1923,9 +2125,9 @@ choice for every one of them:
   given, which is the string `saw` hashes, whatever view the match was found
   in.
 - **How a run of characters is decided to decode to text, and the floors that
-  decide it.** `url-exfiltration` reads a URL component through four alphabets
+  decide it.** `url-exfiltration` reads a URL component through five alphabets
   and a function-word list, and `encoded-content` reads a run anywhere in the
-  content through the same four, at floors recorded in the source with the sweep
+  content through four of them, all but base32, at floors recorded in the source with the sweep
   that bounded each. Those are this implementation's means: the function-word list is
   derived from a file in this repository and is not a specification of English,
   and a port reaching the same verdicts with a different list, different ratios
