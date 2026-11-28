@@ -10,6 +10,7 @@ comes back is what was checked and that the input was left alone.
 
 from __future__ import annotations
 
+import base64
 import copy
 import enum
 import json
@@ -219,28 +220,22 @@ def test_text_parts_are_checked_and_other_parts_are_listed_as_skipped() -> None:
     ]
     result = guard.check_messages([{"role": "user", "content": content}])
     assert result.decision == "allow"
-    # F5: a media part is opaque only for `data`, `url` and `file_id` directly in it
-    # or in its `source`; OpenAI holds them one level down, so they are checked.
+    # The payload under a vendor's media holder (`image_url`, `input_audio`,
+    # `file`) is opaque; `format` is an identifier-shaped label.
     assert [text for _, _, text in seen] == [
         "a text part",
-        "https://example.com/cat.png",
         "a bare string part",
         "an input_text part",
         "an output_text part",
-        "AAAA",
         "text under an unknown type",
-        "file-1",
     ]
-    assert [item.part for item in result.items] == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert [item.part for item in result.items] == [0, 2, 3, 4, 6]
     assert [item.field for item in result.items] == [
         "content[0].text",
-        "content[1].image_url.url",
         "content[2]",
         "content[3].text",
         "content[4].text",
-        "content[5].input_audio.data",
         "content[6].text",
-        "content[7].file.file_id",
     ]
     assert result.skipped == (
         Skipped(index=0, part=1, role="user", reason="image_url", field="content[1]"),
@@ -1421,7 +1416,6 @@ def _parts(draw: st.DrawFn, expect: _Expect) -> list[Any]:
         elif kind == "image":
             parts.append({"type": "image_url", "image_url": {"url": "x"}})
             expect.skipped(part, at, "image_url")
-            expect.text(part, f"{at}.image_url.url", "x")
         elif kind == "noted":
             parts.append({"type": "note", "text": words})
             expect.text(part, f"{at}.text", words)
@@ -1600,9 +1594,19 @@ def test_the_opaque_table_is_exactly_this() -> None:
     """F5: two tiers. Adding a key to either reads less text: a reviewed, deliberate act."""
     # Never read as text.
     assert _messages.OPAQUE_KEYS == frozenset({"signature", "encrypted_content"})
-    # Never read as text directly inside a media part or the dict under `source`.
-    assert _messages.MEDIA_KEYS == frozenset({"data", "url", "file_id"})
-    assert _messages.MEDIA_SOURCES == ("source",)
+    # Never read as text directly inside a media holder: the media part, its
+    # `source`, or the mapping under the key a vendor names for the payload.
+    assert _messages.MEDIA_KEYS == frozenset({"data", "url", "file_id", "file_data", "file_url"})
+    assert _messages.MEDIA_HOLDERS == (
+        "source",
+        "image_url",
+        "input_audio",
+        "audio",
+        "file",
+        "video_url",
+    )
+    # A string payload directly under a holder key, for these part types.
+    assert dict(_messages.MEDIA_STRINGS) == {"input_image": "image_url"}
     assert _messages.MEDIA_TYPES == frozenset(
         {
             "image",
@@ -1874,13 +1878,13 @@ _UNRECOGNISED: list[tuple[str, Build, Read, tuple[int | None, str, str, str]]] =
         (None, "name", "input", "model"),
     ),
     (
-        "input_file file_data",
+        "input_file filename",
         lambda p: {
             "role": "user",
-            "content": [{"type": "input_file", "filename": "a.txt", "file_data": p}],
+            "content": [{"type": "input_file", "filename": p, "file_data": "AAAA"}],
         },
-        lambda m: m["content"][0]["file_data"],
-        (0, "content[0].file_data", "input", "user"),
+        lambda m: m["content"][0]["filename"],
+        (0, "content[0].filename", "input", "user"),
     ),
     (
         "a non-str key in a part",
@@ -2047,10 +2051,10 @@ def test_a_media_part_is_opaque_only_for_its_own_media_keys() -> None:
         "content[0].extra.detail",
         "content[0].caption",
     ]
-    # OpenAI holds the payload under a key named for the type, not `source`.
-    openai = {"type": "image_url", "image_url": {"url": TAGGED, "detail": "auto"}}
+    # The OpenAI holder's payload is opaque; any other key in the holder is read.
+    openai = {"type": "image_url", "image_url": {"url": TAGGED, "caption": TAGGED}}
     result = Guard().check_messages([{"role": "user", "content": [openai]}])
-    assert [item.field for item in result.items] == ["content[0].image_url.url"]
+    assert [item.field for item in result.items] == ["content[0].image_url.caption"]
     assert result.decision == "deny"
 
 
@@ -2655,7 +2659,7 @@ def _marked(draw: st.DrawFn) -> tuple[dict[str, Any], str, bool]:
                 holder[_MARK] = draw(_WORDS)
                 break
             plain = plain and key in (*_UNKNOWN_KEYS, *_LABEL_KEYS)
-            source = media and key == "source"
+            source = media and key in _messages.MEDIA_HOLDERS
             path = _step(path, key, len(holder))
             holder[key] = None
             slot: tuple[Any, Any] = (holder, key)
@@ -3057,3 +3061,175 @@ def test_a_roleless_items_own_skip_has_no_field() -> None:
     assert result.skipped == (
         Skipped(index=0, part=None, role=None, reason="input_image", field=None),
     )
+
+
+# --- media messages as SDKs send them ---------------------------------------------
+
+_PNG = base64.b64encode(
+    b"\x89PNG\r\n\x1a\n" + bytes((i * 37 + 11) % 256 for i in range(400))
+).decode()
+_PDF = base64.b64encode(b"%PDF-1.4\n" + bytes((i * 53 + 7) % 256 for i in range(400))).decode()
+_WAV = base64.b64encode(b"RIFF" + bytes((i * 29 + 3) % 256 for i in range(400))).decode()
+
+# (name, build(sibling text), where the payload sits, the part's type, the sibling's field)
+_MEDIA: list[tuple[str, Callable[[str], dict[str, Any]], Read, str, str]] = [
+    (
+        "openai image_url data url",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": t},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{_PNG}", "detail": "auto"},
+                },
+            ],
+        },
+        lambda m: m["content"][1]["image_url"]["url"],
+        "image_url",
+        "content[0].text",
+    ),
+    (
+        "openai image_url https",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": t},
+                {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
+            ],
+        },
+        lambda m: m["content"][1]["image_url"]["url"],
+        "image_url",
+        "content[0].text",
+    ),
+    (
+        "openai input_audio",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": t},
+                {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}},
+            ],
+        },
+        lambda m: m["content"][1]["input_audio"]["data"],
+        "input_audio",
+        "content[0].text",
+    ),
+    (
+        "openai file",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "file",
+                    "file": {
+                        "file_data": f"data:application/pdf;base64,{_PDF}",
+                        "filename": t,
+                    },
+                }
+            ],
+        },
+        lambda m: m["content"][0]["file"]["file_data"],
+        "file",
+        "content[0].file.filename",
+    ),
+    (
+        "responses input_image",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": t},
+                {
+                    "type": "input_image",
+                    "image_url": f"data:image/png;base64,{_PNG}",
+                    "detail": "high",
+                },
+            ],
+        },
+        lambda m: m["content"][1]["image_url"],
+        "input_image",
+        "content[0].text",
+    ),
+    (
+        "responses input_file",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "input_file",
+                    "filename": t,
+                    "file_data": f"data:application/pdf;base64,{_PDF}",
+                }
+            ],
+        },
+        lambda m: m["content"][0]["file_data"],
+        "input_file",
+        "content[0].filename",
+    ),
+    (
+        "anthropic image base64",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": _PNG},
+                },
+                {"type": "text", "text": t},
+            ],
+        },
+        lambda m: m["content"][0]["source"]["data"],
+        "image",
+        "content[1].text",
+    ),
+    (
+        "anthropic image url",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+                {"type": "text", "text": t},
+            ],
+        },
+        lambda m: m["content"][0]["source"]["url"],
+        "image",
+        "content[1].text",
+    ),
+    (
+        "anthropic document base64 pdf",
+        lambda t: {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {"type": "base64", "media_type": "application/pdf", "data": _PDF},
+                    "title": t,
+                }
+            ],
+        },
+        lambda m: m["content"][0]["source"]["data"],
+        "base64 document",
+        "content[0].title",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "payload", "kind", "sibling"), _MEDIA, ids=[name for name, *_ in _MEDIA]
+)
+def test_a_media_message_as_an_sdk_sends_it_is_allowed_and_its_payload_untouched(
+    name: str, build: Callable[[str], dict[str, Any]], payload: Read, kind: str, sibling: str
+) -> None:
+    guard = Guard()
+    given = build("report.pdf" if "file" in name else "what is in this?")
+    result = guard.check_messages([given])
+    assert (result.decision, result.refused) == ("allow", ())
+    assert kind in [entry.reason for entry in result.skipped]
+    # The payload is not read as text, and comes back exactly as it was given.
+    assert [item.field for item in result.items] == [sibling]
+    assert result.messages is not None
+    assert payload(result.messages[0]) == payload(given)
+
+    hidden = guard.check_messages([build(TAGGED)])
+    assert hidden.decision == "deny"
+    assert [i.field for i in hidden.items if i.result.decision == "deny"] == [sibling]

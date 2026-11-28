@@ -420,8 +420,11 @@ class Guard:
         checked generically: every string under a key, part type or item type
         this guard does not know is checked as text, so no shape passes
         unread. The table has two tiers. Never read: signatures, encrypted
-        content, a media part's own ``data``, ``url`` and ``file_id`` and its
-        ``source``'s, and encrypted thinking in an assistant message or a
+        content, a media payload (``data``, ``url``, ``file_id``,
+        ``file_data``, ``file_url``) in a media part or the mapping under its
+        ``source``, ``image_url``, ``input_audio``, ``audio``, ``file`` or
+        ``video_url``, the string ``image_url`` of an ``input_image``, and
+        encrypted thinking in an assistant message or a
         reasoning item. Read only when not identifier-shaped: labels such as
         ids, types and statuses, and every string under ``cache_control``. A
         ``name`` or a key that is a plain identifier is not checked; any other

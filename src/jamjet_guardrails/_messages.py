@@ -23,8 +23,11 @@ Every key of every mapping is one of three kinds, and there is no fourth:
    and ``reasoning`` items; Anthropic ``text``, ``thinking``, ``refusal``,
    ``tool_use``, ``tool_result`` and ``document`` parts, and citations.
 2. A key on the opaque table, in two tiers. Tier one is never read: a
-   signature, encrypted content, a media payload directly in a media part or
-   its ``source``, and encrypted thinking in text the model wrote. Tier two,
+   signature, encrypted content, a media payload (``data``, ``url``,
+   ``file_id``, ``file_data``, ``file_url``) directly in a media part or one of
+   its holders (``source``, ``image_url``, ``input_audio``, ``audio``,
+   ``file``, ``video_url``), the string ``image_url`` of an ``input_image``,
+   and encrypted thinking in text the model wrote. Tier two,
    labels such as ids, types and statuses, and every string under
    ``cache_control``, is passed over only when the value is identifier-shaped
    or a scalar; any other value is read like case 3.
@@ -80,10 +83,14 @@ Note = tuple[int | None, int | None, str | None, str, str | None]
 # Tier one: never read as text.
 #: Keys whose value is never text, wherever they sit.
 OPAQUE_KEYS = frozenset({"signature", "encrypted_content"})
-#: Media payload keys: never text directly in a media part or in its source.
-MEDIA_KEYS = frozenset({"data", "url", "file_id"})
-#: The keys of a media part whose mapping is its source.
-MEDIA_SOURCES = ("source",)
+#: Media payload keys: never text directly in a media holder.
+MEDIA_KEYS = frozenset({"data", "url", "file_id", "file_data", "file_url"})
+#: A media holder is the media part itself, or the mapping under one of these
+#: keys of it: Anthropic's `source`, and the key each vendor names for the payload.
+MEDIA_HOLDERS = ("source", "image_url", "input_audio", "audio", "file", "video_url")
+#: A part type whose payload is a string directly under a holder key: the
+#: Responses `input_image`, whose `image_url` is a URL or a `data:` URL.
+MEDIA_STRINGS: Mapping[str, str] = {"input_image": "image_url"}
 #: Part types that hold an image, audio, video or a file.
 MEDIA_TYPES = frozenset(
     {
@@ -467,7 +474,7 @@ _MESSAGE = frozenset({"content", "tool_calls", "function_call", "refusal", "reas
 _CITED_KEYS = ("citations", "annotations")
 _CITED = frozenset(_CITED_KEYS)
 _ARGUMENTS = frozenset({"arguments"})
-_SOURCES = frozenset(MEDIA_SOURCES)
+_HOLDERS = frozenset(MEDIA_HOLDERS)
 _NONE: frozenset[str] = frozenset()
 # How a container is read, part of its visited key: a visit that reads less
 # than the generic walk (a media source, a settings tree) never stands in for it.
@@ -612,10 +619,10 @@ class _Walker:
         claimed: frozenset[str] = _NONE
         media = False
         if kind in MEDIA_TYPES:
-            # Opaque only for its own media keys and its source's.
+            # Opaque only for the media keys of its holders.
             self._skip(part, kind, where)
-            self._sources(part, where, value, ctx)
-            claimed, media = _SOURCES, True
+            self._holders(part, where, value, ctx, kind)
+            claimed, media = _HOLDERS, True
         elif kind == "tool_result":
             inner = ctx._replace(origin="tool", inside=kind)
             content = _join(where, "content")
@@ -648,16 +655,20 @@ class _Walker:
         self._citations(part, where, value, ctx)
         self._sweep(part, where, value, ctx, claimed | _CITED, media)
 
-    def _sources(self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx) -> None:
-        """A media part's source: its media keys are opaque, nothing below them is."""
-        for key in MEDIA_SOURCES:
-            source = value.get(key)
+    def _holders(
+        self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx, kind: str
+    ) -> None:
+        """A media part's holders: their media keys are opaque, nothing below them is."""
+        for key in MEDIA_HOLDERS:
+            holder = value.get(key)
             at = _join(where, key)
-            if type(source) is dict:
-                if self._enter(source, ctx, "media"):
-                    self._sweep(part, at, source, ctx, _NONE, media=True)
+            if type(holder) is dict:
+                if self._enter(holder, ctx, "media"):
+                    self._sweep(part, at, holder, ctx, _NONE, media=True)
+            elif type(holder) is str and MEDIA_STRINGS.get(kind) == key:
+                continue
             else:
-                self._value(part, at, value, key, source, ctx)
+                self._value(part, at, value, key, holder, ctx)
 
     def _document(self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx) -> None:
         retrieved = ctx._replace(origin="retrieved")
