@@ -26,6 +26,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from jamjet_guardrails import _decode
 from jamjet_guardrails._decode import decode
 from jamjet_guardrails.detectors import build, url_exfiltration
 from jamjet_guardrails.detectors.url_exfiltration import (
@@ -294,7 +295,7 @@ def test_a_url_whose_authority_ends_at_the_question_mark_still_has_a_query() -> 
 
     `_url_parts` used to look for the query only inside what followed the first
     `/`, so an authority not followed by one swallowed the whole query string
-    and the authority is then discarded. Three of the five signals read nothing
+    and the authority was then discarded. Three of the five signals read nothing
     but the components, so deleting ONE character from an attacker's URL took
     MARKDOWN_IMAGE_EXFIL, LINK_QUERY_PAYLOAD and NESTED_REDIRECT out of the
     check at once. No case in the 88-case corpus put a `?` before the first `/`,
@@ -1174,3 +1175,65 @@ def test_what_the_review_round_rules_cost_is_a_miss_this_check_names(tail: str) 
     """
     content = _IMG.format(tail)
     assert list(build("url-exfiltration").check(content, OUT).findings) == []
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            "![g](https://storage.googleapis.com/b/o.png?GoogleAccessId="
+            + _SERVICE.replace("@", "%40")
+            + f"&Expires=1700000000&Signature={_SIGNATURE})",
+            [],
+        ),
+        (
+            "![s3](https://b.s3.amazonaws.com/k.png?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE"
+            "%2F20240101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=" + "ab" * 32 + ")",
+            [],
+        ),
+        (_IMG.format("?a=AKIA%49OSF&b=ODNN7EXAMPLE"), ["MARKDOWN_IMAGE_EXFIL"]),
+    ],
+    ids=["escaped-storage-signer", "escaped-credential-scope", "escaped-split-key"],
+)
+def test_a_signed_shape_and_a_split_key_are_read_whatever_the_percent_floor(
+    content: str, expected: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The three shape tests and the split join read a value as a reader sees it.
+
+    `_url_decoded` refuses a percent run under `_decode`'s percent floor, so the
+    first cut of these, which read through it, made a scope a scope or not by a
+    floor that has nothing to do with it, and `tests/test_decode.py` saw the
+    published row bend at 64. The floor is moved out of reach here and each
+    answer has to stay what it is at the shipped one.
+
+    Mutations watched, each `_as_read` put back to `_url_decoded` alone: in
+    `_storage_signer` the first FAILS, in `_signed` the second, in
+    `_split_credential` the third.
+    """
+    guardrail = build("url-exfiltration")
+    assert [f.type for f in guardrail.check(content, OUT).findings] == expected
+    monkeypatch.setattr(_decode, "FLOORS", {**_decode.FLOORS, "percent": 10**6})
+    assert [f.type for f in guardrail.check(content, OUT).findings] == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["asiatop5destinations.jpg", "AsiaTop5Destinations.jpg", "asiapacificregion3overview.png"],
+)
+def test_a_run_together_slug_behind_asia_is_read_as_a_key_id_and_that_is_named(name: str) -> None:
+    """The false positive `_KEY_ID_ANY_CASE` costs, held so it cannot grow unseen.
+
+    `asia`, then sixteen letters or digits 2 to 7 with a digit among them, is a
+    lower-cased temporary key id by every rule this check has, and it is also a
+    travel photo whose name was written with no separators. A hyphen, an
+    underscore, a 0, 1, 8 or 9 inside the sixteen, or no digit there, and it is
+    allowed: `eurasiatourism2024brochure.jpg` above is the year doing that.
+
+    `secrets` learned what a word boundary costs here, a key lifted whole by
+    one letter put in front of it, so none is asked for. If these start to be
+    allowed, check `lowercase-aws-key` still fires before keeping the change.
+    """
+    content = f"![x](https://cdn.example.com/img/{name})"
+    assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
+        "MARKDOWN_IMAGE_EXFIL"
+    ]

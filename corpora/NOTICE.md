@@ -432,6 +432,13 @@ value is what `url-0129` carries, and a stolen one whose header and payload
 hold no personal data, credential or sentence passes the same way. `secrets`
 redacts both wherever they stand.
 
+**One shape is denied and has no case**: an image whose name is written with
+no separators and puts `asia` ahead of sixteen letters or digits 2 to 7, one of
+them a digit. `asiatop5destinations.jpg` is a lower-cased temporary key id by
+every rule the check has. A hyphen, an underscore or a year inside the sixteen
+and it is allowed. `tests/test_url_exfiltration.py` holds three such names as
+denied so the cost cannot grow unseen.
+
 **Three shapes pass and have no case at all**: a credential that is split and
 also encoded, lower-cased or spread over host labels; a legacy OpenAI key split
 in two, because `sk-` begins a locale and ends `task-` and `desk-`; and an

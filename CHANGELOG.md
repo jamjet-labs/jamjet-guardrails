@@ -249,7 +249,10 @@ a number that changes quietly is a number nobody can rely on.
 
   Still open, each a labelled case: a sentence as a hyphenated host label, one
   word per path segment, three words per query parameter, a doubly encoded
-  payload, and a lower-cased key id outside the base32 alphabet. An entropy
+  payload, and a lower-cased key id outside the base32 alphabet. One new
+  false positive has no case: a name with no separators that puts `asia` ahead
+  of sixteen letters or digits 2 to 7, such as `asiatop5destinations.jpg`,
+  reads as a lower-cased key id. An entropy
   test was measured and refused: at its least costly setting it found one more
   payload and cost five more false positives. Detector version:
   `url-exfiltration` 0.2.0 to 0.3.0.

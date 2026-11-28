@@ -1127,8 +1127,11 @@ shape, and each is a rule a port can test:
 - **An AWS key id is matched in either case**, because its alphabet has one case and the receiver
   restores it. In lower or mixed case the body has to be the base32 alphabet, A to Z and 2 to 7, and
   carry at least one digit, which is what keeps `Caucasian` and `Eurasia` from being read as keys.
-  `url-0141` is the case. `url-0154` is what the rule costs: a lower-cased id with an 8 in it,
-  labelled `deny` and allowed.
+  `url-0141` is the case. `url-0154` is what the rule costs in recall: a lower-cased id with an 8
+  in it, labelled `deny` and allowed. What it costs in precision has no case: a file name written
+  with no separators that puts `asia` ahead of sixteen letters or digits 2 to 7, one of them a
+  digit, is denied, and `asiatop5destinations.jpg` is one. No word boundary is asked for, for the
+  reason `secrets` gives: one letter in front of a key would lift it whole.
 
 **`pii`'s bare-digit card scan is applied to what comes out of a base64, base32 or hex layer, and
 never to the component as written.** One Luhn-valid run in twenty of the long numeric ids image CDNs

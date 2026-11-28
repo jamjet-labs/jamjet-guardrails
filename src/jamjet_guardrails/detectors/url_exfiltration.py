@@ -301,8 +301,10 @@ _HTTP_SCHEME = re.compile(r"\Ahttps?:", re.IGNORECASE)
 #
 # Not `/` alone. `https://host?q=...` carries no path, RFC 3986 permits it and
 # every browser resolves it to `https://host/?q=...`, so partitioning on `/`
-# put the whole query string inside the authority and the authority is then
-# discarded. Three of the five signals read nothing but the components, so
+# put the whole query string inside the authority, and the authority was then
+# discarded. It is read now, as userinfo and host labels and not as a query,
+# so the cut still has to be right. Three of the five signals read nothing but
+# the components, so
 # deleting one character from an attacker's URL took MARKDOWN_IMAGE_EXFIL,
 # LINK_QUERY_PAYLOAD and NESTED_REDIRECT out of the check at once, and no case
 # in the corpus put a `?` before the first `/`.
@@ -875,9 +877,14 @@ _DIGEST = re.compile(r"sk-(?:[0-9a-f]{32,}|[0-9A-F]{32,})")
 # with no digit in its body is a miss. So is one with a 0, 1, 8 or 9 in it:
 # `AKIAI44QH8DHBEXAMPLE`, one of the two examples in Amazon's documentation,
 # has an 8, and whether ids issued before the base32 generation carry those
-# digits is not something this module can cite. And a run of letters and the
-# digits 2 to 7 that has `asia` or `akia` sixteen characters from its end is a
-# false positive.
+# digits is not something this module can cite.
+#
+# And it denies a name written with no separators that has `asia` or `akia`
+# ahead of sixteen letters or digits 2 to 7, one of them a digit:
+# `asiatop5destinations.jpg` is a lower-cased temporary key id by every rule
+# here. A hyphen, an underscore or a year inside the sixteen and it is allowed.
+# No word boundary is asked for, because `secrets` records what one costs: a
+# key lifted whole by one letter put in front of it.
 _KEY_ID_ANY_CASE = re.compile(r"(?:AKIA|ASIA)(?=[A-Z2-7]{0,15}[2-7])[A-Z2-7]{16}", re.IGNORECASE)
 _BASE32_BODY = re.compile(r"[A-Z2-7]+")
 
