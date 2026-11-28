@@ -99,8 +99,6 @@ MEDIA_TYPES = frozenset(
         "input_video",
         "file",
         "input_file",
-        "base64",
-        "url",
     }
 )
 #: Known parts whose payload key is opaque, listed in ``skipped`` with the type.
@@ -386,12 +384,20 @@ class _Walker:
         self.check_system = check_system
         # (id of a container in the copy, context): the copy keeps the ids alive.
         self.seen: set[tuple[int, _Ctx]] = set()
+        # Ids of the messages walked as messages. Kept apart from `seen`: a
+        # message also reached as a value inside another was read there by
+        # the generic rule, where `tool_calls` is not a call, so that visit
+        # must not stand in for reading it as a message.
+        self.walked: set[int] = set()
         self.index = 0
         self.role: str | None = None
 
     # --- messages and items ---------------------------------------------------
 
     def message(self, index: int, message: dict[Any, Any]) -> None:
+        if id(message) in self.walked:
+            return
+        self.walked.add(id(message))
         self.index = index
         self.role = None
         given = message.get("role")
@@ -411,8 +417,6 @@ class _Walker:
         self.role = role
         checked = role not in _SYSTEM or self.check_system
         ctx = _Ctx("input", _ORIGIN_OF[role], checked, False, False, None)
-        if not self._enter(message, ctx):
-            return
         self._text_or_parts(None, "content", message, "content", ctx, "content")
         self._tool_calls(message, ctx)
         model = ctx._replace(origin="model")
@@ -434,20 +438,17 @@ class _Walker:
         ctx = _Ctx("input", "tool", True, False, False, None)
         if kind == "function_call":
             ctx = ctx._replace(call=True)
-            if self._enter(item, ctx):
-                self._arguments(None, "arguments", item, "arguments", ctx, "arguments are")
-                self._sweep(None, "", item, ctx, _ARGUMENTS)
+            self._arguments(None, "arguments", item, "arguments", ctx, "arguments are")
+            self._sweep(None, "", item, ctx, _ARGUMENTS)
         elif kind == "function_call_output":
-            if self._enter(item, ctx):
-                output = ctx._replace(inside=kind)
-                self._text_or_parts(None, "output", item, "output", output, "output")
-                self._sweep(None, "", item, ctx, frozenset({"output"}))
+            output = ctx._replace(inside=kind)
+            self._text_or_parts(None, "output", item, "output", output, "output")
+            self._sweep(None, "", item, ctx, frozenset({"output"}))
         elif kind == "reasoning":
-            if self._enter(item, ctx):
-                self._reasoning(item, ctx._replace(origin="model", inside=kind))
-                self._sweep(None, "", item, ctx, frozenset({"summary", "content"}))
+            self._reasoning(item, ctx._replace(origin="model", inside=kind))
+            self._sweep(None, "", item, ctx, frozenset({"summary", "content"}))
         else:
-            self._dict(None, "", item, ctx)
+            self._dict(None, "", item, ctx, entered=True)
 
     def _reasoning(self, item: dict[Any, Any], ctx: _Ctx) -> None:
         for key in ("summary", "content"):
@@ -495,9 +496,15 @@ class _Walker:
         else:
             self._refuse(part, f"part is a {type_name(value)}", where)
 
-    def _dict(self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx) -> None:
-        """A part, an item, or any mapping reached generically: its known keys, then the rest."""
-        if not self._enter(value, ctx):
+    def _dict(
+        self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx, entered: bool = False
+    ) -> None:
+        """A part, an item, or any mapping reached generically: its known keys, then the rest.
+
+        ``entered`` is True for a role-less item, which ``message`` has already
+        marked as walked.
+        """
+        if not entered and not self._enter(value, ctx):
             return
         kind = plain(value.get("type"))
         if kind in MEDIA_TYPES and not ctx.media:

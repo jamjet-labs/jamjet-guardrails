@@ -1595,8 +1595,6 @@ def test_the_opaque_table_is_exactly_this() -> None:
                 "input_video",
                 "file",
                 "input_file",
-                "base64",
-                "url",
             }
         )
         == _messages.MEDIA_TYPES
@@ -1929,6 +1927,16 @@ def test_opaque_values_are_not_checked_and_do_not_deny() -> None:
     ]
 
 
+def test_a_media_part_is_listed_once_whatever_its_source() -> None:
+    """An Anthropic image from the Files API has a source typed `file`, itself media."""
+    part = {"type": "image", "source": {"type": "file", "file_id": "file_1"}}
+    result = Guard().check_messages([{"role": "user", "content": [part]}])
+    assert (result.decision, result.items, result.refused) == ("allow", (), ())
+    assert result.skipped == (
+        Skipped(index=0, part=0, role="user", reason="image", field="content[0]"),
+    )
+
+
 def test_a_media_key_outside_media_is_checked() -> None:
     """`data` and `url` are opaque only inside a media part or source."""
     result = Guard().check_messages(
@@ -2040,6 +2048,33 @@ def test_a_shared_object_is_checked_under_every_origin_that_reads_it() -> None:
     )
     assert seen == [("input", "user", "shared words")]
     assert [(entry.index, entry.reason) for entry in result.skipped] == [(0, "system")]
+
+
+def test_a_message_first_reached_inside_another_is_still_walked_as_a_message() -> None:
+    """Read as a nested value, `tool_calls` is an unknown key and its arguments are
+    not decoded; the message itself must still be read as a message."""
+    calls = {"role": "assistant", "content": None, "tool_calls": [_call(ESCAPED_ARGUMENTS)]}
+    legacy = {"role": "assistant", "function_call": {"name": "f", "arguments": ESCAPED_ARGUMENTS}}
+    for message in (calls, legacy):
+        result = Guard().check_messages([{"role": "user", "content": "x", "ref": message}, message])
+        assert result.decision == "deny"
+        assert [(i.index, i.slot) for i in result.items if i.result.decision == "deny"] == [
+            (1, "tool_call")
+        ]
+    system = {"role": "system", "content": TAGGED}
+    checked = Guard(check_system=True).check_messages(
+        [{"role": "user", "content": "x", "ref": system}, system]
+    )
+    assert ("content", "system") in [(i.field, i.role) for i in checked.items if i.index == 1]
+
+
+def test_a_source_encoding_is_not_a_media_type() -> None:
+    """`url` and `base64` name how a source is sent; as a part type they hide nothing."""
+    parts = [{"type": "url", "url": TAGGED}, {"type": "base64", "data": TAGGED}]
+    result = Guard().check_messages([{"role": "user", "content": parts}])
+    assert result.decision == "deny"
+    assert [item.field for item in result.items] == ["content[0].url", "content[1].data"]
+    assert result.skipped == ()
 
 
 def _nested(levels: int, leaf: object, key: str = "next") -> object:
