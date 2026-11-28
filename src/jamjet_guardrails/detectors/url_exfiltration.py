@@ -308,7 +308,17 @@ _HTTP_SCHEME = re.compile(r"\Ahttps?:", re.IGNORECASE)
 # deleting one character from an attacker's URL took MARKDOWN_IMAGE_EXFIL,
 # LINK_QUERY_PAYLOAD and NESTED_REDIRECT out of the check at once, and no case
 # in the corpus put a `?` before the first `/`.
-_AUTHORITY_END = re.compile(r"[/?]")
+#
+# And a backslash, because for http and https the WHATWG URL parser reads `\`
+# as `/` in the authority and in the path. `https://evil.example\<payload>`
+# requests `/<payload>` from `evil.example`; ending the authority at `/` alone
+# made the payload one host label, which the prose test never reads, and a
+# second review allowed a whole sentence and a base64 key that way. A fragment
+# is cut off before this runs. A backslash in the QUERY is a literal in every
+# browser, so `_PATH_SEPARATOR` splits the path and nothing splits the query on
+# it: `?path=C:\Users\...` is one value.
+_AUTHORITY_END = re.compile(r"[/?\\]")
+_PATH_SEPARATOR = re.compile(r"[/\\]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,6 +590,10 @@ def _url_pieces(url: str) -> _Pieces:
     password. The host is split into labels at ``.`` with a port dropped, and
     an IPv6 literal has no labels. One ``rpartition`` and two splits, so this
     is linear in the URL like everything else here.
+
+    The authority ends at a backslash as well, and the path splits at one,
+    because that is how a browser reads an http or https URL; the query does
+    not, and `_AUTHORITY_END` says why.
     """
     body = url.split("#", 1)[0]
     after_scheme = body.split("://", 1)[-1]
@@ -596,7 +610,7 @@ def _url_pieces(url: str) -> _Pieces:
     )
 
     path, _, query = rest.partition("?")
-    segments = [segment for segment in path.split("/") if segment]
+    segments = [segment for segment in _PATH_SEPARATOR.split(path) if segment]
     fields: list[str] = []
     keys: list[str] = []
     pairs: list[tuple[str, str]] = []
