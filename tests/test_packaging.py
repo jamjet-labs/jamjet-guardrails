@@ -483,6 +483,39 @@ def test_the_built_wheel_carries_no_raw_unicode_data(built: tuple[Path, Path]) -
     assert missing == [], f"the wheel does not carry {missing}"
 
 
+def test_the_built_wheel_carries_nothing_from_the_external_benchmark(
+    built: tuple[Path, Path],
+) -> None:
+    """`benchmarks/external/` fetches a corpus and records what it measured there.
+
+    None of it is code an installer runs. The harness and its record are kept
+    out by name, and the package's own `eval/policy.py`, which the harness
+    calls, is checked to be in, so a wheel that lost it fails here too.
+    """
+    sdist, wheel = built
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+    external = ROOT / "benchmarks" / "external"
+    assert (external / "run.py").is_file(), "benchmarks/external/ is missing"
+    carried = sorted(
+        name
+        for name in names
+        if "benchmarks" in name
+        or "measurements.json" in name
+        or "pins.json" in name
+        or name.endswith(("RESULTS.md", "/run.py", "/render.py"))
+    )
+    assert carried == [], f"the wheel carries {carried}"
+    assert "jamjet_guardrails/eval/policy.py" in names
+    with tarfile.open(sdist) as source:
+        in_sdist = {name.split("/", 1)[1] for name in source.getnames() if "/" in name}
+    # The sdist is the evidence, so the record travels there.
+    assert (
+        "benchmarks/external/results/measurements.json" in in_sdist
+        or not (external / "results" / "measurements.json").exists()
+    )
+
+
 def test_the_declared_licence_names_unicode_while_unicode_data_ships(
     built: tuple[Path, Path],
 ) -> None:
