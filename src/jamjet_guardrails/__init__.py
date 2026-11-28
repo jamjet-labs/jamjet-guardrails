@@ -12,6 +12,7 @@ from jamjet_guardrails.authoring import ClassifierGuardrail, Limits, PatternGuar
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.detectors import build, build_chain, register
 from jamjet_guardrails.errors import GuardrailChainError, GuardrailUnavailableError
+from jamjet_guardrails.guard import Blocked, Guard, GuardItem, GuardResult, Skipped
 from jamjet_guardrails.policy import POLICIES, Policy, load_policy
 from jamjet_guardrails.protocol import Guardrail, saw
 from jamjet_guardrails.types import (
@@ -49,12 +50,16 @@ from jamjet_guardrails.types import (
 # order, which would lift the one constant, `POLICIES`, to the top. The two
 # agreed until a constant arrived; the test is the rule.
 __all__ = [  # noqa: RUF022
+    "Blocked",
     "ChainResult",
     "ClassifierGuardrail",
     "Context",
     "Decision",
     "Direction",
     "Finding",
+    "Guard",
+    "GuardItem",
+    "GuardResult",
     "Guardrail",
     "GuardrailChain",
     "GuardrailChainError",
@@ -66,6 +71,7 @@ __all__ = [  # noqa: RUF022
     "PatternGuardrail",
     "Policy",
     "Provenance",
+    "Skipped",
     "Verdict",
     "audit_record",
     "build",
