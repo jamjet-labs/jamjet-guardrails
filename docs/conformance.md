@@ -1147,7 +1147,8 @@ reader sees it, or through one base64, base32, hex or rot13 layer, does any of t
   grouped card number or a telephone number.
 
 **One layer, and of the whole component.** A component is decoded when the whole of it is one run of
-one alphabet. A payload with a prefix, a suffix or junk bytes around the encoded run is not decoded:
+one alphabet. A payload with a prefix, a suffix that is not a file extension, or junk bytes around the encoded
+run is not decoded:
 `?k=v1.<base64>`, `id-` before a base64url run, `x-` before a hex one, a byte before the encoded
 text, and a base64 run split over two values all pass. `url-0168` is the case, labelled `deny` and
 allowed.
@@ -1262,8 +1263,9 @@ are scopes. One address of the attacker's choosing per URL, written as a storage
 head of a `goog4_request` scope, a person's included: `url-0155` is that URL, labelled `deny` and
 allowed. The exemptions excuse at most one distinct address across the whole URL, compared as a
 reader sees it, and where there are two they excuse neither: `url-0165` writes two scopes and is
-denied. The same address written again as another query value is the signer and passes; written in
-the path, the userinfo or the host it is not excused and fires. And a stolen JWT written as a whole query value, when its header and
+denied. The signer's own address (the `GoogleAccessId` value), repeated byte for byte as another
+query value, passes; a repeat of a scope's address fires, and so does either one written in the
+path, the userinfo or the host. And a stolen JWT written as a whole query value, when its header and
 payload hold no personal data, credential or sentence. `secrets` redacts the key id and the JWT and
 `pii` the address wherever they stand, so a chain that runs them loses none of the three.
 

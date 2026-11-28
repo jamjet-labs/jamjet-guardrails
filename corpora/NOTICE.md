@@ -470,7 +470,7 @@ well:
 - `url-0167` is a key id split between the path and the query, which are parts
   of two kinds and are not joined.
 - `url-0168` is a base64 key id behind a `v1.` prefix. **A payload with a
-  prefix, a suffix or junk bytes around the encoded run is not decoded**,
+  prefix, a suffix that is not a file extension, or junk bytes around the encoded run is not decoded**,
   because a component is decoded only when the whole of it is one run of one
   alphabet. `id-` before a base64url run, `x-` before a hex one, a byte before
   the encoded text, and a base64 run split over two values pass the same way.
