@@ -344,6 +344,8 @@ JWT is not exempted either: it does not fire because its payload decodes to JSON
 and its signature does not decode at all. It decodes ONE level, so a doubly
 encoded payload passes, and that residual is published with the case that proves
 it in
+[corpora/NOTICE.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/corpora/NOTICE.md).
+
 **`template-integrity`** catches content that claims to be a turn of the
 conversation. A chat model never sees a conversation, only one string in which
 the turn boundaries are ordinary characters the serving stack wrote, so a
