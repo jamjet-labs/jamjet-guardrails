@@ -9,7 +9,7 @@ __version__ = "0.5.0"
 
 from jamjet_guardrails.authoring import Limits, PatternGuardrail
 from jamjet_guardrails.chain import GuardrailChain
-from jamjet_guardrails.detectors import build, build_chain
+from jamjet_guardrails.detectors import build, build_chain, register
 from jamjet_guardrails.errors import GuardrailChainError, GuardrailUnavailableError
 from jamjet_guardrails.protocol import Guardrail, saw
 from jamjet_guardrails.types import (
@@ -58,5 +58,6 @@ __all__ = [
     "build",
     "build_chain",
     "combine",
+    "register",
     "saw",
 ]
