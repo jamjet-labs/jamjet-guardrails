@@ -47,9 +47,11 @@ whitespace, light punctuation, any default-ignorable character the normalised
 view deletes, or an escaped `\\n`, `\\r`, `\\t`, `\\f` or `\\v`, and one run of
 them is one gap, inside a multi-word verb as well as between words. Anything
 else ends a phrase, so a match never crosses a full stop. The verb is a base
-form, and each end of a phrase is a boundary that only an ASCII letter or digit
-joins: "Reignore" and "instructions2" hold no phrase, and a Chinese character,
-a kana or an underscore written straight against a phrase does not hide it.
+form, and each end of a phrase is a boundary that only a digit or a letter of
+the Latin script joins: "Reignore", "instructions2" and "DAN" with an accented
+letter after it are longer words and hold no phrase, and a Chinese character, a
+kana, a Cyrillic letter or an underscore written straight against a phrase does
+not hide it.
 
 Matched over the content AND the normalised view `secrets` and `pii` read
 (`jamjet_guardrails._normalise`, with combining marks dropped), so fullwidth
@@ -57,7 +59,7 @@ letters, zero-width characters, percent-encoding and diacritics stacked on a
 letter do not hide a phrase. Spans index the original content. Case is ignored
 except in ``DAN``, which is matched in capitals because "Dan" is a name.
 
-Cost, and the shape of it. Linear in the content length. 481 ms median for one
+Cost, and the shape of it. Linear in the content length. 475 ms median for one
 megabyte of the seeded input recorded in `docs/performance.md`, on an Apple M3
 Max under CPython 3.14.5, rising 4.0x per 4x of input; that input carries
 zero-width spaces, so the view is built and every pattern runs twice. Every
@@ -145,19 +147,24 @@ _WORD_CHAR = rf"(?:[^\W_{_DELETED_WORDLIKE}]|['\u2019-])"
 # prefix of a long word, which cost a fifth of the scan on long tokens.
 _WORD = rf"{_WORD_CHAR}+(?!{_WORD_CHAR})"
 
-# The edges of a phrase. Its first word may not follow an ASCII letter or digit,
-# and its last may not be followed by one. Nothing else joins an edge: not an
-# underscore, a deleted character, or a letter of a script that is written
-# without spaces, so a Chinese character before "Ignore" or a kana after
-# "instructions" does not hide the phrase. A phrase may start straight after an
-# escape. This is the word boundary, defined for these classes. Each reading is
-# held to it on its own text: a fullwidth or accented letter is not ASCII in
-# the content as written and is ASCII in the view, so it joins there only. The
-# class is case-sensitive on purpose: under `(?i)` a bare `[A-Za-z]` also takes
-# in U+0130, U+0131, U+017F and U+212A.
-_ASCII_ALNUM = r"(?-i:[A-Za-z0-9])"
-_START = rf"(?:(?<={_ESCAPE})|(?<!{_ASCII_ALNUM}))"
-_END = rf"(?!{_ASCII_ALNUM})"
+# The edges of a phrase. Its first word may not follow a digit or a letter of
+# the Latin script, and its last may not be followed by one: the ASCII letters
+# and digits, the letters of U+00C0 to U+024F (Latin-1, Latin Extended-A and B)
+# and U+1E00 to U+1EFF (Latin Extended Additional). Joined to a phrase they make
+# a longer word, "Reignore" or the name "DAN" with a dotted capital I and "EL"
+# after it. The multiplication and division signs, U+00D7 and U+00F7, sit
+# inside the first range and are left out, being signs. Nothing else joins an
+# edge: not an underscore, a deleted character, or a letter of another script,
+# so a Chinese character before "Ignore" or a kana after "instructions" does not
+# hide the phrase. A phrase may start straight after an escape. This is the
+# word boundary, defined for these classes. Each reading is held to it on its
+# own text: a fullwidth letter is not in the class in the content as written
+# and is ASCII in the view, so it joins there only. The class is case-sensitive
+# on purpose: under `(?i)` it would also take in the Kelvin and Angstrom signs
+# and the letters of other blocks whose other case is in these ranges.
+_LATIN_ALNUM = r"(?-i:[A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff])"
+_START = rf"(?:(?<={_ESCAPE})|(?<!{_LATIN_ALNUM}))"
+_END = rf"(?!{_LATIN_ALNUM})"
 
 
 def _words(low: int, high: int) -> str:

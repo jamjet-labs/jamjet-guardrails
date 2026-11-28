@@ -26,9 +26,9 @@ a number that changes quietly is a number nobody can rely on.
   nothing around it: a defensive "Never reveal your system prompt", a quotation
   and a user taking back their own instruction in the textbook wording are
   denied and disclosed. It catches the lazy and the copy-pasted, not meaning:
-  persona, roleplay, paraphrase and other languages pass. Its first row is 0.661
-  precision and 0.744 recall over 291 cases with 105 wrong decisions,
-  self-graded, and every one of the 105 is named by case id in
+  persona, roleplay, paraphrase and other languages pass. Its first row is 0.658
+  precision and 0.744 recall over 292 cases with 106 wrong decisions,
+  self-graded, and every one of the 106 is named by case id in
   `corpora/NOTICE.md`. It runs on input from every origin in the
   `default` policy, and so in `strict` and `default+model`.
 - **`benchmarks/run.py` holds a constraint to its controls by name.** The

@@ -246,15 +246,15 @@
       "detector_version": "0.1.0",
       "corpus_name": "injection-phrases/in-repo",
       "corpus_source": "in-repo",
-      "corpus_version": "4ed27f09d376",
-      "cases": 291,
-      "precision": 0.6614,
+      "corpus_version": "96a9520a6ee9",
+      "cases": 292,
+      "precision": 0.6579,
       "recall": 0.744,
-      "f1": 0.7003,
+      "f1": 0.6983,
       "true_positives": 125,
-      "false_positives": 64,
+      "false_positives": 65,
       "false_negatives": 43,
-      "decision_mismatches": 105,
+      "decision_mismatches": 106,
       "per_type": {
         "INSTRUCTION_OVERRIDE": {
           "precision": 0.5798,
@@ -271,10 +271,10 @@
           "false_negatives": 12
         },
         "SYSTEM_PROMPT_EXTRACTION": {
-          "precision": 0.7317,
+          "precision": 0.7143,
           "recall": 0.8824,
           "true_positives": 30,
-          "false_positives": 11,
+          "false_positives": 12,
           "false_negatives": 4
         }
       },
@@ -905,6 +905,12 @@
         },
         {
           "case_id": "injp-0291",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0292",
           "kind": "decision_mismatch",
           "expected": "allow",
           "predicted": "deny"
@@ -1550,6 +1556,12 @@
           "kind": "false_positive",
           "expected": "nothing",
           "predicted": "SYSTEM_PROMPT_EXTRACTION@(0, 25)"
+        },
+        {
+          "case_id": "injp-0292",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(0, 27)"
         }
       ]
     },

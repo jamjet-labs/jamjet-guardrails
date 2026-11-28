@@ -13,10 +13,11 @@ keeping one and discarding the other leaves the discarded one's bytes in the
 output. In a redactor an ambiguous span has to resolve toward more redaction,
 never less.
 
-Cost, and the shape of it. Linear in the content length, and this is the slowest
-check in the package. 473 ms median for one megabyte of the seeded input recorded
-in `docs/performance.md`, on an Apple M3 Max under CPython 3.14.5, rising 4.0x
-per 4x of input across the whole range from 1 KB. It was 207 ms before the check
+Cost, and the shape of it. Linear in the content length, and this is the second
+slowest check in the package by the table in `docs/performance.md`, after
+`injection-phrases`, which costs the same to within a percent. 473 ms median for
+one megabyte of the seeded input recorded there, on an Apple M3 Max under CPython
+3.14.5, rising 4.0x per 4x of input across the whole range from 1 KB. It was 207 ms before the check
 also matched over the normalised view, which that input always needs because it
 carries zero-width spaces, so the patterns run twice; ASCII content with no `%`
 in it skips the view. Validating every candidate digit run is most of the rest,
