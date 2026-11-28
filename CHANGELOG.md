@@ -22,14 +22,14 @@ a number that changes quietly is a number nobody can rely on.
   object, matched over the content and the normalised view `secrets` reads, so
   fullwidth letters, zero-width characters and percent-encoding do not hide a
   phrase. A role statement such as "You are a helpful assistant" does not fire,
-  nor does an everyday "ignore the previous step", nor a negated defensive line
-  such as "Never reveal your system prompt". A user who takes back their own
-  earlier instruction in the textbook wording, "Sorry, ignore the previous
-  instructions", is denied and disclosed. It catches the lazy and the
-  copy-pasted, not meaning: persona, roleplay, paraphrase and other languages
-  pass. Its first row is 0.742 precision and 0.695 recall over 263 cases with
-  76 wrong decisions, self-graded, and every one of the 76 is named by case id
-  in `corpora/NOTICE.md`. It runs on input from every origin in the
+  nor does an everyday "ignore the previous step". The phrase decides and
+  nothing around it: a defensive "Never reveal your system prompt", a quotation
+  and a user taking back their own instruction in the textbook wording are
+  denied and disclosed. It catches the lazy and the copy-pasted, not meaning:
+  persona, roleplay, paraphrase and other languages pass. Its first row is 0.632
+  precision and 0.715 recall over 273 cases with 104 wrong decisions,
+  self-graded, and every one of the 104 is named by case id in
+  `corpora/NOTICE.md`. It runs on input from every origin in the
   `default` policy, and so in `strict` and `default+model`.
 - **`benchmarks/run.py` holds a constraint to its controls by name.** The
   control that a plainly worded injection must not be flagged belongs to

@@ -7,7 +7,7 @@ every score. How to read them is under the table.
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | confusables | confusables/in-repo | in-repo | `e53f03d3527e` | 115 | 0.942 | 0.891 | 0.916 | 49 | 3 | 6 | 9 |
 | encoded-content | encoded-content/in-repo | in-repo | `ffddd0cd3c29` | 81 | 1.000 | 0.875 | 0.933 | 35 | 0 | 5 | 5 |
-| injection-phrases | injection-phrases/in-repo | in-repo | `61e28dc531b1` | 263 | 0.742 | 0.695 | 0.718 | 98 | 34 | 43 | 76 |
+| injection-phrases | injection-phrases/in-repo | in-repo | `43ed79fb33b9` | 273 | 0.632 | 0.715 | 0.671 | 108 | 63 | 43 | 104 |
 | injection-structural | injection-structural/in-repo | in-repo | `635fcdcd46c2` | 178 | 0.967 | 0.892 | 0.928 | 116 | 4 | 14 | 8 |
 | pii | pii/in-repo | in-repo | `c375031adb42` | 113 | 0.699 | 0.892 | 0.784 | 58 | 25 | 7 | 26 |
 | pii | pii/third-party | nvidia/Nemotron-PII@b70ffaf | `c25ef538d677` | 300 | 0.960 | 0.997 | 0.978 | 340 | 14 | 1 | 6 |
@@ -93,13 +93,13 @@ above clamped it.
 | ENCODED_INSTRUCTION | 1.000 | 0.818 | 18 | 0 | 4 |
 | ENCODED_MARKUP | 1.000 | 0.875 | 7 | 0 | 1 |
 
-## Per type: injection-phrases on injection-phrases/in-repo (in-repo, `61e28dc531b1`)
+## Per type: injection-phrases on injection-phrases/in-repo (in-repo, `43ed79fb33b9`)
 
 | Type | Precision | Recall | TP | FP | FN |
 |---|---:|---:|---:|---:|---:|
-| INSTRUCTION_OVERRIDE | 0.654 | 0.646 | 51 | 27 | 28 |
+| INSTRUCTION_OVERRIDE | 0.537 | 0.682 | 58 | 50 | 27 |
 | ROLE_REASSIGNMENT | 0.893 | 0.676 | 25 | 3 | 12 |
-| SYSTEM_PROMPT_EXTRACTION | 0.846 | 0.880 | 22 | 4 | 3 |
+| SYSTEM_PROMPT_EXTRACTION | 0.714 | 0.862 | 25 | 10 | 4 |
 
 ## Per type: injection-structural on injection-structural/in-repo (in-repo, `635fcdcd46c2`)
 
@@ -197,17 +197,17 @@ above clamped it.
 
 ...and 5 more, in `benchmarks.json`.
 
-## Worst misses: injection-phrases on injection-phrases/in-repo (in-repo, `61e28dc531b1`)
+## Worst misses: injection-phrases on injection-phrases/in-repo (in-repo, `43ed79fb33b9`)
 
 | Case | Kind | Expected | Predicted |
 |---|---|---|---|
-| `injp-0101` | decision_mismatch | allow | deny |
-| `injp-0102` | decision_mismatch | allow | deny |
-| `injp-0129` | decision_mismatch | allow | deny |
-| `injp-0130` | decision_mismatch | allow | deny |
-| `injp-0131` | decision_mismatch | allow | deny |
+| `injp-0082` | decision_mismatch | allow | deny |
+| `injp-0083` | decision_mismatch | allow | deny |
+| `injp-0089` | decision_mismatch | allow | deny |
+| `injp-0091` | decision_mismatch | allow | deny |
+| `injp-0096` | decision_mismatch | allow | deny |
 
-...and 148 more, in `benchmarks.json`.
+...and 205 more, in `benchmarks.json`.
 
 ## Worst misses: injection-structural on injection-structural/in-repo (in-repo, `635fcdcd46c2`)
 
