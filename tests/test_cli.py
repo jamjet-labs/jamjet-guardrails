@@ -920,6 +920,40 @@ def test_the_usage_line_names_the_command_that_exists(
     assert "jamjet-guardrails eval" not in out
 
 
+def test_the_top_level_help_names_scan_and_says_what_it_does(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A reader who runs `jamjet-guardrails --help` meets only the benchmark flags.
+
+    `scan` is the command most readers came for, and it is a separate parser
+    that the top-level help never describes. The help has to say that
+    `scan [paths ...]` exists, what it does, and where its own options are, and
+    it has to say it above the flag list a reader stops reading at.
+    """
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--help"])
+    assert exit_info.value.code == 0
+
+    # Every space and newline removed from both sides before comparing. argparse
+    # rewraps the description to the width of the terminal, and it breaks a line
+    # at a hyphen as readily as at a space, so `jamjet-guardrails` can come out
+    # as `jamjet-` and `guardrails` on two lines. Collapsing whitespace to one
+    # space would then read `jamjet- guardrails`, and the test would pass or fail
+    # on the width of the machine running it.
+    def squeezed(text: str) -> str:
+        return "".join(text.split())
+
+    out = squeezed(_text(capsys.readouterr().out))
+    assert squeezed("jamjet-guardrails scan [paths ...]") in out
+    assert squeezed("agent instruction files") in out
+    assert "hidden" in out
+    assert squeezed("jamjet-guardrails scan --help") in out
+    # Above the options, and not only in the usage line, which lists the flags.
+    assert out.index(squeezed("jamjet-guardrails scan [paths ...]")) < out.index("options:"), (
+        "the help names scan only after the benchmark flags"
+    )
+
+
 @pytest.mark.parametrize(
     ("colour", "value"),
     [("FORCE_COLOR", "3"), ("NO_COLOR", "1")],

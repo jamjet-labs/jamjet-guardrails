@@ -26,6 +26,8 @@ import hashlib
 import io
 import json
 import re
+import subprocess
+import sys
 from importlib.metadata import metadata, requires
 from pathlib import Path
 from typing import Any, get_args
@@ -189,6 +191,72 @@ def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
         assert buffer.getvalue() == expected, f"python block {index} prints something else"
 
 
+#: A fence is Python when its language starts with `py`: `python`, `py`, `python3`
+#: and the rest. Anything that starts that way and does not run is a failure to
+#: look at, not a block to skip.
+_PYTHON_FENCE = "py"
+
+
+def _python_blocks() -> list[tuple[int, str]]:
+    """Every Python block on the page, as (line of its opening fence, code).
+
+    Read line by line, so a fence that carries more than a language name still
+    opens a block and a block in some other language is never taken for one.
+    """
+    blocks: list[tuple[int, str]] = []
+    language: str | None = None
+    start = 0
+    body: list[str] = []
+    for number, line in enumerate(_text().splitlines(), start=1):
+        if line.startswith("```"):
+            if language is None:
+                language = line[3:].strip().split(" ")[0].lower()
+                start, body = number, []
+            else:
+                if language.startswith(_PYTHON_FENCE):
+                    blocks.append((start, "\n".join(body) + "\n"))
+                language = None
+        elif language is not None:
+            body.append(line)
+    assert language is None, "the README ends inside a code fence"
+    return blocks
+
+
+_PYTHON_BLOCKS = _python_blocks()
+
+
+def test_the_readme_python_blocks_are_all_found() -> None:
+    """A plain count of Python fences beside the parse, so a fence the parse
+    cannot read, an indented one for instance, fails here instead of going unrun."""
+    fences = re.findall(r"^[ \t]*```py", _text(), re.MULTILINE | re.IGNORECASE)
+    assert len(_PYTHON_BLOCKS) == len(fences) > 0, (
+        f"found {len(_PYTHON_BLOCKS)} Python blocks but {len(fences)} Python fences"
+    )
+
+
+@pytest.mark.parametrize(
+    "code", [code for _, code in _PYTHON_BLOCKS], ids=[f"line-{n}" for n, _ in _PYTHON_BLOCKS]
+)
+def test_every_python_block_runs_as_pasted(code: str, tmp_path: Path) -> None:
+    """A reader pastes a block into an empty file and runs it.
+
+    `test_every_python_block_runs_and_prints_the_text_block_after_it` runs only
+    the ```python blocks that are followed by a text block, and runs them inside
+    this process. It never ran the three blocks fenced `py`, and that is how the
+    `script-constraint` snippet raised `NameError` on a clean install while every
+    test passed. Each block, whichever way it is fenced and whether or not it
+    prints anything, runs here in a new interpreter from an empty directory.
+    """
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, f"the block fails when pasted:\n{done.stderr}"
+
+
 def test_the_first_example_is_the_five_line_one_the_readme_promises() -> None:
     code = _blocks("python")[0]
     lines = [line for line in code.splitlines() if line.strip()]
@@ -240,13 +308,16 @@ _CITED_PATH = re.compile(r"`((?:corpora|tests|scripts|src/jamjet_guardrails|docs
 # the page.
 _OWN_BLOB = "https://github.com/jamjet-labs/jamjet-guardrails/blob/main/"
 _OWN_RAW = "https://raw.githubusercontent.com/jamjet-labs/jamjet-guardrails/main/"
+# A link to a directory is a `tree` link, and is written with a trailing slash so
+# the check below resolves it as a directory.
+_OWN_TREE = "https://github.com/jamjet-labs/jamjet-guardrails/tree/main/"
 
 
 def _own_repository_links(text: str) -> set[str]:
     """Every link into this repository, as a path relative to the root."""
     found = set()
     for target in re.findall(r"\]\(([^)]+)\)", text):
-        for prefix in (_OWN_BLOB, _OWN_RAW):
+        for prefix in (_OWN_BLOB, _OWN_RAW, _OWN_TREE):
             if target.startswith(prefix):
                 found.add(target[len(prefix) :])
     return found
