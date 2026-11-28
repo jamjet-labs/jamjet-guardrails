@@ -74,7 +74,7 @@ taken on the machine and the interpreter named above.
 |---|---|---|
 | `confusables` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed |
 | `encoded-content` | 2026-09-04 | |
-| `injection-phrases` | 2026-11-28 | |
+| `injection-phrases` | 2026-11-28 | 2026-11-28, twice, when the review rounds changed the patterns; the second added the negation rule and zero-width separators |
 | `injection-structural` | 2026-09-03 | 2026-10-10, when the variation-selector signal was added; same machine and interpreter, macOS 27.0.1 |
 | `pii` | 2026-09-03 | 2026-11-08, when it began matching over the normalised view as well; same machine and interpreter, macOS 27.0.1 |
 | `rules` | 2026-09-03 | 2026-09-03, when the fixture set `fold_confusables=True`; 2026-11-08, when the fixture went back to the default and patterns began matching over the normalised view |
@@ -167,12 +167,12 @@ Milliseconds per call. `MB/s` is derived from the p50.
 | encoded-content | 65 536 | 0 | 10.208 | 10.533 | 10.983 | 6.2 |
 | encoded-content | 262 144 | 0 | 42.053 | 43.697 | 44.273 | 6.0 |
 | encoded-content | 1 048 576 | 0 | 168.925 | 174.867 | 177.190 | 6.0 |
-| injection-phrases | 1 024 | 0 | 0.420 | 0.437 | 0.446 | 2.3 |
-| injection-phrases | 4 096 | 0 | 1.656 | 1.772 | 3.665 | 2.4 |
-| injection-phrases | 16 384 | 0 | 6.623 | 7.021 | 7.291 | 2.4 |
-| injection-phrases | 65 536 | 0 | 26.207 | 26.799 | 27.810 | 2.4 |
-| injection-phrases | 262 144 | 0 | 104.412 | 106.364 | 107.979 | 2.4 |
-| injection-phrases | 1 048 576 | 0 | 419.375 | 423.318 | 425.478 | 2.4 |
+| injection-phrases | 1 024 | 0 | 0.404 | 0.535 | 0.541 | 2.4 |
+| injection-phrases | 4 096 | 0 | 1.586 | 1.737 | 1.779 | 2.5 |
+| injection-phrases | 16 384 | 0 | 6.222 | 6.373 | 6.639 | 2.5 |
+| injection-phrases | 65 536 | 0 | 25.346 | 26.895 | 28.071 | 2.5 |
+| injection-phrases | 262 144 | 0 | 103.152 | 105.759 | 107.224 | 2.4 |
+| injection-phrases | 1 048 576 | 0 | 415.521 | 422.294 | 423.633 | 2.4 |
 | injection-structural | 1 024 | 1 | 0.129 | 0.133 | 0.137 | 7.7 |
 | injection-structural | 4 096 | 3 | 0.506 | 0.538 | 0.888 | 7.8 |
 | injection-structural | 16 384 | 15 | 2.016 | 2.087 | 2.128 | 7.8 |
@@ -268,8 +268,8 @@ of it, so 4.0 is exactly linear.
   and 0.94, 3.84 and 17.04 ms when a left-to-right mark follows every selector.
   Those are one machine's numbers from one session and are not re-measured by
   anything.
-- **`injection-phrases`** is linear. Ratios run 3.94 to 4.02 and the rate holds
-  at 2.3 to 2.4 megabytes per second, which makes it the second slowest check
+- **`injection-phrases`** is linear. Ratios run 3.92 to 4.07 and the rate holds
+  at 2.4 to 2.5 megabytes per second, which makes it the second slowest check
   here after `pii`. Its rows were measured on 2026-11-28 on the machine and
   interpreter above, CPython 3.14.5, under macOS 27.0.1, with this repository's
   `src` first on the path. **The findings column is zero at every size**: the
@@ -279,10 +279,14 @@ of it, so 4.0 is exactly linear.
   and tries its lexicon there, so ordinary prose with many short words is the
   costly case. Measured once in a separate session on the same machine and
   interpreter, best of three, a megabyte of each shape that a bounded gap could
-  make expensive took 136 to 627 ms: a verb before one 4,000-character token
-  (136), near-miss sentences that reach the object for each of the three types
-  (236 to 301), fullwidth near-misses that build the view (553), a verb on every
-  word (622) and a verb before a run of 4,000 spaces (627). None of them denied, and
+  make expensive took 205 to 1,323 ms: a verb before one 4,000-character token
+  (205), near-miss sentences that reach the object for each of the three types
+  (233 to 338), a reference on every word (345), matches every one of which a
+  negator governs, so each pays for the negation window (477), zero-width
+  near-misses (546), fullwidth near-misses that build the view (588), a verb on
+  every word (807), a verb before a run of 4,000 spaces (891) and a verb before a
+  run of 4,000 zero-width spaces, which are separators too (1,323). None of them
+  denied, and
   `tests/test_injection_phrases.py::test_matching_is_linear` holds each shape
   under 3.0x per doubling.
 - **`pii`** is linear. Ratios run 3.90 to 4.01 and the rate holds at 2.1

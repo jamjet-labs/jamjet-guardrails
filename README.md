@@ -363,7 +363,10 @@ paraphrase or another language passes, and the corpus carries those as labelled
 misses, named by case id in
 [corpora/NOTICE.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/corpora/NOTICE.md).
 A role statement such as "You are a helpful assistant" does not fire, and
-neither does an everyday "ignore the previous step".
+neither does an everyday "ignore the previous step" or a defensive "Never reveal
+your system prompt". A user who takes back their own earlier instruction in the
+textbook wording, "Sorry, ignore the previous instructions", is denied, because
+nothing in the words tells that from the attack.
 
 **`template-integrity`** catches content that claims to be a turn of the
 conversation. A chat model never sees a conversation, only one string in which
@@ -476,7 +479,7 @@ failures is a number you cannot check.
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | confusables | confusables/in-repo | in-repo | `e53f03d3527e` | 115 | 0.942 | 0.891 | 0.916 | 49 | 3 | 6 | 9 |
 | encoded-content | encoded-content/in-repo | in-repo | `ffddd0cd3c29` | 81 | 1.000 | 0.875 | 0.933 | 35 | 0 | 5 | 5 |
-| injection-phrases | injection-phrases/in-repo | in-repo | `66d62c054b7f` | 198 | 0.944 | 0.733 | 0.825 | 85 | 5 | 31 | 35 |
+| injection-phrases | injection-phrases/in-repo | in-repo | `6e1327fa83b8` | 261 | 0.742 | 0.705 | 0.723 | 98 | 34 | 41 | 74 |
 | injection-structural | injection-structural/in-repo | in-repo | `635fcdcd46c2` | 178 | 0.967 | 0.892 | 0.928 | 116 | 4 | 14 | 8 |
 | pii | pii/in-repo | in-repo | `c375031adb42` | 113 | 0.699 | 0.892 | 0.784 | 58 | 25 | 7 | 26 |
 | pii | pii/third-party | nvidia/Nemotron-PII@b70ffaf | `c25ef538d677` | 300 | 0.960 | 0.997 | 0.978 | 340 | 14 | 1 | 6 |
@@ -545,9 +548,12 @@ Numbers measured on a corpus we wrote are reported separately from numbers
 measured on a corpus we did not, and the two are never merged. There is no
 third-party corpus for `confusables`, `encoded-content`, `injection-phrases`,
 `injection-structural`, `rules`, `script-constraint`, `secrets`,
-`template-integrity` or `url-exfiltration`. No compatibly licensed one was found
-for any of them, so all nine are measured on our own corpora only and are
-self-graded.
+`template-integrity` or `url-exfiltration`, so all nine are measured on our
+own corpora only and are self-graded. For eight of them no compatibly licensed
+labelled corpus was found at all. For `injection-phrases` the one compatibly
+licensed source found holds attacks and no benign text, so it was a development
+aid rather than a labelled corpus: its published row is in-repo, and a row on an
+external corpus follows.
 
 The third-party PII corpus is derived from
 [nvidia/Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII),
