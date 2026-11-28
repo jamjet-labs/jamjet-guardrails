@@ -377,6 +377,9 @@ class Position:
     holder: Any
     key: Any
     kind: Kind
+    # In a system or developer message. `Guard` checks such text that has
+    # origin `user` under the policy's system list.
+    system: bool = False
 
 
 @dataclass(slots=True)
@@ -450,6 +453,9 @@ class _Ctx(NamedTuple):
     # In an assistant message or a reasoning item, where encrypted thinking
     # (`OPAQUE_PARTS`) is opaque.
     thinking: bool
+    # In a system or developer message. Part of the context, so an object
+    # shared with a user message is walked once for each list, not once.
+    system: bool = False
 
 
 def _join(path: str, name: str) -> str:
@@ -521,7 +527,8 @@ class _Walker:
         self.role = role
         checked = role not in _SYSTEM or self.check_system
         by_model = role == "assistant"
-        ctx = _Ctx("input", _ORIGIN_OF[role], checked, False, None, by_model, by_model)
+        system = role in _SYSTEM
+        ctx = _Ctx("input", _ORIGIN_OF[role], checked, False, None, by_model, by_model, system)
         self._text_or_parts(None, "content", message, "content", ctx, "content")
         self._tool_calls(message, ctx)
         model = ctx._replace(origin="model")
@@ -885,6 +892,7 @@ class _Walker:
                 holder=holder,
                 key=key,
                 kind=kind,
+                system=ctx.system,
             )
         )
 

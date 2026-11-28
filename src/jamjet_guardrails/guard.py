@@ -306,8 +306,10 @@ class Guard:
     first call.
 
     ``check_system`` decides whether ``system`` and ``developer`` messages in
-    a list of messages are checked (origin ``user``) or skipped. In an app the
-    developer wrote them; a gateway, where the caller writes them, sets it.
+    a list of messages are checked or skipped. Checked, their text runs with
+    origin ``user`` under the policy's ``system`` input list, or its ``user``
+    list when it has none. In an app the developer wrote them; a gateway,
+    where the caller writes them, sets it.
 
     ``on_result`` is called exactly once per call to any public method, however
     many strings the call checked, with ``GuardResult.to_dict()``, after the
@@ -371,6 +373,9 @@ class Guard:
         self._input: Mapping[str, GuardrailChain] = {
             origin: chain(self._policy.input[cast(Origin, origin)]) for origin in _ORIGINS
         }
+        # System and developer text that would run the user list runs this one.
+        inputs = self._policy.input
+        self._system = chain(inputs["system"] if "system" in inputs else inputs["user"])
         self._output = chain(self._policy.output)
         # Built now, so a guard that exists is a guard whose every slot can run;
         # used by the tool-call methods.
@@ -441,7 +446,8 @@ class Guard:
         to ``tool``, ``assistant`` to ``model`` (history going back into the
         model), all in the input slot. ``system`` and ``developer`` are skipped
         with reason ``"system"`` unless the guard was built with
-        ``check_system=True``. Tool-call text (OpenAI ``tool_calls`` and
+        ``check_system=True``; then their text runs with origin ``user`` under
+        the policy's ``system`` list (its ``user`` list if it has none). Tool-call text (OpenAI ``tool_calls`` and
         ``function_call``, Responses ``function_call`` items, Anthropic
         ``tool_use``, and any part or item whose type ends in ``_call`` or
         ``_tool_use``) runs in the ``tool_call`` slot only in a message the
@@ -489,7 +495,9 @@ class Guard:
                 refused.append(Skipped(*where, decoded.reason, position.field))
                 continue
             text = value if decoded is None else decoded.text
-            found = self._item(position.slot, position.origin, text, *where, position.field)
+            found = self._item(
+                position.slot, position.origin, text, *where, position.field, position.system
+            )
             if isinstance(found, Skipped):
                 refused.append(found)
                 continue
@@ -806,12 +814,19 @@ class Guard:
         part: int | None,
         role: str | None,
         where: str | None = None,
+        system: bool = False,
     ) -> GuardItem | Skipped:
-        """Run one slot's chain over one string: an item, or a refused entry."""
+        """Run one slot's chain over one string: an item, or a refused entry.
+
+        ``system`` is True for text of a system or developer message. Where it
+        would run the ``user`` list it runs the system list instead, with the
+        same ``Context``; text there with another origin keeps its own list.
+        """
         if not _encodable(text):
             return Skipped(index, part, role, _SURROGATE, where)
         if slot == "input":
-            outcome = self._input[origin].run(text, Context(direction="input", origin=origin))
+            chosen = self._system if system and origin == "user" else self._input[origin]
+            outcome = chosen.run(text, Context(direction="input", origin=origin))
         else:
             chain = self._tool_call if slot == "tool_call" else self._output
             outcome = chain.run(text, Context(direction="output", origin=origin))

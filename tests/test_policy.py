@@ -42,6 +42,9 @@ ANY_INPUT = (
 DEFAULT_OUTPUT = ("secrets", "pii", "url-exfiltration", "injection-structural")
 DEFAULT_TOOL_CALL = ("injection-structural", "secrets", "url-exfiltration")
 STRICT_INPUT = (*ANY_INPUT, "url-exfiltration", "confusables", "secrets")
+# System and developer text: the user list without `injection-phrases`, which
+# denies "Never reveal your system prompt" wherever it stands.
+SYSTEM_INPUT = ("injection-structural", "template-integrity", "encoded-content")
 
 
 def _small(**extra: object) -> dict[str, object]:
@@ -65,6 +68,7 @@ def test_the_default_policy_holds_the_published_lists() -> None:
         "retrieved": (*ANY_INPUT, "url-exfiltration"),
         "model": ANY_INPUT,
         "tool": (*ANY_INPUT, "url-exfiltration"),
+        "system": SYSTEM_INPUT,
     }
     assert policy.output == DEFAULT_OUTPUT
     assert policy.tool_call == DEFAULT_TOOL_CALL
@@ -74,7 +78,9 @@ def test_the_default_policy_holds_the_published_lists() -> None:
 
 def test_the_strict_policy_adds_the_noisier_checks_everywhere() -> None:
     policy = load_policy("strict")
-    assert dict(policy.input) == dict.fromkeys(ORIGINS, STRICT_INPUT)
+    expected: dict[str, tuple[str, ...]] = dict.fromkeys(ORIGINS, STRICT_INPUT)
+    expected["system"] = tuple(name for name in STRICT_INPUT if name != "injection-phrases")
+    assert dict(policy.input) == expected
     assert policy.output == (*DEFAULT_OUTPUT, "encoded-content")
     assert policy.tool_call == (*DEFAULT_TOOL_CALL, "encoded-content")
 
@@ -126,6 +132,7 @@ def test_default_plus_model_loads_once_a_check_named_injection_exists(
     for origin in ORIGINS:
         assert policy.input[origin][-1] == "injection"
         assert policy.input[origin][:-1] == load_policy("default").input[origin]
+    assert policy.input["system"] == (*SYSTEM_INPUT, "injection")
     assert policy.output == DEFAULT_OUTPUT
 
 
@@ -144,7 +151,13 @@ def test_default_plus_model_loads_once_a_check_named_injection_exists(
         ({"on_redact": {"tool_call": "drop"}}, "on_redact"),
         (_small(output=[]), "output"),
         (_small(tool_call=[]), "tool_call"),
-        (_small(input={o: ["pii"] for o in ORIGINS} | {"system": ["pii"]}), "'system'"),
+        (_small(input={o: ["pii"] for o in ORIGINS} | {"admin": ["pii"]}), "'admin'"),
+        (_small(input={o: ["pii"] for o in ORIGINS} | {"system": []}), "input.system"),
+        (_small(input={o: ["pii"] for o in ORIGINS} | {"system": "pii"}), "input.system"),
+        (_small(input={o: ["pii"] for o in ORIGINS} | {"system": [5]}), "input.system"),
+        (_small(input={o: ["pii"] for o in ORIGINS} | {"system": ["pii", "pii"]}), "input.system"),
+        (_small(input={o: ["pii"] for o in ORIGINS} | {"system": ["nope"]}), "'nope'"),
+        (_small(input={"system": ["pii"]}), "retrieved"),  # origins still required
         (_small(input={**{o: ["pii"] for o in ORIGINS}, "user": []}), "input.user"),
         (_small(output=[["pii"]]), "output"),
         (_small(output="pii"), "output"),
@@ -171,6 +184,27 @@ def test_a_check_listed_twice_in_one_slot_is_refused() -> None:
 def test_the_input_shorthand_runs_the_same_list_on_every_origin() -> None:
     policy = load_policy(_small(input=["secrets", "pii"]))
     assert dict(policy.input) == dict.fromkeys(ORIGINS, ("secrets", "pii"))
+
+
+def test_a_policy_with_no_system_list_has_none_and_may_set_one() -> None:
+    """No `system` key: system text runs the user list (tests/test_guard_messages.py)."""
+    assert "system" not in load_policy(_small()).input
+    assert "system" not in load_policy(_small(input={o: ["pii"] for o in ORIGINS})).input
+    policy = load_policy(_small(input={o: ["pii"] for o in ORIGINS} | {"system": ["secrets"]}))
+    assert policy.input["system"] == ("secrets",)
+    assert load_policy(policy) == policy
+
+
+def test_a_system_list_is_validated_like_every_other_slot() -> None:
+    """Built at load, named by its slot, and held to the input direction."""
+    register("out-only", _stand_in("out-only", frozenset({"output"})))
+    lists = {o: ["pii"] for o in ORIGINS}
+    with pytest.raises(GuardrailUnavailableError, match=r"'out-only'.*input\.system"):
+        load_policy(_small(input=lists | {"system": ["out-only"]}))
+    used = load_policy(
+        _small(input=lists | {"system": ["secrets"]}, options={"secrets": {"on_match": "redact"}})
+    )
+    assert used.options["secrets"]["on_match"] == "redact"
 
 
 def test_tool_call_defaults_to_output_and_on_redact_to_block() -> None:

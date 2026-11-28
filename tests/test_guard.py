@@ -377,8 +377,9 @@ def test_guard_builds_each_slots_chain_once(monkeypatch: pytest.MonkeyPatch) -> 
 
     guard = Guard()
     policy = load_policy("default")
-    # One chain per input origin, one for output, one for tool calls.
-    assert len(chains) == 6
+    # One chain per input origin, one for system text, one for output, one for
+    # tool calls.
+    assert len(chains) == 7
     # One instance per check name, shared by every chain that runs it.
     names = {*(n for checks in policy.input.values() for n in checks), *policy.output}
     names |= set(policy.tool_call)
@@ -390,7 +391,7 @@ def test_guard_builds_each_slots_chain_once(monkeypatch: pytest.MonkeyPatch) -> 
         guard.check(PLAIN, direction="output")
         guard.input(PLAIN, origin="retrieved")
         guard.output(f"mail {EMAIL}")
-    assert len(chains) == 6
+    assert len(chains) == 7
     assert sorted(builds) == sorted(names)
 
 

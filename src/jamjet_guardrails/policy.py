@@ -12,6 +12,14 @@ can be built.
 Slots and directions. ``input`` lists run with direction ``input``.
 ``output`` and ``tool_call`` lists run with direction ``output``, because the
 arguments of a tool call are text the model produced.
+
+System and developer messages. ``input`` may hold a fifth list, ``system``, for
+the text of system and developer messages a ``Guard`` checks with
+``check_system=True``. That text still reaches each check with origin ``user``;
+only the list differs. A policy without ``system`` checks it with its ``user``
+list. The named policies give it their ``user`` list without
+``injection-phrases``, which reads a phrase whatever surrounds it and so denies
+the "Never reveal your system prompt" a system prompt is written with.
 """
 
 from __future__ import annotations
@@ -35,6 +43,9 @@ from jamjet_guardrails.types import Direction, Origin
 # types.py gives for its own literal lists: a new origin should be refused here
 # until someone has decided which checks it gets, not accepted with none.
 _ORIGINS: tuple[Origin, ...] = ("user", "retrieved", "model", "tool")
+# The optional fifth input list, for system and developer text.
+_SYSTEM: Literal["system"] = "system"
+_InputList = Literal["user", "retrieved", "model", "tool", "system"]
 _KEYS = ("input", "output", "tool_call", "options", "on_redact")
 _ON_REDACT = ("block", "rewrite")
 
@@ -57,7 +68,8 @@ class Policy:
     """
 
     name: str | None
-    input: Mapping[Origin, tuple[str, ...]]
+    # The four origins, and ``"system"`` when the policy gives that list.
+    input: Mapping[_InputList, tuple[str, ...]]
     output: tuple[str, ...]
     tool_call: tuple[str, ...]
     options: Mapping[str, Mapping[str, object]]
@@ -78,6 +90,13 @@ _DEFAULT_INPUT: dict[str, tuple[str, ...]] = {
 _STRICT_INPUT = (*_ANY_INPUT, "url-exfiltration", "confusables", "secrets")
 
 
+def _without_phrases(checks: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(name for name in checks if name != "injection-phrases")
+
+
+_DEFAULT_SYSTEM = _without_phrases(_DEFAULT_INPUT["user"])
+
+
 def _named(
     input_lists: Mapping[str, tuple[str, ...]],
     output: tuple[str, ...],
@@ -92,14 +111,19 @@ def _named(
 # change what every later `load_policy("default")` means in the whole process.
 POLICIES: Mapping[str, Mapping[str, object]] = MappingProxyType(
     {
-        "default": _named(_DEFAULT_INPUT, _DEFAULT_OUTPUT, _DEFAULT_TOOL_CALL),
+        "default": _named(
+            {**_DEFAULT_INPUT, _SYSTEM: _DEFAULT_SYSTEM}, _DEFAULT_OUTPUT, _DEFAULT_TOOL_CALL
+        ),
         "strict": _named(
-            dict.fromkeys(_ORIGINS, _STRICT_INPUT),
+            {**dict.fromkeys(_ORIGINS, _STRICT_INPUT), _SYSTEM: _without_phrases(_STRICT_INPUT)},
             (*_DEFAULT_OUTPUT, "encoded-content"),
             (*_DEFAULT_TOOL_CALL, "encoded-content"),
         ),
         "default+model": _named(
-            {origin: (*checks, "injection") for origin, checks in _DEFAULT_INPUT.items()},
+            {
+                **{origin: (*checks, "injection") for origin, checks in _DEFAULT_INPUT.items()},
+                _SYSTEM: (*_DEFAULT_SYSTEM, "injection"),
+            },
             _DEFAULT_OUTPUT,
             _DEFAULT_TOOL_CALL,
         ),
@@ -297,7 +321,9 @@ def load_policy(source: str | Mapping[str, object] | os.PathLike[str] | Policy) 
     - a string or path ending ``.json`` (read as UTF-8) or ``.toml`` (Python
       3.11 and later);
     - a dict with the keys ``input`` (a list for every origin, or an object
-      from each of the four origins to a list), ``output``, and optionally
+      from each of the four origins to a list, plus optionally ``system``, the
+      list for system and developer text, which defaults to the ``user``
+      list), ``output``, and optionally
       ``tool_call`` (defaults to the ``output`` list), ``options`` (check name
       to that check's options) and ``on_redact`` (``{"tool_call": "block" |
       "rewrite"}``, default ``block``);
@@ -414,7 +440,7 @@ def _from_mapping(source: Mapping[str, object], *, name: str | None) -> Policy:
 
 def _input(
     source: Mapping[str, object], problems: list[str]
-) -> dict[Origin, tuple[str, ...]] | None:
+) -> dict[_InputList, tuple[str, ...]] | None:
     if "input" not in source:
         problems.append(
             f"input is required: a list of check names for every origin, or an object "
@@ -424,7 +450,8 @@ def _input(
     value = source["input"]
     if isinstance(value, Mapping):
         missing = [origin for origin in _ORIGINS if origin not in value]
-        extra = sorted(str(key) for key in value if key not in _ORIGINS)
+        keys: tuple[_InputList, ...] = (*_ORIGINS, _SYSTEM)
+        extra = sorted(str(key) for key in value if key not in keys)
         if missing:
             problems.append(
                 f"input names no checks for {missing}; all four origins must be present, "
@@ -432,16 +459,13 @@ def _input(
             )
         if extra:
             problems.append(
-                f"input names {extra}, which are not origins; expected {list(_ORIGINS)}"
+                f"input names {extra}, which are not origins; expected {list(_ORIGINS)} "
+                f"and optionally {_SYSTEM!r}"
             )
-        lists = {
-            origin: _names(f"input.{origin}", value[origin], problems)
-            for origin in _ORIGINS
-            if origin in value
-        }
+        lists = {key: _names(f"input.{key}", value[key], problems) for key in keys if key in value}
         if missing or extra or any(checks is None for checks in lists.values()):
             return None
-        return {origin: cast(tuple[str, ...], checks) for origin, checks in lists.items()}
+        return {key: cast(tuple[str, ...], checks) for key, checks in lists.items()}
     if isinstance(value, (list, tuple)):
         checks = _names("input", value, problems)
         return None if checks is None else dict.fromkeys(_ORIGINS, checks)
@@ -535,8 +559,9 @@ def _options(
 
 
 def _slots(policy: Policy) -> list[tuple[str, Direction, tuple[str, ...]]]:
+    keys = (*_ORIGINS, _SYSTEM) if _SYSTEM in policy.input else _ORIGINS
     return [
-        *((f"input.{origin}", "input", policy.input[origin]) for origin in _ORIGINS),
+        *((f"input.{key}", "input", policy.input[key]) for key in keys),
         ("output", "output", policy.output),
         ("tool_call", "output", policy.tool_call),
     ]
