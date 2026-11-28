@@ -357,10 +357,16 @@ class _FoldTable(dict[int, str]):
     def __missing__(self, point: int) -> str:
         character = chr(point)
         folded = fold_character(character, self.marks)
-        if len(self) < _TABLE_LIMIT:
-            self[point] = folded
+        # `resized` BEFORE the store. The table is shared by every thread
+        # (`_table` is cached), and `build_view` reads `resized` after it has
+        # translated: a thread that finds this fold in the table must also find
+        # the character in `resized`, or its map has no edit for a character
+        # that changed the length and every span after it is off. Marked first,
+        # a reader sees both or only the mark, and the mark alone is harmless.
         if len(folded) != 1:
             self.resized.add(character)
+        if len(self) < _TABLE_LIMIT:
+            self[point] = folded
         return folded
 
 

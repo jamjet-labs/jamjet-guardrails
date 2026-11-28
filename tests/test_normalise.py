@@ -592,3 +592,47 @@ def test_the_size_cap_applies_only_where_a_view_is_built(monkeypatch: pytest.Mon
     _normalise.forget_views()
     assert SecretsGuardrail().check("plain ascii " * 20, OUT).decision == "allow"
     _normalise.forget_views()
+
+
+def test_a_fold_is_never_visible_in_the_shared_table_before_it_is_marked_resized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The table is shared by every thread, so its two writes are one step to a reader.
+
+    `__missing__` stores a code point's fold and, when the fold changes the
+    length, marks the character as one the offset map must cover. `_table` is
+    cached and shared, so a second thread whose content holds that character
+    can find the stored fold the instant it is visible. If the mark came after
+    the store, that thread translated the character, did not find it in
+    `resized`, and built a view whose map had no edit for it: every span after
+    it pointed at the wrong source offset and a redaction cut the wrong text.
+
+    The interleaving is driven rather than hoped for: the store runs a second
+    reader inside `__setitem__`, at the point where another thread could run,
+    and that reader builds a view of the same content over the same table.
+    """
+    from jamjet_guardrails import _normalise
+
+    ligature = "ﬁ"  # fi, one character that folds to two
+    content = "x" + ligature + "y"
+
+    class Interleaved(_normalise._FoldTable):
+        reader: _normalise.Normalised | None = None
+
+        def __setitem__(self, point: int, folded: str) -> None:
+            super().__setitem__(point, folded)
+            if point == ord(ligature) and self.reader is None:
+                self.reader = _normalise.build_view(content)
+
+    table = Interleaved(False)
+    monkeypatch.setattr(_normalise, "_table", lambda marks: table)
+
+    own = _normalise.build_view(content)
+
+    assert table.reader is not None, "the hook never ran, so this test checked nothing"
+    for who, view in (("the reader", table.reader), ("the first thread", own)):
+        assert view.text == "xfiy", who
+        # Both view characters of the ligature come from source offset 1, and
+        # `y` comes from source offset 2.
+        assert view.span(1, 3) == (1, 2), who
+        assert view.offset(3) == 2, who
