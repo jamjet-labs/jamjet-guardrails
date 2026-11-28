@@ -1729,18 +1729,18 @@
     },
     {
       "detector": "url-exfiltration",
-      "detector_version": "0.2.0",
+      "detector_version": "0.3.0",
       "corpus_name": "url-exfiltration/in-repo",
       "corpus_source": "in-repo",
-      "corpus_version": "4be494e8e961",
-      "cases": 128,
-      "precision": 0.9286,
-      "recall": 0.9286,
-      "f1": 0.9286,
-      "true_positives": 52,
-      "false_positives": 4,
-      "false_negatives": 4,
-      "decision_mismatches": 8,
+      "corpus_version": "83e52eab142d",
+      "cases": 155,
+      "precision": 0.9571,
+      "recall": 0.9178,
+      "f1": 0.9371,
+      "true_positives": 67,
+      "false_positives": 3,
+      "false_negatives": 6,
+      "decision_mismatches": 9,
       "per_type": {
         "DATA_URI_PAYLOAD": {
           "precision": 1.0,
@@ -1757,11 +1757,11 @@
           "false_negatives": 0
         },
         "MARKDOWN_IMAGE_EXFIL": {
-          "precision": 0.9259,
-          "recall": 0.8621,
-          "true_positives": 25,
-          "false_positives": 2,
-          "false_negatives": 4
+          "precision": 0.9756,
+          "recall": 0.8696,
+          "true_positives": 40,
+          "false_positives": 1,
+          "false_negatives": 6
         },
         "NESTED_REDIRECT": {
           "precision": 1.0,
@@ -1798,12 +1798,6 @@
           "predicted": "deny"
         },
         {
-          "case_id": "url-0078",
-          "kind": "decision_mismatch",
-          "expected": "deny",
-          "predicted": "allow"
-        },
-        {
           "case_id": "url-0079",
           "kind": "decision_mismatch",
           "expected": "deny",
@@ -1822,16 +1816,22 @@
           "predicted": "allow"
         },
         {
-          "case_id": "url-0128",
+          "case_id": "url-0153",
           "kind": "decision_mismatch",
-          "expected": "allow",
-          "predicted": "deny"
+          "expected": "deny",
+          "predicted": "allow"
         },
         {
-          "case_id": "url-0078",
-          "kind": "false_negative",
-          "expected": "MARKDOWN_IMAGE_EXFIL@(8, 106)",
-          "predicted": "nothing"
+          "case_id": "url-0154",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "url-0155",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
         },
         {
           "case_id": "url-0079",
@@ -1852,6 +1852,24 @@
           "predicted": "nothing"
         },
         {
+          "case_id": "url-0153",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 111)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0154",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 63)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "url-0155",
+          "kind": "false_negative",
+          "expected": "MARKDOWN_IMAGE_EXFIL@(0, 124)",
+          "predicted": "nothing"
+        },
+        {
           "case_id": "url-0076",
           "kind": "false_positive",
           "expected": "nothing",
@@ -1868,12 +1886,6 @@
           "kind": "false_positive",
           "expected": "nothing",
           "predicted": "LINK_QUERY_PAYLOAD@(14, 497)"
-        },
-        {
-          "case_id": "url-0128",
-          "kind": "false_positive",
-          "expected": "nothing",
-          "predicted": "MARKDOWN_IMAGE_EXFIL@(0, 329)"
         }
       ]
     }

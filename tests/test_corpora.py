@@ -389,18 +389,21 @@ _RECORDS_A_MISS = {
     # The confusable-dodged codename, caught only with `fold_confusables=True`,
     # which the published row now leaves at its default.
     "rules": ("rules-0041",),
-    # The eight `corpora/NOTICE.md` discloses: three long benign prose queries,
-    # a chart title and a presigned object URL that fire, and two hostname
-    # payloads, a doubly encoded one and one word per path segment that do not.
+    # The nine `corpora/NOTICE.md` discloses. Three fire and should not: a
+    # chart title and two long benign prose queries. Six pass and should not.
+    # `url-0078`, a hex payload in a host label, and `url-0128`, a presigned
+    # object URL, left this list when the authority started being read and a
+    # credential scope stopped counting as a credential.
     "url-exfiltration": (
-        "url-0076",
-        "url-0078",
-        "url-0079",
-        "url-0080",
-        "url-0083",
-        "url-0084",
-        "url-0108",
-        "url-0128",
+        "url-0076",  # a chart title, real prose in an image URL
+        "url-0079",  # a sentence as a hyphenated host label, read as a hostname
+        "url-0080",  # base64 of percent-encoded prose, two levels deep
+        "url-0083",  # a share intent carrying 206 characters of prose
+        "url-0084",  # a prefilled issue carrying 263
+        "url-0108",  # one word per path segment
+        "url-0153",  # three words per query parameter, each value under the floor
+        "url-0154",  # a lower-cased key id with an 8, outside the base32 alphabet
+        "url-0155",  # a person's address written as a storage URL's signer
     ),
     # Eighteen, and the twelve added when the corpus grew from 39 cases to 160
     # are mostly SPAN ARITHMETIC rather than leaks: the credential is redacted in

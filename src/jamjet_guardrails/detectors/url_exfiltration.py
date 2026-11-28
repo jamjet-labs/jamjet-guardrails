@@ -156,24 +156,28 @@ _OUTPUT_ONLY = frozenset({"LINK_QUERY_PAYLOAD"})
 # Both were swept from 1 to 259 in steps of one over
 # `corpora/url-exfiltration/in-repo.jsonl`, one at a time with everything else at
 # its shipped setting, and both are the SMALLEST value reaching the best F1 on
-# that sweep. Unlike the four alphabet floors in `_decode`, these two curves are
+# that sweep. Unlike the five alphabet floors in `_decode`, these two curves are
 # not flat, so the sweep really does choose them and both sides of each cost
 # something measured:
 #
 # | Floor | Value | Plateau | One below | One above the plateau |
 # |---|---:|---|---|---|
-# | image | 30 | 30 to 64 | 29: P 0.9123, F1 0.9204 | 65: R 0.9107, F1 0.9189 |
-# | link | 136 | 136 to 176 | 135: P 0.9123, F1 0.9204 | 177: R 0.8393, F1 0.8785 |
+# | image | 30 | 30 to 62 | 29: P 0.9437, F1 0.9306 | 63: R 0.9041, F1 0.9296 |
+# | link | 136 | 136 to 176 | 135: P 0.9437, F1 0.9306 | 177: R 0.8493, F1 0.8986 |
 #
-# Re-taken over the 128-case corpus. Both plateaus are where they were on the
-# 88-, 94- and 100-case ones and every figure beside them moved, which is what a floor fitted
-# to a corpus looks like when the corpus grows and the fit survives.
+# Re-taken over the 155-case corpus. Both floors are where they were on the 88-,
+# 94-, 100- and 128-case ones, the link plateau is too, and the image plateau
+# lost its top two values: it ran to 64 and runs to 62. Every figure beside them
+# moved, which is what a floor fitted to a corpus looks like when the corpus
+# grows and the fit survives.
 #
 # The image floor is bounded from below by legitimate caption parameters: at 29
 # the 29-character `alt` text of `url-0086` fires, and `url-0085` and `url-0087`
 # carry 19 and 28 characters of the same kind of real prose just under it. It is
-# bounded from above by the shortest payload a positive carries, the
-# 64-character hex body of `url-0003`, which stops firing at 65.
+# bounded from above by the shortest sentence a positive carries, which is now
+# the 62 characters `url-0144` writes two words to a parameter and `_joined`
+# puts back together, and which stops firing at 63. It was the 64-character
+# hex body of `url-0003`.
 #
 # **The link floor sits one character above the longest benign search query in
 # this corpus, and that is exactly the overfitting risk, so it is stated rather
@@ -994,8 +998,8 @@ def _carries_data(components: list[str], identifiers: frozenset[str]) -> bool:
     return False
 
 
-# The credential scope of a presigned object URL, as a WHOLE query value once
-# its escapes are undone. S3's, and Cloud Storage's in its current form:
+# The credential scope of a presigned object URL, as a WHOLE query value read
+# the way `_as_read` reads it. S3's, and Cloud Storage's in its current form:
 #
 #   <key id>/<yyyymmdd>/<region>/<service>/aws4_request
 #   <address>/<yyyymmdd>/<region>/<service>/goog4_request
@@ -1011,6 +1015,20 @@ _CREDENTIAL_SCOPE = re.compile(
 _PII_BY_TYPE: Mapping[str, re.Pattern[str]] = dict(_PII_PATTERNS)
 
 _ASCII_DIGITS = re.compile(r"[0-9]{1,12}")
+
+
+def _as_read(component: str) -> str:
+    """One component as a reader sees it: `_transports`' second, `+` left alone.
+
+    The three shape tests below ask their question of this reading and not of
+    `_url_decoded`, for a reason `_decode` already paid for once: that function
+    refuses a percent run under the percent floor, so a scope written
+    `<key id>%2F<date>%2F...` was a scope or not depending on a floor that has
+    nothing to do with it. `tests/test_decode.py` holds the published row flat
+    across that floor from 1 to a million, and the first cut of these tests
+    bent it at 64.
+    """
+    return build_view(component, True).text
 
 
 def _storage_signer(pieces: _Pieces) -> str | None:
@@ -1039,7 +1057,7 @@ def _storage_signer(pieces: _Pieces) -> str | None:
         return None
     if _ASCII_DIGITS.fullmatch(named.get("Expires", "")) is None:
         return None
-    if _PII_BY_TYPE["EMAIL"].fullmatch(_url_decoded(signer)) is None:
+    if _PII_BY_TYPE["EMAIL"].fullmatch(_as_read(signer)) is None:
         return None
     return signer
 
@@ -1095,7 +1113,7 @@ def _signed(value: str, signer: str | None) -> list[str] | None:
     other two parameters, a JWT in a path segment, in a fragment or beside
     anything else in its value, and any of these under an encoding.
     """
-    plain = _url_decoded(value)
+    plain = _as_read(value)
     if _CREDENTIAL_SCOPE.fullmatch(plain):
         first, *fields = plain.split("/")
         return first.split("@") + fields if "@" in first else fields
@@ -1113,7 +1131,7 @@ def _split_credential(parts: list[str]) -> bool:
     whole key that no single component holds, and the receiving server puts it
     back with one concatenation. So the query values in order, and the path
     segments in order with the last one's file extension removed, are each
-    read once more as ONE string, percent-decoded and joined with nothing
+    read once more as ONE string, as a reader sees them and joined with nothing
     between them, for `secrets`' patterns.
 
     A claim counts only when all of these hold, and each one is there because
@@ -1152,7 +1170,7 @@ def _split_credential(parts: list[str]) -> bool:
     """
     if len(parts) < 2:
         return False
-    plain = [_url_decoded(part) for part in parts]
+    plain = [_as_read(part) for part in parts]
     plain[-1] = _EXTENSION.sub("", plain[-1])
     ends = list(accumulate(len(part) for part in plain))
     whole = "".join(plain)

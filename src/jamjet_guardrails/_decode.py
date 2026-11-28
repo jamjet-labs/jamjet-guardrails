@@ -40,15 +40,15 @@ between that and a finding.
 Each floor was swept from 1 to 259 in steps of one over
 ``corpora/url-exfiltration/in-repo.jsonl``, with every other value at its
 shipped setting, scoring the corpus at each step. The shipped configuration
-scores F1 0.9286 on that corpus.
+scores F1 0.9371 on that corpus.
 
-| Alphabet | Floor | Plateau at F1 0.9286 | First floor that costs | Cost there |
+| Alphabet | Floor | Plateau at F1 0.9371 | First floor that costs | Cost there |
 |---|---:|---|---:|---|
-| base64 | 16 | 1 to 28 | 29 | two true positives, F1 to 0.9091 |
-| base32 | 16 | 1 to 64 | 65 | one true positive, F1 to 0.9189 |
-| hex | 16 | 1 to 42 | 43 | one true positive, F1 to 0.9189 |
+| base64 | 16 | 1 to 24 | 25 | one true positive, F1 to 0.9296 |
+| base32 | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9296 |
+| hex | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9296 |
 | percent | 6 | every value | none | see below |
-| rot13 | 24 | 1 to 109 | 110 | one true positive, F1 to 0.9189 |
+| rot13 | 24 | 1 to 109 | 110 | one true positive, F1 to 0.9296 |
 
 **The sweep bounds these five from ABOVE and does not choose them, and saying
 otherwise would be dressing noise as a measurement.** Every alphabet's curve is
@@ -57,11 +57,16 @@ flat from 1 up to its ceiling, so "the smallest floor reaching the best F1" is
 segment. The shipped value is instead the shortest run each alphabet can carry a
 payload in: 12 bytes for base64, 10 for base32, 8 for hex, one triplet beside a
 word for percent, three words for rot13. What the sweep contributes is the
-margin, which is the part that could have been wrong: 16 is 57% of the base64
-ceiling, a quarter of the base32 one and 38% of the hex one, and 24 is 22% of
-the rot13 ceiling. The base64 ceiling came down from 32 to 28 with the
-128-case corpus, because `url-0102` carries an AWS key id as a 28-character
-base64 query value; that is the margin doing its job.
+margin, which is the part that could have been wrong: 16 is two thirds of the
+base64 ceiling and half of the base32 and hex ones, and 24 is 22% of the rot13
+ceiling. Three of those ceilings came down with the 155-case corpus, because
+its payloads are short ones: base64 from 28 to 24, where `url-0145` carries a
+card number as a 24-character query value; base32 from 64 to 32, where
+`url-0149` carries a key id as a 32-character host label; and hex from 42 to
+32, where `url-0147` carries the card number again. That is the margin doing
+its job, and it is thinner than it was: a payload of eleven bytes or fewer
+under base64, or nine or fewer under base32, is below the floor and is not
+read.
 
 **The percent floor no longer moves ``url-exfiltration`` at all**, and that is
 a consequence rather than a choice about the floor. That check now also reads
@@ -69,7 +74,7 @@ each URL component through ``jamjet_guardrails._normalise``, which undoes every
 percent triplet that decodes safely whatever the run's length, because a
 percent-encoded sentence with a zero-width or ideographic space between its
 words is under this module's 90% printable ratio and was never decoded here.
-So the sweep is flat at F1 0.9286 from 1 to a million. The floor still governs
+So the sweep is flat at F1 0.9371 from 1 to a million. The floor still governs
 ``encoded-content``, which reads runs anywhere in the content and takes no
 normalised reading.
 
@@ -96,11 +101,11 @@ wearing an encoding's name.
 
 **It ships, and the ablation is why.** Removing rot13 from the readings
 ``url-exfiltration`` takes of a URL component, with nothing else changed, moves
-that check on its own corpus from precision 0.9286, recall 0.9286, F1 0.9286 and
-8 wrong decisions to precision 0.9259, recall 0.8929, F1 0.9091 and 10 wrong
+that check on its own corpus from precision 0.9571, recall 0.9178, F1 0.9371 and
+9 wrong decisions to precision 0.9559, recall 0.8904, F1 0.9220 and 11 wrong
 decisions. Two positives are lost, ``url-0071`` and ``url-0072``, and NO case
-changes the other way: the false-positive count is 4 with rot13 and 4 without,
-over a corpus whose 72 negatives are almost entirely ordinary English prose, all
+changes the other way: the false-positive count is 3 with rot13 and 3 without,
+over a corpus whose 82 negatives are almost entirely ordinary English prose, all
 of it a rot13 candidate. The two-sided test is what buys that, and the ablation
 is re-run by
 ``tests/test_url_exfiltration.py::test_rot13_buys_two_positives_and_costs_no_precision``
