@@ -12,6 +12,7 @@ from jamjet_guardrails.authoring import ClassifierGuardrail, Limits, PatternGuar
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.detectors import build, build_chain, register
 from jamjet_guardrails.errors import GuardrailChainError, GuardrailUnavailableError
+from jamjet_guardrails.policy import POLICIES, Policy, load_policy
 from jamjet_guardrails.protocol import Guardrail, saw
 from jamjet_guardrails.types import (
     ChainResult,
@@ -44,7 +45,10 @@ from jamjet_guardrails.types import (
 # `ClassifierGuardrail` is here for the same reason, for the other kind of check:
 # it is how a caller plugs in a scoring function or a model, and this package
 # ships none, so there is nothing for the registry to name.
-__all__ = [
+# Plain `sorted`, which tests/test_registry.py pins, and not ruff's isort-style
+# order, which would lift the one constant, `POLICIES`, to the top. The two
+# agreed until a constant arrived; the test is the rule.
+__all__ = [  # noqa: RUF022
     "ChainResult",
     "ClassifierGuardrail",
     "Context",
@@ -58,13 +62,16 @@ __all__ = [
     "Kind",
     "Limits",
     "Origin",
+    "POLICIES",
     "PatternGuardrail",
+    "Policy",
     "Provenance",
     "Verdict",
     "audit_record",
     "build",
     "build_chain",
     "combine",
+    "load_policy",
     "register",
     "saw",
 ]

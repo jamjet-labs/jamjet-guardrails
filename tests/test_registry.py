@@ -15,12 +15,13 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import cast
 
 import pytest
 
 import jamjet_guardrails
+from _entry_points import FakeEntryPoints
 
 # Imported the way the documented front door reads. This line is also the check
 # mypy performs: under no_implicit_reexport a name imported into __init__.py but
@@ -701,68 +702,9 @@ def test_no_two_checks_claim_the_same_finding_type() -> None:
 # not check.
 
 
-@pytest.fixture(autouse=True)
-def _fresh_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every test starts, and ends, with nothing registered.
-
-    `register` has no unregister, deliberately, so a registration made by one
-    test would otherwise be refused as a duplicate by the next and would appear
-    in the next one's "installed" list. Swapping the private dict, rather than
-    clearing it, means the original is restored whatever the test did to it.
-    """
-    monkeypatch.setattr(detectors, "_REGISTERED", {})
-
-
-class FakeEntryPoint:
-    """The part of `importlib.metadata.EntryPoint` the registry uses: `name`,
-    `dist` and `load()`. `load()` is where third-party code would run, so it
-    records that it was called."""
-
-    def __init__(self, name: str, target: object, dist: str | None, loaded: list[str]) -> None:
-        self.name = name
-        self.dist = None if dist is None else SimpleNamespace(name=dist)
-        self._target = target
-        self._loaded = loaded
-
-    def load(self) -> object:
-        self._loaded.append(self.name)
-        if isinstance(self._target, BaseException):
-            raise self._target
-        return self._target
-
-
-class FakeEntryPoints:
-    """Stands in for `importlib.metadata.entry_points`.
-
-    Refuses any group but the documented one, so a registry that asked for the
-    wrong group would find nothing and a test that expects something would fail.
-    """
-
-    def __init__(self) -> None:
-        self.loaded: list[str] = []
-        self.listed = 0
-        self.fails_with: Exception | None = None
-        self._entries: list[FakeEntryPoint] = []
-
-    def add(self, name: str, target: object, dist: str | None = "some-dist") -> None:
-        self._entries.append(FakeEntryPoint(name, target, dist, self.loaded))
-
-    def __call__(self, *, group: str) -> list[FakeEntryPoint]:
-        assert group == ENTRY_POINT_GROUP, group
-        self.listed += 1
-        if self.fails_with is not None:
-            raise self.fails_with
-        return list(self._entries)
-
-
-@pytest.fixture
-def fake_entry_points(monkeypatch: pytest.MonkeyPatch) -> FakeEntryPoints:
-    fake = FakeEntryPoints()
-    # Patched on `importlib.metadata`, which is where the registry reads it from
-    # at call time: it imports it lazily, so there is no name in its own module
-    # to patch.
-    monkeypatch.setattr("importlib.metadata.entry_points", fake)
-    return fake
+# `_fresh_registry` (autouse) and `fake_entry_points` live in conftest.py, and
+# the fakes in _entry_points.py, so every test file that registers a check or
+# fakes an entry point gets the same isolation.
 
 
 def _my_check(name: str = "my-check") -> PatternGuardrail:
