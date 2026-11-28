@@ -57,6 +57,11 @@ jamjet-guardrails scan
 [docs/scanning.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/scanning.md)
 has all of them.
 
+**Run an example.**
+[examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/)
+has four short scripts: protect one call, check retrieved text, add a rule of
+your own and read the verdict. CI runs each one.
+
 ## How it fails
 
 Every check returns `allow`, `redact` or `deny`. A chain takes the most
@@ -372,6 +377,8 @@ only defaults available are one that permits every script and reports nothing,
 and one that decides for you which languages are ordinary.
 
 ```py
+from jamjet_guardrails import build
+
 guard = build("script-constraint", allowed_scripts={"Latin", "Hiragana", "Katakana", "Han"})
 ```
 

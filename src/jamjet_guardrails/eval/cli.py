@@ -263,10 +263,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         from jamjet_guardrails.scan.cli import main as scan_main
 
         return scan_main(args_in[1:])
+    # The description is where `scan` is named, above the flag list, because the
+    # flags below belong to the benchmark run and a reader who came to scan
+    # files stops at the first screen. It replaced an epilog that said the same
+    # thing at the very bottom. Text only: `scan` is dispatched above, before
+    # this parser exists, and nothing here changes what either command does.
     parser = argparse.ArgumentParser(
         prog="jamjet-guardrails",
-        epilog=(
-            "To scan files for hidden instructions instead, run `jamjet-guardrails scan --help`."
+        description=(
+            "`jamjet-guardrails scan [paths ...]` scans agent instruction files for "
+            "instructions hidden in the encoding. `jamjet-guardrails scan --help` shows its "
+            "options. Without `scan`, this command runs every check against its corpora "
+            "and gates on the recorded baselines, with the options below."
         ),
     )
     parser.add_argument("--corpora-dir", default="corpora", type=Path)

@@ -672,6 +672,26 @@ def test_the_built_wheel_carries_the_table_and_none_of_its_raw_sources(
     assert stray == [], f"the wheel ships raw tokenizer configuration: {stray}"
 
 
+def test_the_sdist_carries_every_example_and_the_wheel_carries_none(
+    built_names: tuple[list[str], list[str]],
+) -> None:
+    """The examples are in the sdist for the reason the tests are.
+
+    `tests/test_examples.py` runs them, and a suite run inside an unpacked sdist
+    has to find the scripts it runs and the output it compares them with. They
+    are not in the wheel, which is `src/jamjet_guardrails` and nothing else: an
+    installed package has no use for a folder of scripts, and `examples/` would
+    land in site-packages beside the import name.
+    """
+    sdist_names, wheel_names = built_names
+    expected = shipped("examples")
+    assert expected, "nothing tracked under examples/; this guard would prove nothing"
+    missing = [name for name in expected if name not in sdist_names]
+    assert missing == [], f"the built sdist ships no example for: {missing}"
+    stray = sorted(name for name in wheel_names if "examples" in name)
+    assert stray == [], f"the wheel ships examples: {stray}"
+
+
 # ==========================================================================
 # No credential-shaped literal anywhere reads as a live one.
 # ==========================================================================
@@ -694,8 +714,8 @@ _MARKERS = ("EXAMPLEONLY", "EXAMPLE_ONLY", "notarealtoken", "notarealkey")
 # body is real.
 _INSPECTED_UNMARKED = frozenset(
     {
-        # A sequential alphabet with a digit run behind it. The README quickstart
-        # and the two chain tests that mirror it.
+        # A sequential alphabet with a digit run behind it. The README quickstart,
+        # the two chain tests that mirror it and two of the examples.
         "sk-abcdefghijklmnopqrstuvwxyz012345",
         # The 16-character prefix a split token leaves behind, quoted in the
         # docstring of the composition-leak test as the stump `secrets` matched.

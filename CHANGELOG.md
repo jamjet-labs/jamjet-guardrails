@@ -10,6 +10,30 @@ a number that changes quietly is a number nobody can rely on.
 
 ## [Unreleased]
 
+### Added
+
+- **An `examples/` folder with four runnable scripts.** `protect_one_call.py`
+  checks a prompt before a model call and the reply after it,
+  `retrieved_text.py` checks text from a web page and a reply that carries data
+  out in a Markdown image, `your_own_rule.py` adds a rule of your own beside
+  `pii`, and `read_the_verdict.py` prints what a chain returns for an audit log.
+  Each uses only the standard library and this package and makes no network
+  call. `tests/test_examples.py` runs every script and compares its output with
+  `examples/expected/`. The folder is in the source distribution and not in the
+  wheel, and `tests/test_packaging.py` holds both.
+
+### Fixed
+
+- **A README snippet failed when pasted.** The `script-constraint` example
+  called `build` without importing it and raised `NameError`. It has its import
+  now, and `tests/test_readme.py` runs every Python block on the page in a new
+  interpreter, not only the two that print their output.
+- **The top-level `--help` now says `scan` exists.** Its description names
+  `scan [paths ...]`, says it looks for instructions hidden in agent
+  instruction files, and points to `scan --help` for its options. It used to be
+  one sentence under the benchmark flags. Behaviour and exit codes are
+  unchanged.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added

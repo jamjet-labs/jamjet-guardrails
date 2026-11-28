@@ -1,0 +1,5 @@
+page: allow
+page with a hidden instruction: deny
+  INVISIBLE_TAG_CHARS (40, 91) injection-structural
+reply with an image: deny
+  MARKDOWN_IMAGE_EXFIL (21, 109) url-exfiltration
