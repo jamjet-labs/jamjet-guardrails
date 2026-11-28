@@ -24,6 +24,8 @@ from typing import Any, cast
 import pytest
 
 import jamjet_guardrails
+from _hostile import HostileText
+from _hostile import fresh as hostile
 from jamjet_guardrails import (
     Blocked,
     Context,
@@ -507,6 +509,87 @@ def test_text_must_be_a_str(bad: object) -> None:
         assert "LISTMARKER" not in str(caught.value)
 
 
+# --- one boundary rule for text ------------------------------------------------
+
+_DATA = f"mail {EMAIL} key {KEY} {KEPT}"
+
+
+def _exact(value: object, data: str) -> None:
+    assert type(value) is str
+    assert str.__eq__(value, data)
+
+
+def test_a_str_subclass_is_checked_and_returned_as_its_exact_data_on_allow() -> None:
+    """What is checked is what comes back: the data, as a plain `str`, never the subclass."""
+    guard = Guard({"input": ["pii"], "output": ["pii"]})
+    clean = f"hello {KEPT}"
+
+    _exact(guard.input(hostile(clean)), clean)
+    _exact(guard.output(hostile(clean)), clean)
+    _exact(guard.tool_result("search", hostile(clean)), clean)
+    for result in (
+        guard.check(hostile(clean)),
+        guard.check(hostile(clean), direction="output"),
+        guard.check_tool_result("search", hostile(clean)),
+    ):
+        _exact(result.text, clean)
+        _exact(result.items[0].result.content, clean)
+    assert HostileText.calls == []
+
+
+def test_a_str_subclass_is_redacted_from_its_exact_data() -> None:
+    guard = Guard({"input": ["pii"], "output": ["pii"]})
+    redacted = f"mail [REDACTED:EMAIL] {KEPT}"
+    data = f"mail {EMAIL} {KEPT}"
+
+    _exact(guard.input(hostile(data)), redacted)
+    _exact(guard.output(hostile(data)), redacted)
+    _exact(guard.tool_result("search", hostile(data)), redacted)
+    _exact(guard.check(hostile(data), direction="output").text, redacted)
+    assert HostileText.calls == []
+
+
+def test_a_str_subclass_that_is_denied_is_denied_for_its_data() -> None:
+    guard = Guard()
+    with pytest.raises(Blocked) as caught:
+        guard.input(hostile(TAGGED))
+    assert caught.value.result.decision == "deny"
+    assert HostileText.calls == []
+    assert KEPT not in str(caught.value)
+
+
+def test_a_str_subclass_as_a_tool_name_or_as_arguments_is_read_as_its_data() -> None:
+    guard = Guard()
+    arguments = '{"q": "hello"}'
+
+    result = guard.check_tool_call(hostile("search"), hostile(arguments))
+    assert result.decision == "allow"
+    _exact(result.text, arguments)
+    _exact(guard.tool_call(hostile("search"), hostile(arguments)), arguments)
+    # A string that is not JSON is checked as it is, and handed back as a plain str.
+    _exact(guard.tool_call(hostile("search"), hostile("not json")), "not json")
+    # A name that is not a plain identifier is checked, as its data.
+    unusual = hostile("search tool")
+    assert guard.check_tool_call(unusual, hostile(arguments)).decision == "allow"
+    assert guard.check_tool_result(hostile("search tool"), hostile("hello")).decision == "allow"
+    assert HostileText.calls == []
+
+
+def test_a_denied_or_rewritten_tool_call_is_decided_on_the_data_of_a_str_subclass() -> None:
+    default = load_policy("default")
+    guard = Guard(
+        {
+            "input": {origin: list(checks) for origin, checks in default.input.items()},
+            "output": list(default.output),
+            "tool_call": list(default.tool_call),
+            "on_redact": {"tool_call": "rewrite"},
+        }
+    )
+    rewritten = guard.tool_call("search", hostile('{"q": "key ' + KEY + '"}'))
+    _exact(rewritten, '{"q": "key [REDACTED:OPENAI_KEY]"}')
+    assert HostileText.calls == []
+
+
 # --- sharing one Guard ---------------------------------------------------------
 
 
@@ -567,6 +650,11 @@ def test_using_a_guard_loads_no_network_or_event_loop_module() -> None:
         "guard = Guard()\n"
         "guard.input('hello')\n"
         "guard.output('mail bob@example.com')\n"
+        "wrapped = guard.wrap(lambda prompt: 'reply')\n"
+        "wrapped('hello')\n"
+        "async def later(prompt):\n"
+        "    return 'reply'\n"
+        "guard.wrap(later)\n"
         "try:\n"
         "    guard.input('a' + chr(0xE0041) + 'b')\n"
         "except Blocked:\n"

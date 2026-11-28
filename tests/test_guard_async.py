@@ -29,6 +29,8 @@ from typing import Any
 
 import pytest
 
+from _hostile import LEAK, HostileText
+from _hostile import fresh as hostile
 from jamjet_guardrails import (
     Blocked,
     ClassifierGuardrail,
@@ -265,7 +267,7 @@ def test_a_slow_check_does_not_block_the_event_loop() -> None:
     assert reply == "hello"
     # 0.2 s at one tick per 10 ms is about 20. The bound is a long way below
     # that, because a loaded runner stalls a thread, and a long way above the
-    # 0 or 1 a blocked loop gets (the next test).
+    # 0 a blocked loop gets (the next test).
     assert ticks >= 5
 
 
@@ -281,7 +283,22 @@ def test_the_tick_count_tells_a_blocked_loop_from_a_free_one() -> None:
 
     reply, ticks = asyncio.run(main())
     assert reply == "hello"
-    assert ticks <= 2
+    # Exactly none: nothing else can run on a loop while a sync check holds it.
+    assert ticks == 0
+
+
+def test_the_control_would_notice_a_check_moved_off_the_loop() -> None:
+    """The same shape with the call in a thread must read as a free loop, or the control is dead."""
+    guard = _slow_guard(_sleeping(0.2))
+
+    async def in_a_thread(text: str) -> str:
+        return await asyncio.to_thread(guard.input, text)
+
+    async def main() -> tuple[str, int]:
+        return await _ticks_during(in_a_thread("hello"))
+
+    _, ticks = asyncio.run(main())
+    assert ticks >= 5
 
 
 async def _ticks_during(work: Awaitable[Any]) -> tuple[Any, int]:
@@ -293,7 +310,10 @@ async def _ticks_during(work: Awaitable[Any]) -> tuple[Any, int]:
         nonlocal ticks
         while not done:
             await asyncio.sleep(0.01)
-            ticks += 1
+            # Only a tick the work was still waiting through counts. The wake-up
+            # that finds the work done is not evidence the loop was free.
+            if not done:
+                ticks += 1
 
     task = asyncio.ensure_future(ticker())
     try:
@@ -717,6 +737,276 @@ def test_wrap_refuses_a_callable_whose_first_parameter_cannot_be_found() -> None
     fn.__signature__ = 42  # type: ignore[attr-defined]  # inspect.signature refuses this
     with pytest.raises(TypeError, match="signature"):
         Guard().wrap(fn)
+
+
+# --- wrap: the argument is the exact type, never a subclass ---------------------
+
+_BASES: list[type] = [list, tuple, str]
+
+
+@pytest.mark.parametrize("base", _BASES, ids=lambda base: base.__name__)
+def test_a_decorator_in_the_body_of_a_container_subclass_refuses_self(base: type) -> None:
+    """`self` is the first parameter there, and a `list` that is empty has no message to deny.
+
+    Taken as the message list, `self` was allowed, and `fn` then ran with the
+    denied text as `prompt` and a plain `list` as `self`.
+    """
+    guard = Guard()
+    calls: list[str] = []
+
+    class Conversation(base):  # type: ignore[misc]
+        @guard.wrap
+        def ask(self, prompt: str) -> str:
+            calls.append(prompt)
+            return "reply"
+
+    with pytest.raises(TypeError) as caught:
+        Conversation().ask(TAGGED)
+    assert "Conversation" in str(caught.value)
+    assert KEPT not in str(caught.value)
+    assert calls == []
+
+
+@pytest.mark.parametrize("base", _BASES, ids=lambda base: base.__name__)
+def test_the_same_in_an_async_class_body(base: type) -> None:
+    guard = Guard()
+    calls: list[str] = []
+
+    class Conversation(base):  # type: ignore[misc]
+        @guard.wrap
+        async def ask(self, prompt: str) -> str:
+            calls.append(prompt)
+            return "reply"
+
+    with pytest.raises(TypeError, match="Conversation"):
+        asyncio.run(Conversation().ask(TAGGED))
+    assert calls == []
+
+
+@pytest.mark.parametrize("base", _BASES, ids=lambda base: base.__name__)
+def test_wrap_refuses_a_subclass_as_the_first_argument(base: type) -> None:
+    guard = Guard()
+    calls: list[Any] = []
+
+    class Sub(base):  # type: ignore[misc]
+        pass
+
+    def fn(prompt: Any) -> str:
+        calls.append(prompt)
+        return "reply"
+
+    for given in (Sub(), Sub("hello") if base is str else Sub([{"role": "user", "content": "a"}])):
+        with pytest.raises(TypeError, match="Sub"):
+            guard.wrap(fn)(given)
+        with pytest.raises(TypeError, match="Sub"):
+            asyncio.run(guard.wrap(_as_async(fn))(given))
+    assert calls == []
+
+
+def _as_async(fn: Callable[[Any], str]) -> Callable[[Any], Awaitable[str]]:
+    async def run(prompt: Any) -> str:
+        return fn(prompt)
+
+    return run
+
+
+def test_a_hostile_str_subclass_as_the_first_argument_is_refused_unread() -> None:
+    guard = Guard()
+    calls: list[Any] = []
+
+    def fn(prompt: Any) -> str:
+        calls.append(prompt)
+        return "reply"
+
+    with pytest.raises(TypeError) as caught:
+        guard.wrap(fn)(hostile(PLAIN))
+    assert calls == []
+    assert HostileText.calls == []
+    assert LEAK not in str(caught.value)
+
+
+# --- one boundary rule for text, in the twins and in the reply -----------------
+
+
+def _text_twin_calls(guard: Guard, data: str) -> list[tuple[str, Callable[[], Awaitable[Any]]]]:
+    return [
+        ("acheck", lambda: guard.acheck(hostile(data))),
+        ("acheck output", lambda: guard.acheck(hostile(data), direction="output")),
+        ("ainput", lambda: guard.ainput(hostile(data))),
+        ("aoutput", lambda: guard.aoutput(hostile(data))),
+        ("acheck_tool_result", lambda: guard.acheck_tool_result(hostile("search"), hostile(data))),
+        ("atool_result", lambda: guard.atool_result(hostile("search"), hostile(data))),
+    ]
+
+
+def test_the_twins_check_and_return_the_exact_data_of_a_str_subclass() -> None:
+    guard = _pii_guard()
+    data = f"mail {EMAIL} {KEPT}"
+    redacted = f"mail [REDACTED:EMAIL] {KEPT}"
+
+    async def main() -> list[tuple[str, Any]]:
+        out = []
+        for name, call in _text_twin_calls(guard, data):
+            out.append((name, await call()))
+        return out
+
+    seen = asyncio.run(main())
+    assert len(seen) == 6
+    for name, value in seen:
+        text = value.text if isinstance(value, GuardResult) else value
+        assert type(text) is str, name
+        assert str.__eq__(text, redacted), name
+    assert HostileText.calls == []
+
+
+def test_the_twin_of_a_tool_call_returns_the_exact_data_of_str_arguments() -> None:
+    guard = Guard()
+    arguments = '{"q": "hello"}'
+
+    async def main() -> tuple[Any, Any]:
+        return (
+            await guard.atool_call(hostile("search"), hostile(arguments)),
+            await guard.acheck_tool_call(hostile("search"), hostile(arguments)),
+        )
+
+    called, checked = asyncio.run(main())
+    assert type(called) is str
+    assert str.__eq__(called, arguments)
+    assert type(checked.text) is str
+    assert HostileText.calls == []
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_a_reply_that_is_a_str_subclass_comes_back_as_its_exact_checked_data(
+    is_async: bool,
+) -> None:
+    guard = _pii_guard()
+    redacted = f"mail [REDACTED:EMAIL] {KEPT}"
+
+    def sync_fn(prompt: str) -> str:
+        return hostile(f"mail {EMAIL} {KEPT}")
+
+    async def async_fn(prompt: str) -> str:
+        return hostile(f"mail {EMAIL} {KEPT}")
+
+    if is_async:
+        reply = asyncio.run(guard.wrap(async_fn)("hello"))
+    else:
+        reply = guard.wrap(sync_fn)("hello")
+    assert type(reply) is str
+    assert str.__eq__(reply, redacted)
+    assert HostileText.calls == []
+
+
+def test_a_reply_that_is_a_clean_str_subclass_is_returned_as_a_plain_str() -> None:
+    guard = Guard()
+    reply = guard.wrap(lambda prompt: hostile(PLAIN))("hello")
+    assert type(reply) is str
+    assert str.__eq__(reply, PLAIN)
+    assert HostileText.calls == []
+
+
+# --- wrap: which signature is bound --------------------------------------------
+
+
+def test_wrap_of_a_partial_guards_the_next_parameter_and_not_what_is_bound() -> None:
+    """What the docstring says: bound arguments, and every argument after the first one given, are unchecked."""
+    guard = _pii_guard()
+    seen: list[tuple[str, str]] = []
+
+    def ask(prompt: str, model: str) -> str:
+        seen.append((prompt, model))
+        return "reply"
+
+    bound_text = f"bound {EMAIL}"
+    wrapped = guard.wrap(functools.partial(ask, bound_text))
+    wrapped(f"mail {EMAIL}")
+    # The partial's first parameter is now `model`: it is the one checked, and
+    # the text bound into the partial reaches `ask` as it was.
+    assert seen == [(bound_text, "mail [REDACTED:EMAIL]")]
+    assert Guard().wrap(functools.partial(ask, TAGGED))("gpt") == "reply"
+    with pytest.raises(Blocked):
+        Guard().wrap(functools.partial(ask, "hello"))(TAGGED)
+
+
+def test_wrap_binds_the_signature_of_the_callable_that_is_called_not_the_one_it_wraps() -> None:
+    """A decorator that keeps `__wrapped__` but changes the arguments is bound as it is called."""
+    guard = _pii_guard()
+    seen: list[tuple[str, ...]] = []
+
+    def drop_first(function: Callable[..., str]) -> Callable[..., str]:
+        @functools.wraps(function)
+        def decorated(context: str, *args: Any, **kwargs: Any) -> str:
+            seen.append(("context", context))
+            return function(*args, **kwargs)
+
+        return decorated
+
+    @drop_first
+    def real(prompt: str) -> str:
+        seen.append(("prompt", prompt))
+        return "reply"
+
+    # `real`'s own signature is `(prompt)`, and following `__wrapped__` bound
+    # the wrong argument and refused. The callable called takes `context` first.
+    guard.wrap(real)(f"mail {EMAIL}", f"mail {EMAIL}")
+    assert seen == [("context", "mail [REDACTED:EMAIL]"), ("prompt", f"mail {EMAIL}")]
+    with pytest.raises(Blocked):
+        Guard().wrap(real)(TAGGED, "second")
+
+
+def test_wrap_of_a_decorated_function_that_takes_star_args_finds_the_first_by_position_only() -> (
+    None
+):
+    guard = Guard()
+
+    def passthrough(function: Callable[..., str]) -> Callable[..., str]:
+        @functools.wraps(function)
+        def decorated(*args: Any, **kwargs: Any) -> str:
+            return function(*args, **kwargs)
+
+        return decorated
+
+    @passthrough
+    def ask(prompt: str) -> str:
+        return "reply"
+
+    assert guard.wrap(ask)(PLAIN) == "reply"
+    with pytest.raises(Blocked):
+        guard.wrap(ask)(TAGGED)
+    # By keyword it is not found, and the call is refused rather than passed on.
+    with pytest.raises(TypeError, match="no first argument"):
+        guard.wrap(ask)(prompt=TAGGED)
+
+
+# --- wrap: errors carry no content ---------------------------------------------
+
+
+def test_a_call_that_does_not_fit_the_signature_is_refused_without_its_keywords() -> None:
+    guard = Guard()
+    calls: list[str] = []
+
+    def fn(prompt: str) -> str:
+        calls.append(prompt)
+        return "reply"
+
+    hostile_key = f"leak_{EMAIL}_{KEPT}"
+    calls_that_fail: list[Callable[[], Any]] = [
+        lambda: guard.wrap(fn)(PLAIN, **{hostile_key: 1}),
+        lambda: guard.wrap(fn)(PLAIN, "too many"),
+        lambda: asyncio.run(guard.wrap(_as_async(fn))(PLAIN, **{hostile_key: 1})),
+    ]
+    for call in calls_that_fail:
+        with pytest.raises(TypeError) as caught:
+            call()
+        message = str(caught.value)
+        assert KEPT not in message
+        assert EMAIL not in message
+        assert message.startswith("the arguments do not fit the signature of ")
+        # Nothing Python said about the call is chained to the refusal either.
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+    assert calls == []
 
 
 # --- wrap: what it keeps --------------------------------------------------------

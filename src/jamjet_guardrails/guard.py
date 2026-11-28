@@ -253,16 +253,27 @@ def _one_of(value: object, allowed: tuple[str, ...], what: str) -> str:
 
 
 def _text(value: object) -> str:
+    """The text to check, as an exact ``str``: the one boundary every text enters by.
+
+    ``str.__str__(value)`` and not ``value`` or ``str(value)``. A ``str``
+    subclass can answer ``__str__``, ``__format__``, ``__eq__``, ``__hash__`` and
+    ``__len__`` with something other than the characters it holds, and SDKs and
+    enums hand code subclasses all the time. ``str.__str__`` returns the same
+    object for an exact ``str`` and a plain copy of the data for a subclass,
+    and never runs the subclass's code. Everything after this sees an exact
+    ``str``, so the text that is checked is the text that is returned, and what
+    comes back is always an exact ``str``.
+    """
     if not isinstance(value, str):
         # Named by type only: the value is the content a caller meant to check.
         raise TypeError(f"text must be a str, not a {type(value).__name__}")
-    return value
+    return str.__str__(value)
 
 
 def _name(value: object) -> str:
     if not isinstance(value, str):
         raise TypeError(f"name must be a str, not a {type(value).__name__}")
-    return value
+    return str.__str__(value)
 
 
 def _encodable(text: str) -> bool:
@@ -305,6 +316,12 @@ class Guard:
     the exception propagates out of the call and the text is not returned.** A
     guard that cannot record its decision does not pass text through; treat
     any exception from a ``Guard`` call as a deny.
+
+    Text is read as the characters it holds: a ``str`` subclass is converted to
+    an exact ``str`` before anything looks at it, so its own ``__str__``,
+    ``__format__``, ``__eq__`` and ``__hash__`` never run, and what ``input``,
+    ``output``, ``tool_result`` and a ``str`` ``tool_call`` return is always an
+    exact ``str``, rewritten or not.
 
     A ``Guard`` holds no per-call state, so one instance can serve many
     threads at once, and the async twins rely on that: each one runs the whole
@@ -557,8 +574,11 @@ class Guard:
         self, name: str, arguments: str | Mapping[str, Any]
     ) -> tuple[GuardResult, object]:
         """The result, and the arguments to hand back: given, or the rewrite as parsed."""
-        _name(name)
-        if not isinstance(arguments, (str, Mapping)):
+        name = _name(name)
+        if isinstance(arguments, str):
+            # An exact str from here on: `tool_call` hands `arguments` back on allow.
+            arguments = str.__str__(arguments)
+        elif not isinstance(arguments, Mapping):
             raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
         items, refused = self._name_item(name, "tool_call", "model")
         decoded = decode_arguments(arguments)
@@ -586,7 +606,7 @@ class Guard:
         with origin ``tool`` unless it is a plain identifier. Never raises on a
         decision.
         """
-        _name(name)
+        name = _name(name)
         content = _text(text)
         items, refused = self._name_item(name, "input", "tool")
         found = self._item("input", "tool", content, None, None, None)
@@ -670,24 +690,38 @@ class Guard:
             @guard.wrap
             def ask(prompt: str) -> str: ...
 
-        or ``guard.wrap(ask)``, on a function or on a bound method such as
-        ``model.ask``. A decorator written inside a class body guards ``self``
-        and is refused at the first call; wrap the bound method instead.
+        or ``guard.wrap(ask)``, on a plain function or on a bound method such as
+        ``model.ask``. Do not decorate a method inside its class body: the first
+        parameter there is ``self``, which is not the text, and the call is
+        refused (every ``self`` is, whatever the class inherits from, because the
+        guarded argument must be of exactly the right type). Wrap the bound
+        method instead.
 
-        **In.** The guarded argument is ``fn``'s first parameter, found whether
-        the call passes it by position or by keyword. A ``str`` goes through
-        ``input`` (origin ``user``), a ``list`` or ``tuple`` of messages through
-        ``messages``, and ``fn`` receives the REWRITTEN value: a redacted prompt,
-        or a fresh list of messages. Every other argument reaches ``fn`` as
-        given and is not checked. Anything else as the first argument, or a call
-        that gives none (a default is not a value the guard saw), is a
-        ``TypeError`` naming the type and never the value, raised before ``fn``
-        runs, as is a call that does not fit ``fn``'s signature.
+        **In.** The guarded argument is the first parameter of ``fn`` itself,
+        found whether the call passes it by position or by keyword. It is the
+        signature of the callable that is called, so ``__wrapped__`` is not
+        followed: a decorated function whose wrapper takes ``*args, **kwargs``
+        is guarded by position only, and a first argument passed by keyword to
+        one is refused rather than missed. A ``str`` goes through ``input``
+        (origin ``user``), a ``list`` or ``tuple`` of messages through
+        ``messages``, and ``fn`` receives the REWRITTEN value: a redacted
+        prompt, or a fresh list of messages. The type must be exactly ``str``,
+        ``list`` or ``tuple``: a subclass of any of them is a ``TypeError``,
+        since its own methods are not the data that was checked. Every other
+        argument reaches ``fn`` as given and is not checked. That includes what
+        a ``functools.partial`` has already bound: a partial's signature starts
+        at its first unbound parameter, and that is the one guarded. Anything
+        else as the first argument, or a call that gives none (a default is not
+        a value the guard saw), is a ``TypeError`` naming the type and never the
+        value, raised before ``fn`` runs, as is a call that does not fit
+        ``fn``'s signature (its message names ``fn`` and nothing the caller
+        passed).
 
-        **Out.** A ``str`` returned goes through ``output`` and the rewritten
-        text is what the caller gets. Any other return, ``None`` included, is a
-        ``TypeError`` naming its type: it is not passed through unchecked. ``fn``
-        HAS ALREADY RUN by then, with whatever effects it has.
+        **Out.** A ``str`` returned, or a ``str`` subclass, goes through
+        ``output`` and the caller gets an exact ``str``: the rewritten text. Any
+        other return, ``None`` included, is a ``TypeError`` naming its type: it
+        is not passed through unchecked. ``fn`` HAS ALREADY RUN by then, with
+        whatever effects it has.
 
         ``Blocked`` from the input check propagates before ``fn`` is called, so
         a denied prompt costs no call. ``Blocked`` from the output check
@@ -718,21 +752,27 @@ class Guard:
                 "function: streaming is not supported"
             )
         try:
-            signature = inspect.signature(fn)
+            # The signature of what will be called, not of what it wraps: with
+            # `follow_wrapped` a decorator that keeps `__wrapped__` and changes
+            # the arguments would have the wrong parameter bound.
+            signature = inspect.signature(fn, follow_wrapped=False)
         except (TypeError, ValueError):
             raise TypeError(
                 f"wrap cannot read the signature of this {type_name(fn)}, so it "
                 "cannot find the first argument to check"
             ) from None
 
+        qualname = getattr(fn, "__qualname__", None)
+        label = qualname[:120] if type(qualname) is str else "the wrapped function"
+
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
             async def guarded_async(*args: Any, **kwargs: Any) -> Any:
-                bound, first, value = _bind_first(signature, args, kwargs)
-                if isinstance(value, str):
+                bound, first, value = _bind_first(signature, label, args, kwargs)
+                if type(value) is str:
                     checked: object = await self.ainput(value)
-                elif isinstance(value, (list, tuple)):
+                elif type(value) is list or type(value) is tuple:
                     checked = await self.amessages(value)
                 else:
                     raise TypeError(_first_refusal(value))
@@ -743,10 +783,10 @@ class Guard:
 
         @functools.wraps(fn)
         def guarded(*args: Any, **kwargs: Any) -> Any:
-            bound, first, value = _bind_first(signature, args, kwargs)
-            if isinstance(value, str):
+            bound, first, value = _bind_first(signature, label, args, kwargs)
+            if type(value) is str:
                 checked: object = self.input(value)
-            elif isinstance(value, (list, tuple)):
+            elif type(value) is list or type(value) is tuple:
                 checked = self.messages(value)
             else:
                 raise TypeError(_first_refusal(value))
@@ -840,15 +880,25 @@ class Guard:
 
 
 def _bind_first(
-    signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
+    signature: inspect.Signature, label: str, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> tuple[inspect.BoundArguments, inspect.Parameter, object]:
     """The call bound to ``fn``'s signature, its first parameter, and that parameter's argument.
 
     Refuses a call that does not fit the signature, and one that gives the
     first parameter nothing: with a default it would run unchecked, and with
     ``**options`` or no parameter at all there is nothing to check.
+
+    The refusal is raised after the ``except`` block and says only what the
+    developer chose, ``label``: ``bind`` words its errors with the caller's
+    keyword names, and ``**{key: ...}`` accepts any string as a key, content
+    included. Raised outside the block, nothing is chained to it either.
     """
-    bound = signature.bind(*args, **kwargs)
+    try:
+        bound: inspect.BoundArguments | None = signature.bind(*args, **kwargs)
+    except TypeError:
+        bound = None
+    if bound is None:
+        raise TypeError(f"the arguments do not fit the signature of {label}")
     first = next(iter(signature.parameters.values()), None)
     if first is None or first.kind is inspect.Parameter.VAR_KEYWORD:
         raise TypeError(_NO_FIRST)
@@ -875,8 +925,8 @@ def _with_first(
 
 def _first_refusal(value: object) -> str:
     return (
-        "the first argument of a wrapped function must be a str or a list of "
-        f"messages, not a {type_name(value)}"
+        "the first argument of a wrapped function must be exactly a str, or a list or "
+        f"tuple of messages, and a subclass of either is refused, not a {type_name(value)}"
     )
 
 
