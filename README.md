@@ -372,6 +372,8 @@ only defaults available are one that permits every script and reports nothing,
 and one that decides for you which languages are ordinary.
 
 ```py
+from jamjet_guardrails import build
+
 guard = build("script-constraint", allowed_scripts={"Latin", "Hiragana", "Katakana", "Han"})
 ```
 

@@ -26,6 +26,8 @@ import hashlib
 import io
 import json
 import re
+import subprocess
+import sys
 from importlib.metadata import metadata, requires
 from pathlib import Path
 from typing import Any, get_args
@@ -187,6 +189,72 @@ def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
             # S102 is suppressed below because executing the snippet IS the check.
             exec(compile(code, f"README.md block {index}", "exec"), namespace)  # noqa: S102
         assert buffer.getvalue() == expected, f"python block {index} prints something else"
+
+
+#: A fence is Python when its language starts with `py`: `python`, `py`, `python3`
+#: and the rest. Anything that starts that way and does not run is a failure to
+#: look at, not a block to skip.
+_PYTHON_FENCE = "py"
+
+
+def _python_blocks() -> list[tuple[int, str]]:
+    """Every Python block on the page, as (line of its opening fence, code).
+
+    Read line by line, so a fence that carries more than a language name still
+    opens a block and a block in some other language is never taken for one.
+    """
+    blocks: list[tuple[int, str]] = []
+    language: str | None = None
+    start = 0
+    body: list[str] = []
+    for number, line in enumerate(_text().splitlines(), start=1):
+        if line.startswith("```"):
+            if language is None:
+                language = line[3:].strip().split(" ")[0].lower()
+                start, body = number, []
+            else:
+                if language.startswith(_PYTHON_FENCE):
+                    blocks.append((start, "\n".join(body) + "\n"))
+                language = None
+        elif language is not None:
+            body.append(line)
+    assert language is None, "the README ends inside a code fence"
+    return blocks
+
+
+_PYTHON_BLOCKS = _python_blocks()
+
+
+def test_the_readme_python_blocks_are_all_found() -> None:
+    """A plain count of Python fences beside the parse, so a fence the parse
+    cannot read, an indented one for instance, fails here instead of going unrun."""
+    fences = re.findall(r"^[ \t]*```py", _text(), re.MULTILINE | re.IGNORECASE)
+    assert len(_PYTHON_BLOCKS) == len(fences) > 0, (
+        f"found {len(_PYTHON_BLOCKS)} Python blocks but {len(fences)} Python fences"
+    )
+
+
+@pytest.mark.parametrize(
+    "code", [code for _, code in _PYTHON_BLOCKS], ids=[f"line-{n}" for n, _ in _PYTHON_BLOCKS]
+)
+def test_every_python_block_runs_as_pasted(code: str, tmp_path: Path) -> None:
+    """A reader pastes a block into an empty file and runs it.
+
+    The test above runs the two blocks that print their output, inside this
+    process, in a namespace that already has this module's imports in reach.
+    That cannot see a block that leans on a name it never imported, which is
+    how the `script-constraint` snippet raised `NameError` on a clean install
+    while every test passed. Each block, whichever way it is fenced, runs here
+    in a new interpreter from an empty directory.
+    """
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, f"the block fails when pasted:\n{done.stderr}"
 
 
 def test_the_first_example_is_the_five_line_one_the_readme_promises() -> None:

@@ -12,6 +12,10 @@ a number that changes quietly is a number nobody can rely on.
 
 ### Fixed
 
+- **A README snippet failed when pasted.** The `script-constraint` example
+  called `build` without importing it and raised `NameError`. It has its import
+  now, and `tests/test_readme.py` runs every Python block on the page in a new
+  interpreter, not only the two that print their output.
 - **The top-level `--help` now says `scan` exists.** Its description names
   `scan [paths ...]`, says it looks for instructions hidden in agent
   instruction files, and points to `scan --help` for its options. It used to be
