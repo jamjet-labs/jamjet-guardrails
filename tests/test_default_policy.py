@@ -6,8 +6,15 @@ and the `default` policy for each origin, may each flag at most 1% of the
 failed gate changes the lists, never the bound. The measurement was taken once,
 on a network, by `benchmarks/external/run.py`, and CI cannot repeat it, so the
 tests here read the committed record and hold the policy as it is now to it.
-Each test fails in both directions: a check left in the default after it failed
-its gate, and a check taken out that had passed it.
+
+What each can and cannot catch. The `injection-phrases` test fails in both
+directions: the check left in the default after failing its gate, and the check
+taken out after passing it. The per-origin test fails when the lists shipped now
+flag more than 13 rows together, or name a check that was never measured in that
+origin. It cannot see a check removed without cause, such as
+`template-integrity` taken out of an origin's list: fewer checks flag no more
+rows. `tests/test_policy.py::test_the_default_policy_holds_the_published_lists`
+catches that, because it pins every list.
 
 The third test needs no network. It recomputes, from `corpora/`, how much of
 the text written for the checks the default policy does not run it stops.
@@ -83,7 +90,8 @@ def test_the_default_policy_flags_at_most_13_external_benign_rows_per_origin() -
 
     Every check in each origin's list must have been measured in that origin,
     so a check added to the default later fails here until it is measured, and
-    the rows its checks flagged together must be at most 13.
+    the rows its checks flagged together must be at most 13. A check removed
+    without cause passes here; the module docstring names the test that fails.
     """
     recorded = _committed()["policies"]["default"]
     default = load_policy("default")
@@ -134,6 +142,13 @@ def test_the_default_policy_flags_at_most_one_percent_of_allow_cases_in_corpora_
     read off the policy as it is, so a check that leaves the default brings its
     corpus into the pool. Every allow case is read as input text, flagged
     meaning any decision other than allow, as on the external rows.
+
+    The other reading, recorded so it is not lost: each allow case in its own
+    direction, output cases through the output list, flags 2 of the 124 cases
+    the pool held at the measurement. Both are `pii` redacting an email on
+    output, `cnf-0091` and `rules-0031`, which is what `pii` is for. This test
+    takes the input reading because the gate it stands beside is per origin and
+    `evaluate_policy` runs input lists only.
     """
     default = load_policy("default")
     used = {name for checks in default.input.values() for name in checks}

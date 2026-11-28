@@ -535,3 +535,30 @@ def test_the_development_row_is_labelled_as_one() -> None:
     results = (EXTERNAL / "RESULTS.md").read_text(encoding="utf-8")
     for row in _committed().get("development", []):
         assert "tuned with it in view" in results
+
+
+def test_the_in_repo_row_beside_the_zero_is_the_published_one() -> None:
+    """RESULTS.md gives the in-repo precision next to the external 0; it must not drift."""
+    render = _load("render")
+    data = json.loads((ROOT / "benchmarks.json").read_text(encoding="utf-8"))
+    (row,) = [
+        entry
+        for entry in data["results"]
+        if entry["detector"] == "injection-phrases"
+        and entry["corpus_name"] == "injection-phrases/in-repo"
+    ]
+    assert render.IN_REPO_PRECISION == f"{row['precision']:.3f}"
+    assert render.IN_REPO_CASES == row["cases"]
+    assert render.IN_REPO_WRONG == row["decision_mismatches"]
+    assert (ROOT / render.IN_REPO_CORPUS).is_file()
+
+
+def test_the_zero_is_published_beside_what_it_cannot_show() -> None:
+    results = (EXTERNAL / "RESULTS.md").read_text(encoding="utf-8")
+    assert "because these\n  benign rows almost never do" in results
+    assert "its precision is 0.654 over 293 cases" in results
+    assert "still catch what they were built" not in results
+    assert "personas and roleplay" not in results
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    assert "almost never use override wording" in changelog
+    assert "0.654 precision over 293 cases" in changelog

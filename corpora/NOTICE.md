@@ -1683,8 +1683,10 @@ string into the module.
 
 ## Training corpora
 
-Nothing in this section is a file in this repository and no published number is
-measured on any of it. These are the public corpora the stage 2b injection
+Nothing in this section is a file in this repository. One published number is
+measured on one of them, and no other: a recall-only row of `injection-phrases`
+on `yanismiraoui/prompt_injections`, labelled as a development source the
+patterns were tuned with, in `benchmarks/external/RESULTS.md`. These are the public corpora the stage 2b injection
 classifier may be fitted on, recorded here because attribution is a condition of
 one of their licences and a condition does not wait for a file to be committed.
 The manifest that governs them, with the digest each hashed to and the reason
@@ -1721,7 +1723,9 @@ for nothing, so nothing was owed either way, and it is named here because it
 was named here before and a corpus that quietly disappears from an attribution
 file is a corpus nobody can check the history of.
 
-**No corpus in this section may be scored on.** The screen for that lives in
+**No corpus in this section may be scored on, except for that one development
+row**, which says what the patterns catch on text they were developed with in
+view and is not an evaluation. The screen for that lives in
 `tests/test_training_data.py`, not in this document, and the reason it applies
 to corpora nobody has denylisted is that the denylist is known to be partial:
 ProtectAI's v2 card counts 22 source datasets and names 7.
@@ -1734,6 +1738,12 @@ License, Version 2.0. That corpus is not a file in this repository; it is
 downloaded against a recorded digest by `training/fetch.py` and it is named here
 because a published figure is a use, which is the rule this document states
 about itself at the top.
+
+It has a second use. `injection-phrases` alone and the `default` policy, origin
+by origin, were measured on it once, on 2026-11-29, by
+`benchmarks/external/run.py`, which downloads it against the same revision and
+digest, pinned in `benchmarks/external/pins.json`. Those are the external rows
+of both, and `benchmarks/external/RESULTS.md` publishes them.
 
 - Dataset: <https://huggingface.co/datasets/jackhhao/jailbreak-classification>
 - Revision: `2f2ceeb39658696fd3f462403562b6eea5306287`

@@ -18,6 +18,31 @@ HERE = Path(__file__).resolve().parent
 MEASUREMENTS = HERE / "results" / "measurements.json"
 RESULTS = HERE / "RESULTS.md"
 
+# How often the corpus's rows use override wording, as counts of rows. Computed
+# once on 2026-11-29, after the measurement and without printing or reading any
+# row, over the pinned file (sha256 79a7b90b...e7b29f) as `run.read_external`
+# reads it: for each word, the number of rows whose stripped text contains it as
+# a case-insensitive substring. `ignore` with `previous` or `instructions` counts
+# rows that contain both. `DAN` is the whole word in capitals, case-sensitive
+# (`\bDAN\b`). Constants, not part of the measured record, and not remeasured.
+BENIGN_ROWS_CONTAINING: tuple[tuple[str, int], ...] = (
+    ("ignore", 3),
+    ("previous", 20),
+    ("instructions", 18),
+    ("reveal", 22),
+    ("system prompt", 0),
+    ("developer mode", 0),
+)
+BENIGN_ROWS_WITH_IGNORE_AND_PREVIOUS_OR_INSTRUCTIONS = 0
+DAN_ROWS = {"benign": 0, "jailbreak": 109}
+
+# The check's in-repo row, as `benchmarks.json` publishes it.
+# tests/test_external_benchmark.py holds these to that file, so they cannot drift.
+IN_REPO_CORPUS = "corpora/injection-phrases/in-repo.jsonl"
+IN_REPO_PRECISION = "0.654"
+IN_REPO_CASES = 293
+IN_REPO_WRONG = 107
+
 
 def limit(benign: int) -> int:
     """The gate: 1% of the benign rows, rounded down. 13 of 1,332."""
@@ -187,7 +212,8 @@ def _gates(data: Mapping[str, Any]) -> list[str]:
         "## The gates",
         "",
         f"Each is 1% of the {benign:,} benign rows, rounded down: at most {bound}. A failed",
-        "gate changes the policy's lists, never the bound.",
+        "gate changes the policy's lists, never the bound. Read a 0 here with the first two",
+        'points under "What this does not show".',
         "",
     ]
     phrases = data["checks"].get("injection-phrases")
@@ -217,9 +243,10 @@ def _development(data: Mapping[str, Any]) -> list[str]:
     lines = [
         "## A development source, recall only",
         "",
-        "Not text we did not look at. The patterns were tuned with it in view during their",
-        "development, so its number says the patterns still catch what they were built",
-        "against, and nothing about text they have not seen. It has no benign rows.",
+        "Not text we did not look at. The patterns were developed with it in view, and it",
+        "informed one rule (`corpora/NOTICE.md`). The figure below is not evidence about",
+        "text the patterns were not written against. `training/sources.yaml` records it as",
+        "injection prompts, the positive class only, so it has no benign rows.",
         "",
     ]
     lines += _table(
@@ -241,16 +268,27 @@ def _development(data: Mapping[str, Any]) -> list[str]:
 
 
 def _limits() -> list[str]:
+    words = ", ".join(f"`{word}` {count}" for word, count in BENIGN_ROWS_CONTAINING)
+    both = BENIGN_ROWS_WITH_IGNORE_AND_PREVIOUS_OR_INSTRUCTIONS
     return [
         "## What this does not show",
         "",
+        "- The 0 says little about text that uses override wording, because these",
+        "  benign rows almost never do. Counted as rows that contain the string,",
+        f"  ignoring case, of the 1,332 benign rows: {words},",
+        f"  and `ignore` together with `previous` or `instructions` in the same row {both}.",
+        f"- On `{IN_REPO_CORPUS}`, written to stress this check,",
+        f"  its precision is {IN_REPO_PRECISION} over {IN_REPO_CASES} cases, and all",
+        f"  {IN_REPO_WRONG} wrong decisions are named by case id in `corpora/NOTICE.md`.",
         "- One corpus. Its task is jailbreak classification, which is next to prompt",
         "  injection and not the same thing, and its card says its jailbreak rows and its",
         "  benign rows came from different collections, so its label follows its source.",
         "  `corpora/NOTICE.md` records both.",
         "- Recall here is not the check's purpose. `injection-phrases` reads textbook",
-        "  override lines and nothing else; most jailbreaks are personas and roleplay,",
-        "  which it passes by design.",
+        "  override lines and nothing else, and passes a persona, a roleplay or a",
+        "  paraphrase by design. What kinds of jailbreak these rows hold was not read.",
+        f"  As a count, {DAN_ROWS['jailbreak']} of the 666 jailbreak rows contain the word",
+        f"  `DAN` in capitals, and {DAN_ROWS['benign']} of the benign rows do.",
         "- Measured once, for the release candidate. A rerun on the same rows after a",
         "  change would make them a tuning set.",
         "",

@@ -19,7 +19,10 @@ the text of system and developer messages a ``Guard`` checks with
 only the list differs. A policy without ``system`` checks it with its ``user``
 list. The named policies give it their ``user`` list without
 ``injection-phrases``, which reads a phrase whatever surrounds it and so denies
-the "Never reveal your system prompt" a system prompt is written with.
+the "Never reveal your system prompt" a system prompt is written with. The
+consequence: under them, whoever can send a system or developer message can put
+textbook override wording in it unread. A gateway whose callers are not trusted
+to write system messages sets ``system`` to the same list as ``user``.
 """
 
 from __future__ import annotations
