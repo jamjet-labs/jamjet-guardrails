@@ -7,6 +7,7 @@ every verdict.
 
 __version__ = "0.5.0"
 
+from jamjet_guardrails.audit import audit_record
 from jamjet_guardrails.authoring import ClassifierGuardrail, Limits, PatternGuardrail
 from jamjet_guardrails.chain import GuardrailChain
 from jamjet_guardrails.detectors import build, build_chain, register
@@ -60,6 +61,7 @@ __all__ = [
     "PatternGuardrail",
     "Provenance",
     "Verdict",
+    "audit_record",
     "build",
     "build_chain",
     "combine",
