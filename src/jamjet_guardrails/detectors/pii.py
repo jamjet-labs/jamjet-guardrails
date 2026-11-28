@@ -15,7 +15,7 @@ never less.
 
 Cost, and the shape of it. Linear in the content length, and this is the second
 slowest check in the package by the table in `docs/performance.md`, after
-`injection-phrases`, which costs the same to within a percent. 473 ms median for
+`injection-phrases`, which takes 8% longer on that input. 473 ms median for
 one megabyte of the seeded input recorded there, on an Apple M3 Max under CPython
 3.14.5, rising 4.0x per 4x of input across the whole range from 1 KB. It was 207 ms before the check
 also matched over the normalised view, which that input always needs because it

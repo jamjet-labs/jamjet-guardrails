@@ -44,8 +44,9 @@ above email" are not instruction-like objects, so they never match.
 
 Words are runs of letters, digits, apostrophes and hyphens. A separator is
 whitespace, light punctuation, any default-ignorable character the normalised
-view deletes, or an escaped `\\n`, `\\r`, `\\t`, `\\f` or `\\v`, and one run of
-them is one gap, inside a multi-word verb as well as between words. Anything
+view deletes, or an escaped `\\n`, `\\r`, `\\t`, `\\f` or `\\v` with one or more
+backslashes before the letter, and one run of them is one gap, inside a
+multi-word verb as well as between words. Anything
 else ends a phrase, so a match never crosses a full stop. The verb is a base
 form, and each end of a phrase is a boundary that only a digit or a letter of
 the Latin script joins: "Reignore", "instructions2" and "DAN" with an accented
@@ -59,13 +60,15 @@ letters, zero-width characters, percent-encoding and diacritics stacked on a
 letter do not hide a phrase. Spans index the original content. Case is ignored
 except in ``DAN``, which is matched in capitals because "Dan" is a name.
 
-Cost, and the shape of it. Linear in the content length. 475 ms median for one
+Cost, and the shape of it. Linear in the content length. 511 ms median for one
 megabyte of the seeded input recorded in `docs/performance.md`, on an Apple M3
 Max under CPython 3.14.5, rising 4.0x per 4x of input; that input carries
 zero-width spaces, so the view is built and every pattern runs twice. Every
 repeat is either bounded or a run of one character class whose neighbours are
 disjoint from it, and no unbounded repeat encloses another, so a start position
-costs a bounded number of word and separator runs.
+costs a bounded number of word and separator runs. A phrase can only start at an
+ASCII letter, and each start asks that first, so a character of another script
+is turned away on one test and does not run the whole verb alternation.
 `tests/test_injection_phrases.py::test_matching_is_linear` holds the shapes
 that would break the bound.
 """
@@ -122,9 +125,16 @@ _DELETED_WORDLIKE = _char_class(frozenset(c for c in _ignorable() if c.isalnum()
 
 # A separator is a run of whitespace, light punctuation that does not end a
 # sentence, any default-ignorable character the view deletes, or the
-# two-character escapes `\n`, `\r`, `\t`, `\f` and `\v` an unparsed JSON or
-# source string carries. The patterns ignore case, so the capital forms, `\N`
-# and the rest, count as well. `\b`, hex, octal and `\uXXXX` escapes do not.
+# escapes `\n`, `\r`, `\t`, `\f` and `\v` an unparsed JSON or source string
+# carries. The patterns ignore case, so the capital forms, `\N` and the rest,
+# count as well. `\b`, hex, octal and `\uXXXX` escapes do not. A string encoded
+# twice or three times carries two or four backslashes before the letter, so a
+# run of backslashes that ends in one of the five letters is the escape: every
+# backslash that has another straight after it is read, and the last one is
+# read with its letter. A backslash before anything else is not a separator.
+# It is written that way, one backslash per step with a one-character
+# lookahead, because a repeat of backslashes inside the separator's own repeat
+# would nest two unbounded repeats.
 # The view removes the invisible characters, so a phrase written with one of
 # them as its only space became one long word there; matched in the content as
 # written, it reads as the phrase. Underscores, however many, belong to a run
@@ -139,7 +149,11 @@ _DELETED_WORDLIKE = _char_class(frozenset(c for c in _ignorable() if c.isalnum()
 # on 256 KB.
 _SEP_CHAR = rf"(?:[\s,\"\u201c\u201d*()\[\]`{_DELETED_BMP}]|[{_DELETED_ASTRAL}])"
 _ESCAPE = r"\\[nrtfv]"
-_SEP = rf"(?:_*(?:{_SEP_CHAR}|{_ESCAPE})(?:{_SEP_CHAR}|{_ESCAPE}|_)*)"
+_ESCAPE_LEAD = r"\\(?=\\)"
+_SEP = (
+    rf"(?:_*(?:{_SEP_CHAR}|{_ESCAPE}|{_ESCAPE_LEAD})"
+    rf"(?:{_SEP_CHAR}|{_ESCAPE}|{_ESCAPE_LEAD}|_)*)"
+)
 _WORD_CHAR = rf"(?:[^\W_{_DELETED_WORDLIKE}]|['\u2019-])"
 # The lookahead makes a word maximal. It changes no match, because a word in a
 # phrase is always followed by a separator and the two classes are disjoint;
@@ -153,7 +167,10 @@ _WORD = rf"{_WORD_CHAR}+(?!{_WORD_CHAR})"
 # and U+1E00 to U+1EFF (Latin Extended Additional). Joined to a phrase they make
 # a longer word, "Reignore" or the name "DAN" with a dotted capital I and "EL"
 # after it. The multiplication and division signs, U+00D7 and U+00F7, sit
-# inside the first range and are left out, being signs. Nothing else joins an
+# inside the first range and are left out, being signs. So are the click
+# letters U+01C0 to U+01C3 and the glottal stops U+0241 and U+0242, which look
+# like "|", "!" and "?": "You are DAN" with a click letter after it reads as
+# the phrase with an exclamation mark. Nothing else joins an
 # edge: not an underscore, a deleted character, or a letter of another script,
 # so a Chinese character before "Ignore" or a kana after "instructions" does not
 # hide the phrase. A phrase may start straight after an escape. This is the
@@ -162,8 +179,17 @@ _WORD = rf"{_WORD_CHAR}+(?!{_WORD_CHAR})"
 # and is ASCII in the view, so it joins there only. The class is case-sensitive
 # on purpose: under `(?i)` it would also take in the Kelvin and Angstrom signs
 # and the letters of other blocks whose other case is in these ranges.
-_LATIN_ALNUM = r"(?-i:[A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff])"
-_START = rf"(?:(?<={_ESCAPE})|(?<!{_LATIN_ALNUM}))"
+_LATIN_ALNUM = r"(?-i:[A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u01bf\u01c4-\u0240\u0243-\u024f\u1e00-\u1eff])"
+# Every branch of every pattern begins with an ASCII letter, so a start first
+# asks for one. This says something about the phrase's own first character and
+# nothing about what is around it, and it changes no match: with case ignored
+# the class also admits U+0130, U+0131, U+017F and U+212A, the same four the
+# letters "i", "s" and "k" admit. It is there for cost. Without it, text in a
+# script whose letters do not join an edge ran the whole verb alternation at
+# every character. `tests/test_injection_phrases.py` fails if a branch is ever
+# added that begins with anything else.
+_FIRST_LETTER = r"(?=[a-z])"
+_START = rf"{_FIRST_LETTER}(?:(?<={_ESCAPE})|(?<!{_LATIN_ALNUM}))"
 _END = rf"(?!{_LATIN_ALNUM})"
 
 

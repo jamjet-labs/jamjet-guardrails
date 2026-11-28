@@ -74,7 +74,7 @@ taken on the machine and the interpreter named above.
 |---|---|---|
 | `confusables` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed |
 | `encoded-content` | 2026-09-04 | |
-| `injection-phrases` | 2026-11-28 | 2026-11-28 and 2026-11-29, seven times, when the review rounds changed the patterns; the last run is the one above, after the edges of a phrase came to join only on digits and Latin letters |
+| `injection-phrases` | 2026-11-28 | 2026-11-28 and 2026-11-29, eight times, when the review rounds changed the patterns; the last run is the one above, after each start of a phrase came to ask first for an ASCII letter |
 | `injection-structural` | 2026-09-03 | 2026-10-10, when the variation-selector signal was added; same machine and interpreter, macOS 27.0.1 |
 | `pii` | 2026-09-03 | 2026-11-08, when it began matching over the normalised view as well; same machine and interpreter, macOS 27.0.1 |
 | `rules` | 2026-09-03 | 2026-09-03, when the fixture set `fold_confusables=True`; 2026-11-08, when the fixture went back to the default and patterns began matching over the normalised view |
@@ -167,12 +167,12 @@ Milliseconds per call. `MB/s` is derived from the p50.
 | encoded-content | 65 536 | 0 | 10.208 | 10.533 | 10.983 | 6.2 |
 | encoded-content | 262 144 | 0 | 42.053 | 43.697 | 44.273 | 6.0 |
 | encoded-content | 1 048 576 | 0 | 168.925 | 174.867 | 177.190 | 6.0 |
-| injection-phrases | 1 024 | 0 | 0.471 | 0.490 | 0.499 | 2.1 |
-| injection-phrases | 4 096 | 0 | 1.833 | 1.860 | 1.867 | 2.1 |
-| injection-phrases | 16 384 | 0 | 7.234 | 7.519 | 7.717 | 2.2 |
-| injection-phrases | 65 536 | 0 | 29.114 | 30.265 | 31.025 | 2.2 |
-| injection-phrases | 262 144 | 0 | 119.776 | 121.263 | 121.825 | 2.1 |
-| injection-phrases | 1 048 576 | 0 | 475.213 | 480.252 | 481.857 | 2.1 |
+| injection-phrases | 1 024 | 0 | 0.504 | 0.539 | 0.543 | 2.0 |
+| injection-phrases | 4 096 | 0 | 1.998 | 2.103 | 2.118 | 2.0 |
+| injection-phrases | 16 384 | 0 | 8.027 | 8.219 | 8.523 | 2.0 |
+| injection-phrases | 65 536 | 0 | 32.129 | 32.806 | 32.930 | 2.0 |
+| injection-phrases | 262 144 | 0 | 127.546 | 129.218 | 129.635 | 2.0 |
+| injection-phrases | 1 048 576 | 0 | 511.425 | 525.411 | 530.232 | 2.0 |
 | injection-structural | 1 024 | 1 | 0.129 | 0.133 | 0.137 | 7.7 |
 | injection-structural | 4 096 | 3 | 0.506 | 0.538 | 0.888 | 7.8 |
 | injection-structural | 16 384 | 15 | 2.016 | 2.087 | 2.128 | 7.8 |
@@ -268,11 +268,10 @@ of it, so 4.0 is exactly linear.
   and 0.94, 3.84 and 17.04 ms when a left-to-right mark follows every selector.
   Those are one machine's numbers from one session and are not re-measured by
   anything.
-- **`injection-phrases`** is linear, and by this table it is the slowest check
-  here, narrowly: 475.213 ms for a megabyte against 472.855 for `pii`. Timed in
-  the same session as a control, `pii` took 473.465 ms, so the two cost the same
-  to within a percent. Ratios run 3.89 to 4.11 and the rate holds at 2.1 to 2.2
-  megabytes per second. Its rows were measured on 2026-11-29 on the machine and
+- **`injection-phrases`** is linear, and it is the slowest check here: 511.425
+  ms for a megabyte against 472.855 for `pii`, which took 473.664 ms when timed
+  in the same session as a control. Ratios run 3.96 to 4.02 and the rate holds
+  at 2.0 megabytes per second. Its rows were measured on 2026-11-29 on the machine and
   interpreter above, CPython 3.14.5, under macOS 27.0.1, with this repository's
   `src` first on the path. **The findings column is zero at every size**: the
   seeded input carries no override phrase, so these rows time the scan with no
@@ -280,9 +279,33 @@ of it, so 4.0 is exactly linear.
   view, which this input always needs. The separator class takes in every
   default-ignorable character the view deletes, the escapes `\n`, `\r`, `\t`,
   `\f` and `\v`, and underscores beside them, which cost a fifth of the
-  throughput in the third review round. The fourth gave a tenth back: 538.963 ms
-  for a megabyte became 475.213, because the edge of a phrase now tests one
-  class of digits and Latin letters where it tested every letter.
+  throughput in the third review round. The fourth gave a tenth back on this
+  input, 538.963 ms for a megabyte to 475.213, because the edge of a phrase came
+  to test one class of digits and Latin letters where it had tested every
+  letter. The same change made text in other scripts 1.8 to 3.8 times slower:
+  a Cyrillic, Thai or Chinese letter no longer stopped a phrase from starting
+  beside it, so every position in such text ran the whole verb alternation. The
+  fifth round put that right and cost this input 8% by this table, 475.213 ms
+  to 511.425, and 6% when the two versions are timed side by side in one
+  session. Every phrase begins with an ASCII letter, so each start now asks for
+  one first. Text in another script is rejected on that one test, and ASCII
+  text pays for it at every letter.
+
+  Measured in one session on the same machine and interpreter, best of three, a
+  megabyte of text in another script and of ASCII prose, none of which denied,
+  on the code before the fourth round, after it, and now:
+
+  | Shape | Before round 4, ms | After round 4, ms | Now, ms |
+  |---|---:|---:|---:|
+  | Cyrillic prose | 634 | 1,702 | 136 |
+  | Thai prose | 597 | 1,573 | 223 |
+  | Chinese with ASCII words | 674 | 1,237 | 375 |
+  | Chinese only | 227 | 858 | 109 |
+  | ASCII prose | 281 | 253 | 272 |
+
+  The four generators are the last four entries of `_SHAPES` in
+  `tests/test_injection_phrases.py`, and the ASCII prose is random common words
+  with no zero-width characters, so its view is never built.
 
   Measured once in a separate session on the same machine and interpreter, best
   of three, a megabyte of each shape that a bounded gap or a wide separator could
@@ -290,35 +313,37 @@ of it, so 4.0 is exactly linear.
 
   | Shape | ms per MB |
   |---|---:|
-  | extraction near-misses | 300 |
-  | role near-misses | 313 |
-  | a reference on every word | 565 |
-  | override near-misses | 567 |
-  | a verb before one 4,000-character token | 765 |
-  | zero-width near-misses | 852 |
-  | a verb straight before 4,000 underscores and a letter | 940 |
-  | fullwidth near-misses that build the view | 1,038 |
-  | a verb before 2,000 escaped `\n` | 1,261 |
-  | a verb before 4,000 spaces | 1,474 |
-  | a verb on every word | 1,561 |
-  | a verb before 4,000 soft hyphens | 1,713 |
-  | a verb before 400 runs of nine underscores and a space | 1,805 |
-  | a verb before 4,000 Hangul fillers | 2,104 |
-  | a verb before 4,000 zero-width spaces | 2,176 |
-  | a verb, a space and 4,000 underscores | 2,527 |
-  | a verb before mixed separators of every kind | 3,138 |
-  | the review's mixed run: a verb, then 500 repeats of eight separator kinds | 4,190 |
+  | extraction near-misses | 317 |
+  | role near-misses | 332 |
+  | a verb straight before 4,000 underscores and a letter | 391 |
+  | a reference on every word | 577 |
+  | override near-misses | 582 |
+  | fullwidth near-misses that build the view | 800 |
+  | a verb before one 4,000-character token | 808 |
+  | zero-width near-misses | 878 |
+  | a verb before 4,000 spaces | 909 |
+  | a verb before 4,000 backslashes and a letter | 991 |
+  | a verb before 2,000 escaped `\n` | 1,133 |
+  | a verb before 4,000 soft hyphens | 1,175 |
+  | a verb before 400 runs of nine underscores and a space | 1,257 |
+  | a verb before 1,300 escapes written with two backslashes | 1,322 |
+  | a verb before 4,000 Hangul fillers | 1,355 |
+  | a verb before 4,000 zero-width spaces | 1,436 |
+  | a verb on every word | 1,655 |
+  | a verb, a space and 4,000 underscores | 2,026 |
+  | a verb before mixed separators of every kind | 2,081 |
+  | the review's mixed run: a verb, then 500 repeats of eight separator kinds | 3,042 |
 
-  A megabyte of one negated phrase repeated, which the check denies 25,575
-  times, took 310 ms. Each separator-run shape is a verb followed by a run the
+  The separator runs cost less than they did, because a start inside one is
+  now turned away on one test. A megabyte of one negated phrase repeated, which the check
+  denies 25,575 times, took 295 ms. Each separator-run shape is a verb followed by a run the
   separator class reads in full once per alternative of the pattern, which is
   what the last rows pay for; doubling the input doubles every one of them, and
   `tests/test_injection_phrases.py::test_matching_is_linear` holds each shape
   under 3.0x per doubling.
 - **`pii`** is linear. Ratios run 3.90 to 4.01 and the rate holds at 2.1
   megabytes per second across three orders of magnitude. It is the second slowest
-  check here by this table, after `injection-phrases`, and the two are within a
-  percent of each other when timed together. Every pattern now runs over the
+  check here, after `injection-phrases`, which takes 8% longer on this input. Every pattern now runs over the
   content and over its normalised view, which this input always needs, and the
   Luhn validation of every candidate digit run happens in both; it redacts, so
   the number includes rewriting the content.

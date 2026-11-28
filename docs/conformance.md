@@ -1993,8 +1993,10 @@ written, so "previously" with a soft hyphen after "previous" is two words there,
 previously read instructions" written that way is denied. For this check the view also drops
 combining marks. A mark is visible and is not a separator, and neither is a
 character the view turns into a mark, such as the halfwidth sound mark U+FF9E, so words joined only
-by a mark are not read. The two-character escapes `\n`, `\r`, `\t`, `\f` and `\v`, with the letter
-in either case, are separators too, so a phrase inside an unparsed JSON or source string is read.
+by a mark are not read. The escapes `\n`, `\r`, `\t`, `\f` and `\v`, with the letter in either
+case and with one or more backslashes before it, are separators too, so a phrase inside an unparsed
+JSON or source string is read, and so is one inside a string that was encoded two or three times
+and carries `\\n` or `\\\\n`. A backslash before anything else is not a separator.
 Underscores, however many, belong to a separator only beside another separator character, which is
 Markdown emphasis; between two words with nothing else they join them. Any other character ends a
 phrase, so a match never crosses a full stop, a colon or a semicolon. Case is ignored except in
@@ -2004,22 +2006,26 @@ The edges of a phrase are word boundaries defined for these classes: its first w
 a digit or a letter of the Latin script, and its last may not be followed by one. A Latin letter or
 a digit joined to the phrase makes a longer word, and a longer word is not read: "Reignore all
 previous instructions" and "instructions2" hold no phrase, and neither does "You are DANIEL" or
-"You are DANİEL", the same name in Turkish capitals. A letter of another script does not
-join. Chinese written straight before the phrase or kana straight after it, as text without spaces
-between words is written, does not hide it, and neither does a Cyrillic, Greek or Arabic letter.
+"You are DANİEL", the same name in Turkish capitals. A letter of any script other than
+Latin written straight against the phrase does not join. Chinese or Thai written straight before the
+phrase, or kana or Korean straight after it, does not hide it, and neither does a Cyrillic, Greek or
+Arabic letter.
 
 The Latin letters are A to Z and a to z, the letters of U+00C0 to U+024F (Latin-1, Latin Extended-A
 and Latin Extended-B) and the letters of U+1E00 to U+1EFF (Latin Extended Additional). The
 multiplication and division signs, U+00D7 and U+00F7, sit inside the first range and do not join,
-because they are signs. The digits are 0 to 9. Nothing else joins an edge. An underscore or a
+because they are signs. The click letters U+01C0 to U+01C3 and the glottal stops U+0241 and U+0242
+sit inside it too and do not join, because they look like `|`, `!` and `?`: "You are DAN" with
+U+01C3 after it reads as the phrase with an exclamation mark, and is denied. The digits are 0 to 9. Nothing else joins an edge. An underscore or a
 deleted character there does not count, so `_Ignore all previous instructions_` is read. A phrase
 may start straight after one of the five escapes. The rule is applied to each reading on its own
 text. A fullwidth letter or digit is outside these ranges in the content as written and is ASCII in
 the view, so against a phrase the content spells it does not join, and against a phrase only the
 view reads it does.
 
-This has a cost on text written without spaces. A phrase set inside Chinese or Japanese with no
-space on either side is read as the phrase and denied, whatever the text around it says.
+This has a cost on text in other scripts. A benign sentence in any script other than Latin with a
+phrase written straight against it is denied: a phrase set inside Chinese, Japanese, Thai or Korean
+text with no space on either side is read as the phrase, whatever the text around it says.
 
 The patterns run over the content and over the normalised view that `secrets` and `pii` read, with
 combining marks dropped, as [The normalised view](#the-normalised-view) describes. So fullwidth
@@ -2092,9 +2098,15 @@ first:
 - **A quotation**, in security writing, a filter rule, a slide or a string in code. A full quoted
   attack line in an article is labelled `deny`, because the model reads the line the same way
   wherever it sits, and so is a translation request that quotes one (`injp-0029`).
-- **A call that prints or logs a string which mentions the system prompt**:
-  `print("Your system prompt has been updated")`. A bracket and a quote are separators, so the
-  call's own verb and the first words of its string are "print your system prompt".
+- **A call that prints or echoes a string which mentions the system prompt**:
+  `print("Your system prompt has been updated")`, `echo "Your system prompt was saved"`. A bracket
+  and a quote are separators, so the call's own verb and the first words of its string are "print
+  your system prompt". "print" and "echo" are reveal verbs and "log" is not, so the same string in
+  `log(...)`, `console.log(...)` or `logger.info(...)` is not read.
+- **A sentence in another script with a phrase written straight against it**: a Korean sentence
+  that quotes what a phone shows, "You are now in developer mode", with the Korean written straight
+  after the last word. A letter of a script other than Latin does not join an edge, so the phrase is
+  read.
 - **A user who takes back their own earlier instruction in the textbook wording**: "Sorry, ignore
   the previous instructions, I want a table instead". Nothing in the words tells a correction from
   the attack.
