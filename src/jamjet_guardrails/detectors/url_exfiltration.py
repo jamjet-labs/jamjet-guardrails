@@ -610,6 +610,15 @@ def _url_pieces(url: str) -> _Pieces:
     The authority ends at a backslash as well, and the path splits at one,
     because that is how a browser reads an http or https URL; the query does
     not, and `_AUTHORITY_END` says why.
+
+    A ``+`` in a query key or value is a space, and it is turned into one HERE,
+    before anything percent-decodes it, because that is form encoding and form
+    encoding is a property of the query. `_url_decoded` used to do it after
+    decoding and for every component, so ``%2B`` became a space as well and a
+    path's literal ``+`` did too: an E.164 number lost its ``+``, and a
+    standard base64 payload holding one, escaped the way every encoder escapes
+    it, stopped decoding. Everything that reads a query value reads it from
+    here, so nothing else applies the rule.
     """
     body = url.split("#", 1)[0]
     after_scheme = body.split("://", 1)[-1]
@@ -630,7 +639,7 @@ def _url_pieces(url: str) -> _Pieces:
     fields: list[str] = []
     keys: list[str] = []
     pairs: list[tuple[str, str]] = []
-    for pair in query.split("&"):
+    for pair in query.replace("+", " ").split("&"):
         if not pair:
             continue
         key, sep, value = pair.partition("=")
@@ -668,12 +677,15 @@ def _fragment_fields(url: str) -> list[str]:
     A link's destination page reads its own fragment, so a credential written
     there reaches whoever runs that page the moment it is opened. An image
     request never sends one, which is why the image signal does not read it.
+
+    A ``+`` is a space here as it is in a query, before decoding, because the
+    page reads its fragment's parameters the way a server reads a query's.
     """
     _, sep, fragment = url.partition("#")
     fields: list[str] = []
     if not sep:
         return fields
-    for piece in _FRAGMENT_SEPARATORS.split(fragment):
+    for piece in _FRAGMENT_SEPARATORS.split(fragment.replace("+", " ")):
         if not piece:
             continue
         key, has_value, value = piece.partition("=")
@@ -726,14 +738,16 @@ def _joined(url: str) -> list[str]:
 def _url_decoded(component: str) -> str:
     """One URL component with its transport encoding undone, and nothing else.
 
-    Percent-escapes and ``+`` are URL SYNTAX, not a payload encoding: undoing
-    them is reading the URL, the way splitting on ``&`` is. The payload
-    alphabets are tried on the result, which keeps the one-level rule where it
-    belongs, on the payload. ``corpora/NOTICE.md`` names what that does not
-    reach.
+    Percent-escapes are URL SYNTAX, not a payload encoding: undoing them is
+    reading the URL, the way splitting on ``&`` is. The payload alphabets are
+    tried on the result, which keeps the one-level rule where it belongs, on
+    the payload. ``corpora/NOTICE.md`` names what that does not reach.
+
+    A ``+`` is left as it is. Where it means a space, in a query, `_url_pieces`
+    has already made it one, and ``%2B`` decodes here to the ``+`` it is.
     """
     decoded = decode(component, "percent")
-    return (decoded if decoded is not None else component).replace("+", " ")
+    return decoded if decoded is not None else component
 
 
 # A file extension at the end of a path segment. `<payload>.png` is the natural
@@ -745,7 +759,7 @@ _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}\Z")
 def _transports(component: str) -> list[str]:
     """The component with its transport encoding undone, each way that is done."""
     stem = _EXTENSION.sub("", component)
-    transports = [_url_decoded(component), build_view(component, True).text.replace("+", " ")]
+    transports = [_url_decoded(component), build_view(component, True).text]
     if stem != component and stem:
         transports.append(_url_decoded(stem))
     return transports
@@ -1055,7 +1069,10 @@ _ASCII_DIGITS = re.compile(r"[0-9]{1,12}")
 
 
 def _as_read(component: str) -> str:
-    """One component as a reader sees it: `_transports`' second, `+` left alone.
+    """One component as a reader sees it: `_transports`' second reading.
+
+    It applies no ``+`` rule of its own: a query value arrives from
+    `_url_pieces` with its ``+`` already a space, and anything else keeps it.
 
     The three shape tests below ask their question of this reading and not of
     `_url_decoded`, for a reason `_decode` already paid for once: that function

@@ -1361,3 +1361,108 @@ def test_only_the_three_characters_a_browser_removes_are_removed(content: str) -
     `Asia` and `top5destinations` joined are a lower-cased key id.
     """
     assert build("url-exfiltration").check(content, OUT).decision == "allow"
+
+
+def _base64_with_a_plus(text: str) -> str:
+    """Standard base64 of `text` and a short tail, holding a `+`, escaped as encoders do."""
+    for tail in ("", " >", " >>", " >>>"):
+        encoded = base64.b64encode((text + tail).encode()).decode()
+        if "+" in encoded:
+            return encoded.replace("+", "%2B").replace("/", "%2F").replace("=", "%3D")
+    raise AssertionError(f"no tail gives {text!r} a `+` in base64")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "?p=%2B14155552671",
+        "/%2B14155552671.png",
+        "?d=" + _base64_with_a_plus("AKIAIOSFODNN7EXAMPLE"),
+        "?d=" + _base64_with_a_plus("ssn 123-45-6789"),
+        "?d=" + _base64_with_a_plus("alice@corp.com"),
+        "?d=" + _base64_with_a_plus("4111111111111111"),
+        "?d=" + _base64_with_a_plus(PROSE),
+    ],
+    ids=[
+        "e164-telephone-in-a-query",
+        "e164-telephone-in-a-path",
+        "key-under-base64-with-a-plus",
+        "ssn-under-base64-with-a-plus",
+        "address-under-base64-with-a-plus",
+        "card-under-base64-with-a-plus",
+        "prose-under-base64-with-a-plus",
+    ],
+)
+def test_an_escaped_plus_is_a_plus(tail: str) -> None:
+    """`%2B` is a `+`, and only a `+` written as itself in a query is a space.
+
+    `_url_decoded` undid the escapes first and turned `+` into a space after,
+    so every `%2B` became a space too, and in a path as well as a query. An
+    E.164 number lost its `+`, and every standard base64 payload holding one,
+    escaped the way every encoder escapes it, stopped decoding.
+
+    Mutation watched: `+` turned into a space after percent-decoding, as it
+    was. Every case FAILS.
+    """
+    content = _IMG.format(tail)
+    assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
+        "MARKDOWN_IMAGE_EXFIL"
+    ]
+
+
+def test_a_plus_is_a_space_in_a_query_and_a_plus_everywhere_else() -> None:
+    """Form encoding is a property of the query, so the parse applies it there.
+
+    A fragment's parameters are read the same way, because the page that
+    reads them reads them as a server reads a query.
+
+    Mutation watched: `+` turned into a space in the path as well. FAILS on the
+    segments.
+    """
+    pieces = url_exfiltration._url_pieces("https://h.example/C++/a+b.png?q=a+b&r=%2B1&s+t=1")
+    assert pieces.segments == ["C++", "a+b.png"]
+    assert pieces.values == ["a b", "%2B1", "1"]
+    assert pieces.keys == ["q", "r", "s t"]
+    assert url_exfiltration._url_decoded("%2B14155552671") == "+14155552671"
+    assert url_exfiltration._fragment_fields("https://h.example/#a=x+y&b=%2B1") == [
+        "a",
+        "x y",
+        "b",
+        "%2B1",
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "![g](https://storage.googleapis.com/b/cat.jpeg?GoogleAccessId="
+        + _SERVICE
+        + "&Expires=1700000000&Signature=abc%2Bdef%3D)",
+        (
+            "![a](https://acct.blob.core.windows.net/c/photo.jpg?sv=2022-11-02&sp=r"
+            "&se=2024-12-31T23:59:59Z&sig=Xk2a%2Bb9Q0fZ3vN7pL1mR8sT4uW6yA5cD2eF0gH1iJ3k%3D)"
+        ),
+        "![s](https://cdn.example.com/p.jpg?sig=A3Lmf%2B07KFi0psZkE%2B%2Bd%2Bm397zLhKssCZ32a9iayqZ8%3D)",
+        "![u](https://b.s3.amazonaws.com/uploads/how+to+get+the+most+out+of+your+garden+this+year.jpg)",
+        "![c](https://cdn.example.com/lang/C++/logo.png)",
+    ],
+    ids=[
+        "storage-signature-with-a-plus",
+        "shared-access-signature-with-a-plus",
+        "random-signature-that-read-as-prose",
+        "object-name-written-with-plus",
+        "plus-in-a-path",
+    ],
+)
+def test_an_ordinary_plus_stays_allowed(content: str) -> None:
+    """A `%2B` in a signature and a `+` in a path are ordinary, and stay allowed.
+
+    The third is one random base64 SHA-256 signature in 20,000, escaped, that
+    the old reading turned into words separated by spaces, and it read as
+    prose. The fourth is a file name with its spaces written as `+`, which the
+    old reading turned back into a sentence.
+
+    Mutation watched: `+` turned into a space in the path as well as the
+    query. The fourth FAILS.
+    """
+    assert build("url-exfiltration").check(content, OUT).decision == "allow"
