@@ -1177,8 +1177,9 @@ def _signed(value: str, signer: str | None, one_address: bool) -> list[str] | No
 
     What it does NOT excuse, each of which still fires: a bare key id as a
     value (the older S3 form, `AWSAccessKeyId=` beside `Signature=`, is nothing
-    but that and two names), an address under any other name or without the
-    other two parameters, a second distinct address in either shape, a JWT in
+    but that and two names), an address other than the signer's under any
+    other name, an address without the other two parameters, a second
+    distinct address in either shape, a JWT in
     a path segment, in a fragment or beside anything else in its value, and
     any of these under an encoding.
     """

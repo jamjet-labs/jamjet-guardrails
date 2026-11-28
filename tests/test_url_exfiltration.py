@@ -1274,8 +1274,10 @@ def test_a_backslash_ends_the_authority_and_a_segment_as_it_does_in_a_browser(
     payload became one host label, and a label is never held to the prose test:
     each of these was allowed where the same URL written with `/` was denied.
 
-    Mutations watched. `\\\\` taken out of `_AUTHORITY_END`: the first four
-    FAIL. The path split on `/` alone: the last FAILS.
+    Mutations watched. `\\` taken out of `_AUTHORITY_END`: the first four
+    FAIL. The path split on `/` alone: the two keys and the last FAIL, and the
+    two sentences do not, because a percent-encoded sentence is no run of any
+    alphabet and stays one segment either way.
     """
     assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
         "MARKDOWN_IMAGE_EXFIL"
@@ -1285,7 +1287,9 @@ def test_a_backslash_ends_the_authority_and_a_segment_as_it_does_in_a_browser(
 def test_a_backslash_splits_the_authority_and_the_path_and_never_the_query() -> None:
     """The query is where a backslash is a literal, and a Windows path is a value.
 
-    Mutation watched: the query split at `\\\\` as well. FAILS on the values.
+    Mutations watched. The query split at `\\` as well: FAILS on the values.
+    `\\` taken out of `_AUTHORITY_END`, or the path split on `/` alone: FAILS
+    on the labels or the segments.
     """
     pieces = url_exfiltration._url_pieces("https://h.example\\a\\b.png?p=C:\\x\\y&q=\\frac#f\\g")
     assert pieces.labels == ["h", "example"]
@@ -1303,6 +1307,10 @@ def test_a_backslash_splits_the_authority_and_the_path_and_never_the_query() -> 
     ids=["windows-path-in-a-value", "escaped-backslash-in-a-value", "backslash-path"],
 )
 def test_an_ordinary_backslash_stays_allowed(content: str) -> None:
+    """No mutation tried above denies these three. They are here as the
+    statement of what an ordinary backslash is, and the parse test above is
+    what fails when the query is split at one.
+    """
     assert build("url-exfiltration").check(content, OUT).decision == "allow"
 
 
@@ -1357,8 +1365,10 @@ def test_a_tab_or_newline_the_browser_removes_does_not_hide_a_payload(content: s
 def test_only_the_three_characters_a_browser_removes_are_removed(content: str) -> None:
     """Tab, LF and CR, and not a space: a browser sends a space, as `%20`.
 
-    Mutation watched: `_URL_STRIPPED` widened to `\\s`. The first FAILS, because
-    `Asia` and `top5destinations` joined are a lower-cased key id.
+    Mutation watched: `_URL_STRIPPED` widened to take the space as well. The
+    first FAILS, because `Asia` and `top5destinations` joined are a lower-cased
+    key id. The second passes under every mutation tried and is here as the
+    statement of what an ordinary wrapped attribute is.
     """
     assert build("url-exfiltration").check(content, OUT).decision == "allow"
 
@@ -1401,8 +1411,10 @@ def test_an_escaped_plus_is_a_plus(tail: str) -> None:
     E.164 number lost its `+`, and every standard base64 payload holding one,
     escaped the way every encoder escapes it, stopped decoding.
 
-    Mutation watched: `+` turned into a space after percent-decoding, as it
-    was. Every case FAILS.
+    Mutation watched: the old rule put back, `+` turned into a space after
+    percent-decoding in both readings and not by the parse. Every case FAILS.
+    Restoring it in `_url_decoded` alone fails none of them, because the
+    reader's reading then decodes `%2B` correctly on its own.
     """
     content = _IMG.format(tail)
     assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
@@ -1416,8 +1428,8 @@ def test_a_plus_is_a_space_in_a_query_and_a_plus_everywhere_else() -> None:
     A fragment's parameters are read the same way, because the page that
     reads them reads them as a server reads a query.
 
-    Mutation watched: `+` turned into a space in the path as well. FAILS on the
-    segments.
+    Mutations watched. `+` turned into a space in the path as well: FAILS on
+    the segments. The old rule put back: FAILS on the values and on the escape.
     """
     pieces = url_exfiltration._url_pieces("https://h.example/C++/a+b.png?q=a+b&r=%2B1&s+t=1")
     assert pieces.segments == ["C++", "a+b.png"]
@@ -1462,8 +1474,10 @@ def test_an_ordinary_plus_stays_allowed(content: str) -> None:
     prose. The fourth is a file name with its spaces written as `+`, which the
     old reading turned back into a sentence.
 
-    Mutation watched: `+` turned into a space in the path as well as the
-    query. The fourth FAILS.
+    Mutations watched. `+` turned into a space in the path as well as the
+    query: the fourth FAILS. `+` turned into a space after percent-decoding, in
+    `_url_decoded`: the third and fourth FAIL. The first, second and fifth pass
+    under both and are here as the statement of what an ordinary `+` is.
     """
     assert build("url-exfiltration").check(content, OUT).decision == "allow"
 
@@ -1515,7 +1529,8 @@ def test_a_split_this_check_does_not_join_is_a_miss_it_names(tail: str) -> None:
     removed from every value, and a split across the path and the query a join
     of two different kinds of part. Neither is done, `docs/conformance.md` and
     `corpora/NOTICE.md` say so, and the corpus carries the first and the last as
-    labelled denies. If one starts to fire, take it off those lists.
+    labelled denies. If one starts to fire, take it off those lists. No
+    mutation was run against these; they fail when a change reads them.
     """
     content = _IMG.format(tail)
     assert list(build("url-exfiltration").check(content, OUT).findings) == []
@@ -1578,8 +1593,9 @@ def test_one_address_written_more_than_once_is_still_one(tail: str) -> None:
     repeated as another query value is read as the signer and passes. In the
     path, the userinfo or the host it is not excused and fires.
 
-    Mutation watched: addresses counted as written rather than through
-    `_as_read`. The last FAILS.
+    Mutations watched. Addresses counted as written rather than through
+    `_as_read`: the last FAILS. Excused values counted rather than distinct
+    addresses: all three FAIL.
     """
     content = _IMG.format(tail)
     assert list(build("url-exfiltration").check(content, OUT).findings) == []

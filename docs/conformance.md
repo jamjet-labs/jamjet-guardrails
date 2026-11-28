@@ -1254,8 +1254,9 @@ the path, the userinfo or the host it is not excused and fires. And a stolen JWT
 payload hold no personal data, credential or sentence. `secrets` redacts the key id and the JWT and
 `pii` the address wherever they stand, so a chain that runs them loses none of the three.
 
-What is not excused and still fires: a bare key id as a value, an address under another name or
-without the other two parameters, a second distinct address in either shape, a JWT in a path segment
+What is not excused and still fires: a bare key id as a value, an address other than the signer's
+under another name, an address without the other two parameters, a second distinct address in either
+shape, a JWT in a path segment
 or a fragment or beside anything else in its value, and anything in a part: an address in a token's
 payload, a key in a scope's region field.
 
