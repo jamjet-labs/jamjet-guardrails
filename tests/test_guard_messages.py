@@ -350,6 +350,39 @@ def test_a_redaction_in_a_tool_result_part_is_written_back() -> None:
     assert conversation[0]["content"][0]["content"] == f"owner {EMAIL}"
 
 
+def test_a_bare_string_inside_a_tool_result_is_rewritten_at_its_own_place() -> None:
+    """Reported under the tool result's index, written back at its own."""
+    guard = Guard({"input": ["pii"], "output": ["pii"]})
+    conversation: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"type": "tool_result", "content": ["plain", f"cc {EMAIL}"]}]}
+    ]
+    result = guard.check_messages(conversation)
+    assert _where(result) == [(0, 0, "user", "input", "tool"), (0, 0, "user", "input", "tool")]
+    assert [item.result.verdicts[0].saw for item in result.items] == [
+        saw("plain"),
+        saw(f"cc {EMAIL}"),
+    ]
+    assert result.messages is not None
+    assert result.messages[0]["content"][0]["content"] == ["plain", "cc [REDACTED:EMAIL]"]
+    assert conversation[0]["content"][0]["content"] == ["plain", f"cc {EMAIL}"]
+
+
+def test_text_carried_on_a_tool_use_or_tool_result_part_is_checked() -> None:
+    guard = Guard()
+    conversation: list[dict[str, Any]] = [
+        {"role": "assistant", "content": [{"type": "tool_use", "input": {}, "text": TAGGED}]},
+        {"role": "user", "content": [{"type": "tool_result", "content": "ok", "text": TAGGED}]},
+    ]
+    result = guard.check_messages(conversation)
+    assert _where(result) == [
+        (0, 0, "assistant", "tool_call", "model"),
+        (0, 0, "assistant", "input", "model"),
+        (1, 0, "user", "input", "tool"),
+        (1, 0, "user", "input", "user"),
+    ]
+    assert [item.result.decision for item in result.items] == ["allow", "deny", "allow", "deny"]
+
+
 # --- refused ---------------------------------------------------------------------
 
 
@@ -598,6 +631,12 @@ def test_tool_arguments_have_json_escapes_undone_before_checking() -> None:
         "not json \\udb40\\udc69",
     ]
     assert {(direction, origin) for direction, origin, _ in seen} == {("output", "model")}
+
+    # A literal newline inside a JSON string is still JSON here, so it does not
+    # send the escaped characters past the checks as a raw string.
+    with_newline = '{"query": "line one\nline two ' + json.dumps(HIDDEN)[1:-1] + '"}'
+    assert "\n" in with_newline and HIDDEN not in with_newline
+    assert Guard().check_tool_call("search", with_newline).decision == "deny"
 
     default = Guard()
     for arguments in (ESCAPED_ARGUMENTS, {"query": TAGGED}):
@@ -945,10 +984,11 @@ def _parts(draw: st.DrawFn, expect: _Expect) -> list[Any]:
             parts.append({"type": "tool_result", "content": words})
             expect.text(part, words, at="tool")
         elif kind == "nested":
-            inner = [{"type": "text", "text": words}, {"type": "image", "source": {}}]
+            inner = [{"type": "text", "text": words}, {"type": "image", "source": {}}, words]
             parts.append({"type": "tool_result", "content": inner})
             expect.text(part, words, at="tool")
             expect.skipped(part, "image")
+            expect.text(part, words, at="tool")
         else:
             parts.append({"type": "tool_use", "input": {"q": words}})
             expect.arguments(part, words)

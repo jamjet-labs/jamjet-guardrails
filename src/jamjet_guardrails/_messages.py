@@ -102,7 +102,10 @@ _NOT_JSON = object()
 def _parse(text: str) -> object:
     """The JSON value of ``text``, ``_NOT_JSON`` for a syntax error, or a ``Refusal``."""
     try:
-        return json.loads(text, object_pairs_hook=_refuse_repeated_keys)
+        # `strict=False` reads a literal newline or tab inside a string, which a
+        # model can write. Strict, that is a syntax error, and the raw string
+        # would be checked with every escape in it undone.
+        return json.loads(text, object_pairs_hook=_refuse_repeated_keys, strict=False)
     except _RepeatedKey:
         return Refusal("arguments name one key twice")
     except json.JSONDecodeError:
@@ -335,23 +338,36 @@ class _Message:
         if kind in ("tool_result", "tool_use"):
             if nested:
                 self._refuse(part, f"{kind} inside a tool_result")
-            elif kind == "tool_result":
+                return
+            if kind == "tool_result":
                 self._tool_result(part, value)
             else:
                 self._arguments(part, value, "input", "tool_use input is")
+            # Its own `text`, if it carries one, is text like any other part's.
+            self._carried_text(part, value, origin, kind)
             return
+        if self._carried_text(part, value, origin, kind):
+            return
+        if kind is not None:
+            self._skip(part, kind)
+        else:
+            self._skip(
+                part, "part of an unnamed type" if isinstance(given, str) else "untyped part"
+            )
+
+    def _carried_text(
+        self, part: int, value: dict[Any, Any], origin: Origin, kind: str | None
+    ) -> bool:
+        """Check a part's ``text``, whatever its type. False if it carries none."""
         text = value.get("text")
         if type(text) is str:
             # Any type, listed or not: a part does not get a pass for text it carries.
             self._text(part, value, "text", origin)
         elif kind in _TEXT_TYPES or isinstance(text, str):
             self._refuse(part, f"text part whose text is a {type_name(text)}")
-        elif kind is not None:
-            self._skip(part, kind)
         else:
-            self._skip(
-                part, "part of an unnamed type" if isinstance(given, str) else "untyped part"
-            )
+            return False
+        return True
 
     def _tool_result(self, part: int, value: dict[Any, Any]) -> None:
         content = value.get("content")
