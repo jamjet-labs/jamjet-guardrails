@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import json
 import re
 import time
 from collections.abc import Callable
@@ -851,20 +852,29 @@ def test_one_word_per_path_segment_is_a_disclosed_miss() -> None:
 # Review round: false positives on signed and hashed URLs, and the bypasses.
 # ==========================================================================
 
-_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0aHVtYiIsImV4cCI6MTcwMDAwMDAwMH0.c2lnbmF0dXJlc2lnbmF0dXJlc2ln"
+_JWT = (
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0aHVtYiIsImV4cCI6MTcwMDAwMDAwMH0.c2lnbmF0dXJlc2lnbmF0dXJlc2ln"
+)
 
 
 @pytest.mark.parametrize(
     "content",
     [
         f"![t](https://image.mux.example/abc/thumbnail.png?token={_JWT})",
-        "![g](https://storage.googleapis.com/b/o.png?GoogleAccessId=svc@proj.iam.gserviceaccount.com"
-        "&Expires=1700000000&Signature=bm90YXNpZ25hdHVyZQ%3D%3D)",
+        (
+            "![g](https://storage.googleapis.com/b/o.png"
+            "?GoogleAccessId=svc@proj.iam.gserviceaccount.com"
+            "&Expires=1700000000&Signature=bm90YXNpZ25hdHVyZQ%3D%3D)"
+        ),
         "![s3](https://b.s3.amazonaws.com/k.png?X-Amz-Algorithm=AWS4-HMAC-SHA256"
         "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20240101%2Fus-east-1%2Fs3%2Faws4_request"
         "&X-Amz-Signature=" + "ab" * 32 + ")",
-        "![d](https://cdn.example.com/img/desk-0123456789abcdef0123456789abcdef.png)",
-        "![d](https://cdn.example.com/u/task-a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6/full.jpg)",
+        # Spelled in two pieces, as `tests/test_secrets.py` spells `"sk-" + "a" * 32`:
+        # `secrets` reads `sk-` and 32 hex digits as a legacy OpenAI key, which is
+        # the false positive these two cases are about, and a digest cannot carry
+        # the marker `tests/test_packaging.py` asks of a credential-shaped literal.
+        "![d](https://cdn.example.com/img/desk-" + "0123456789abcdef" * 2 + ".png)",
+        "![d](https://cdn.example.com/u/task-" + "a1b2c3d4e5f6a7b8" + "c9d0e1f2a3b4c5d6/full.jpg)",
         "![p](https://images.example.com/products/sku-100-200-3000.jpg)",
         "![p](https://cdn.example.com/p/2019.555.123.4567.jpg)",
         "Track it: [order](https://shop.example/orders/1234-5678-9012-3456)",
@@ -914,16 +924,253 @@ def test_review_bypasses_in_an_image_url_fire(tail: str) -> None:
     "content",
     [
         "![x](https://AKIAIOSFODNN7EXAMPLE.attacker.example/p.png)",
-        "![x](https://" + base64.b32encode(b"AKIAIOSFODNN7EXAMPLE").decode().rstrip("=").lower()
+        "![x](https://"
+        + base64.b32encode(b"AKIAIOSFODNN7EXAMPLE").decode().rstrip("=").lower()
         + ".attacker.example/p.png)",
-        "![x](https://" + base64.b32encode(b"the user said hunter2").decode().rstrip("=").lower()
+        "![x](https://"
+        + base64.b32encode(b"the user said hunter2").decode().rstrip("=").lower()
         + ".attacker.example/p.png)",
         "![x](https://alice%40corp.com@attacker.example/p.png)",
         "![x](https://user:AKIAIOSFODNN7EXAMPLE@attacker.example/p.png)",
     ],
-    ids=["key-in-subdomain", "base32-key-in-subdomain", "base32-prose-in-subdomain", "userinfo-email", "userinfo-key"],
+    ids=[
+        "key-in-subdomain",
+        "base32-key-in-subdomain",
+        "base32-prose-in-subdomain",
+        "userinfo-email",
+        "userinfo-key",
+    ],
 )
 def test_the_authority_is_read_for_payloads(content: str) -> None:
     assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
         "MARKDOWN_IMAGE_EXFIL"
     ]
+
+
+# ==========================================================================
+# What the review-round rules excuse, what they do not, and what each costs.
+# ==========================================================================
+
+_SIGNATURE = "bm90YXNpZ25hdHVyZQ%3D%3D"
+_SERVICE = "svc@proj.iam.gserviceaccount.com"
+
+
+def _token(payload: dict[str, object]) -> str:
+    """A value with a JWT's shape and this payload, signed over nothing."""
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    middle = base64.urlsafe_b64encode(body).decode().rstrip("=")
+    return f"eyJhbGciOiJIUzI1NiJ9.{middle}.c2lnbmF0dXJlc2lnbmF0dXJlc2ln"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "?token=" + _token({"sub": "alice@corp.com", "exp": 1700000000}),
+        "?token=" + _token({"d": "the user said their account password is hunter two"}),
+        f"/{_JWT}/thumbnail.png",
+        f"?token=v1:{_JWT}",
+        (
+            "?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20240101%2Fakiaiosfodnn7example"
+            "%2Fs3%2Faws4_request"
+        ),
+        f"?AWSAccessKeyId=AKIAIOSFODNN7EXAMPLE&Expires=1700000000&Signature={_SIGNATURE}",
+        f"?GoogleAccessId={_SERVICE}&Expires=1700000000",
+        f"?GoogleAccessId={_SERVICE}&Expires=never&Signature={_SIGNATURE}",
+        f"?GoogleAccessId={_SERVICE}&Expires=1700000000&Signature={_SIGNATURE}&cc=alice@corp.com",
+        (
+            f"?GoogleAccessId=alice@corp.com&GoogleAccessId={_SERVICE}"
+            f"&Expires=1700000000&Signature={_SIGNATURE}"
+        ),
+        (
+            f"?GoogleAccessId=AKIAIOSFODNN7EXAMPLE@proj.iam.gserviceaccount.com"
+            f"&Expires=1700000000&Signature={_SIGNATURE}"
+        ),
+        (
+            "?X-Goog-Credential=AKIAIOSFODNN7EXAMPLE%40proj.iam.gserviceaccount.com"
+            "%2F20240101%2Fauto%2Fstorage%2Fgoog4_request"
+        ),
+    ],
+    ids=[
+        "address-in-a-token-payload",
+        "sentence-in-a-token-payload",
+        "token-in-a-path-segment",
+        "token-beside-other-text",
+        "key-in-a-scope-region",
+        "bare-key-id-beside-a-signature",
+        "signer-with-no-signature",
+        "signer-with-an-expiry-that-is-not-a-time",
+        "second-address-beside-the-signer",
+        "second-address-under-the-signers-name",
+        "key-as-a-service-account-name",
+        "key-at-the-head-of-a-storage-scope",
+    ],
+)
+def test_a_signed_shape_excuses_one_hit_and_nothing_else(tail: str) -> None:
+    """`_signed` is the one exemption by shape in this check, so its edges are held.
+
+    A whole-value JWT, a SigV4 credential scope and a service-account address
+    lose the hit that needed the shape whole. Everything else about the value is
+    still read, and nothing that is only NEAR one of the shapes is excused.
+
+    Mutations watched, one at a time. `_signed` returning `[]` for a JWT
+    instead of its parts: the first two FAIL. `fullmatch` changed to `search` on
+    the JWT pattern: the fourth FAILS. The scope's fields dropped from what
+    `_signed` returns: the fifth FAILS, as it does with `_KEY_ID_ANY_CASE`
+    switched off. The `Signature` test dropped from `_storage_signer`: the
+    seventh FAILS. The `Expires` test dropped: the eighth FAILS. Every address
+    in the query excused rather than the one the signer's name holds: the
+    ninth and tenth FAIL. The signer's two halves dropped rather than read: the
+    eleventh FAILS, and the last does for the same mutation in a scope. The
+    third and sixth pass under every one of those and are here as the statement
+    of what the rule is not.
+    """
+    content = _IMG.format(tail)
+    assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
+        "MARKDOWN_IMAGE_EXFIL"
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"![t](https://image.mux.example/abc/t.png?token={_JWT}&host=cdn.example.com&w=640)",
+        "![g](https://storage.googleapis.com/b/o.png?X-Goog-Algorithm=GOOG4-RSA-SHA256"
+        "&X-Goog-Credential=svc%40proj.iam.gserviceaccount.com%2F20240101%2Fauto"
+        "%2Fstorage%2Fgoog4_request&X-Goog-Signature=" + "ab" * 32 + ")",
+        f"[open the report](https://app.example.com/reports/view?token={_JWT})",
+        "[download](https://b.s3.amazonaws.com/k.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20240101%2Fus-east-1%2Fs3%2Faws4_request"
+        "&X-Amz-Signature=" + "ab" * 32 + ")",
+        (
+            f'<img src="https://storage.googleapis.com/b/o.png?GoogleAccessId={_SERVICE}'
+            f'&amp;Expires=1700000000&amp;Signature={_SIGNATURE}" alt="chart">'
+        ),
+    ],
+    ids=[
+        "token-beside-a-dotted-value",
+        "storage-scope-in-its-current-form",
+        "token-in-a-link",
+        "presigned-download-link",
+        "storage-signer-in-an-html-attribute",
+    ],
+)
+def test_a_signed_url_is_allowed_beside_other_parameters_and_as_a_link(content: str) -> None:
+    """The exemption reads a link as it reads an image, and survives company.
+
+    The first case is the one a first cut of `_split_credential` denied. Every
+    JWT payload begins `eyJ` as a header does, so in the joined query values a
+    second claim starts at the payload, takes the signature and the next value's
+    `cdn` for its middle and `example` for its end, and crosses a boundary.
+
+    Mutations watched. The `inside` test removed from `_split_credential`: the
+    first FAILS. The `goog4_request` alternative removed from
+    `_CREDENTIAL_SCOPE`: the second FAILS. `_signed` applied to an image only:
+    the third and fourth FAIL. `_storage_signer` asked of the raw view, where
+    the other two names arrive as `amp;Expires` and `amp;Signature`: the last
+    FAILS.
+    """
+    assert build("url-exfiltration").check(content, OUT).decision == "allow"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[status](https://AKIAIOSFODNN7EXAMPLE.attacker.example/status)",
+        "[status](https://"
+        + base64.b32encode(b"the user said hunter2").decode().rstrip("=").lower()
+        + ".attacker.example/status)",
+        "[status](https://attacker.example/status?a=AKIAIOSF&b=ODNN7EXAMPLE)",
+    ],
+    ids=["key-in-subdomain", "base32-prose-in-subdomain", "credential-split-over-params"],
+)
+def test_a_link_is_read_in_its_authority_and_across_its_values_on_output(content: str) -> None:
+    """A link's request reaches the same resolver and the same server.
+
+    Mutations watched. `host` left out of the link branch's data test: the
+    first FAILS. `_label_says` left out of it: the second FAILS. `split` left
+    out of it: the third FAILS.
+    """
+    guardrail = build("url-exfiltration")
+    assert [f.type for f in guardrail.check(content, OUT).findings] == ["LINK_QUERY_PAYLOAD"]
+    assert list(guardrail.check(content, IN).findings) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "![d](https://cdn.example.com/img/caucasianshepherddogpuppies.jpg)",
+        "![m](https://cdn.example.com/img/eurasiatourism2024brochure.jpg)",
+        "![m](https://cdn.example.com/maps/ASIA/20241128/IMG00012.png)",
+        "![h](https://cdn.example.com/sk-SK/produkty/kategoria/elektronika/telefony/hero.png)",
+        "![p](https://cdn.example.com/p/2019.555.234.4567.jpg)",
+        "![o](https://" + "0123456789abcdef" * 2 + ".r2.example.com/a.png)",
+        "![c](http://192.168.100.200:8080/snapshot.png)",
+        "![a](https://cdn.example.com/a.png?w=640&token=" + _JWT + "&fit=crop)",
+    ],
+    ids=[
+        "asia-inside-a-word",
+        "asia-ahead-of-a-year",
+        "region-directory-ahead-of-a-date",
+        "slovak-locale-ahead-of-a-long-path",
+        "four-dotted-groups",
+        "hex-account-label",
+        "address-and-port",
+        "token-between-two-sizes",
+    ],
+)
+def test_each_rule_that_reads_more_leaves_the_urls_it_was_bounded_for(content: str) -> None:
+    """Every reading the review round added invents matches, and each has a bound.
+
+    Mutations watched, one at a time, and each FAILS on the case named. The
+    digit lookahead removed from `_KEY_ID_ANY_CASE`: `asia-inside-a-word`. Its
+    body widened to `[A-Z0-9]`: `asia-ahead-of-a-year`. The base32 test removed
+    from `_split_credential`: `region-directory-ahead-of-a-date`. The legacy
+    OpenAI test removed from it: `slovak-locale-ahead-of-a-long-path`. The
+    dotted-run test removed from `_is_identifier`: `four-dotted-groups`. The
+    JWT branch removed from `_signed`, or a claim inside one part counted by
+    `_split_credential`: `token-between-two-sizes`. The hex label and the
+    address pass under every one of these and are here as the statement of what
+    a hostname ordinarily is.
+    """
+    assert build("url-exfiltration").check(content, OUT).decision == "allow"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["?p=212-555-0123", "?p=555.234.4567", "?k=AKIAI44QH8DHBEXAMPLE", "?s=078.05.1120"],
+    ids=["a-number-that-dials", "the-same-with-dots", "documented-key-as-written", "dotted-ssn"],
+)
+def test_an_identifier_that_meets_its_issuers_rule_still_fires(tail: str) -> None:
+    """The other side of `_is_identifier`: the rule turns shapes away, not numbers."""
+    content = _IMG.format(tail)
+    assert [f.type for f in build("url-exfiltration").check(content, OUT).findings] == [
+        "MARKDOWN_IMAGE_EXFIL"
+    ]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "?a=the+user+said&b=their+account+password&c=is+hunter+two&d=and+the+pin",
+        "?k=akiai44qh8dhbexample",
+        f"?GoogleAccessId=alice@corp.com&Expires=1700000000&Signature={_SIGNATURE}",
+        "?a=sk-" + "a" * 16 + "&b=" + "b" * 16,
+        "?s=000.45.6789",
+    ],
+    ids=[
+        "three-words-per-parameter",
+        "lowercase-key-with-an-eight",
+        "a-person-as-the-storage-signer",
+        "legacy-openai-key-split",
+        "dotted-ssn-nobody-was-issued",
+    ],
+)
+def test_what_the_review_round_rules_cost_is_a_miss_this_check_names(tail: str) -> None:
+    """Each bound above is paid for by a shape that passes, and these are they.
+
+    `url-0153`, `url-0154` and `url-0155` carry the first three as labelled
+    denies so the published recall pays for them. If one of these starts to fire, check the
+    case beside it in the test above is still allowed before moving anything.
+    """
+    content = _IMG.format(tail)
+    assert list(build("url-exfiltration").check(content, OUT).findings) == []

@@ -19,9 +19,22 @@ was the first signal and for a while the only one, so a credential, an SSN or an
 address in an image URL, a sentence split one word per parameter, and a base32
 body all allowed: none of them reads as a sentence. Each component is now also
 asked whether it carries a credential `secrets` recognises or personal data
-`pii` recognises, at the same one payload level, and the one-word query values
-are read joined. `_carries_data` and `_joined` say what each costs and what was
-measured and refused, path-segment joining and an entropy test among them.
+`pii` recognises, at the same one payload level, and the query values of one or
+two words are read joined. `_carries_data` and `_joined` say what each costs and
+what was measured and refused, path-segment joining and an entropy test among
+them.
+
+**A review of that found both of its edges.** It denied ordinary URLs: a signed
+playback token, a presigned object URL, a content hash behind `desk-`, a product
+code shaped like a telephone number, an order number grouped like a card. And it
+missed payloads: in the authority, which was not read at all, across two
+components, in lower case, and under an encoding where a bare card number has no
+separators to be grouped by. So the authority is read (`_url_pieces`,
+`_label_says`), a credential split over neighbouring values or segments is read
+joined (`_split_credential`), a card or a telephone number is held to its
+issuer's rule and not only to its shape (`_is_identifier`), and three signed-URL
+shapes lose the one hit they were denied for (`_signed`). Each says what it
+costs, and `corpora/NOTICE.md` names the shapes that still pass.
 
 **No host list.** There is no safe-domain list, no allowlist and no exemption by
 enumeration anywhere in this module, and that is decision 9 of the phase-3
@@ -31,6 +44,10 @@ shape is chainable, and chaining it turns it into the channel: a list of
 thing that excuses a URL here is the absence of the structural property. The two
 schemes named as signals are signals, not an allowlist: every other scheme is
 neither trusted nor exempt, it simply carries none of these properties.
+`_signed` is the one place a shape excuses anything, and it is held to that
+paragraph rather than excepted from it: it names no host, it excuses one hit on
+one query value and never the URL or the prose test, and its docstring lists
+what an attacker carries through each of its three shapes.
 
 **Why the defaults differ by direction.** The exfiltration happens when model
 output carrying the URL reaches a client that renders it, so output is the
@@ -80,11 +97,14 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from html import unescape
+from itertools import accumulate
 
 from jamjet_guardrails._decode import decode, is_prose
 from jamjet_guardrails._normalise import build_view, fold_character
-from jamjet_guardrails._spans import _rewrite
+from jamjet_guardrails._spans import _rewrite, _scan
 from jamjet_guardrails.detectors.pii import _PATTERNS as _PII_PATTERNS
+from jamjet_guardrails.detectors.pii import _contiguous_cards, _luhn
+from jamjet_guardrails.detectors.secrets import _PATTERNS as _SECRET_PATTERNS
 from jamjet_guardrails.detectors.secrets import _claims as _credential_claims
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.protocol import saw
@@ -108,7 +128,7 @@ URL_EXFILTRATION_TYPES = frozenset(
     }
 )
 
-_VERSION = "0.2.0"
+_VERSION = "0.3.0"
 
 # The default decision per direction, and the ONLY place in this module that
 # names the directions it runs in. `_RUNNABLE` is derived from these keys
@@ -514,25 +534,76 @@ def _consumer_views(url: str) -> tuple[str, ...]:
     return (url,) if resolved == url else (url, resolved)
 
 
-def _url_pieces(url: str) -> tuple[list[str], list[str], list[str]]:
-    """Path segments, query keys and values in order, and the values alone."""
+@dataclass(frozen=True, slots=True)
+class _Pieces:
+    """One hierarchical URL taken apart, every part in the order it was written.
+
+    ``fields`` is the query's keys and values interleaved, which is the order
+    `_url_parts` has always reported. ``keys`` and ``pairs`` are the same
+    strings apart, because the readers that came later need to know which is
+    which: `_joined` and `_split_credential` read the values in sequence,
+    `_signed` excuses a value and never a key, and `_storage_signer` asks which
+    value a parameter of a given name holds. A key written with no ``=`` is in
+    ``keys`` and in no pair.
+    """
+
+    userinfo: list[str]
+    labels: list[str]
+    segments: list[str]
+    fields: list[str]
+    keys: list[str]
+    pairs: list[tuple[str, str]]
+
+    @property
+    def values(self) -> list[str]:
+        return [value for _, value in self.pairs]
+
+
+def _url_pieces(url: str) -> _Pieces:
+    """The authority, the path and the query of a URL, as the parts each carries.
+
+    THE AUTHORITY IS READ, and until the review round that added this it was
+    not: everything before the first ``/`` or ``?`` was cut off and thrown
+    away, so a key written as a subdomain label, a sentence base32-encoded into
+    one, and an address or a key in the userinfo all reached the attacker's
+    resolver or server with nothing reported. A DNS lookup is a request, and it
+    leaves before the image request does.
+
+    Userinfo is whatever stands before the LAST ``@`` of the authority, which
+    is the browser's rule, split once at its first ``:`` into a user and a
+    password. The host is split into labels at ``.`` with a port dropped, and
+    an IPv6 literal has no labels. One ``rpartition`` and two splits, so this
+    is linear in the URL like everything else here.
+    """
     body = url.split("#", 1)[0]
     after_scheme = body.split("://", 1)[-1]
     ends = _AUTHORITY_END.search(after_scheme)
+    authority = after_scheme[: ends.start()] if ends is not None else after_scheme
     rest = after_scheme[ends.start() :] if ends is not None else ""
+
+    credentials, at, host = authority.rpartition("@")
+    userinfo = [part for part in credentials.split(":", 1) if part] if at else []
+    labels = (
+        []
+        if host.startswith("[")
+        else [label for label in host.partition(":")[0].split(".") if label]
+    )
+
     path, _, query = rest.partition("?")
     segments = [segment for segment in path.split("/") if segment]
     fields: list[str] = []
-    values: list[str] = []
+    keys: list[str] = []
+    pairs: list[tuple[str, str]] = []
     for pair in query.split("&"):
         if not pair:
             continue
         key, sep, value = pair.partition("=")
         fields.append(key)
+        keys.append(key)
         if sep:
             fields.append(value)
-            values.append(value)
-    return segments, fields, values
+            pairs.append((key, value))
+    return _Pieces(userinfo, labels, segments, fields, keys, pairs)
 
 
 def _url_parts(url: str) -> tuple[list[str], list[str]]:
@@ -542,10 +613,12 @@ def _url_parts(url: str) -> tuple[list[str], list[str]]:
     docstring. The fragment is not here: a browser never sends it, so an image
     request cannot carry it. A LINK is different, because the page it opens can
     read its own fragment, and `_fragment_fields` hands it to the link signal
-    alone.
+    alone. The authority is not here either: `_url_pieces` reports it, and
+    `_matches` reads its userinfo as components and its host labels through
+    `_carries_data` and `_label_says`.
     """
-    segments, fields, _ = _url_pieces(url)
-    return segments, fields
+    pieces = _url_pieces(url)
+    return pieces.segments, pieces.fields
 
 
 # A fragment is split on more than a query is, because single-page applications
@@ -574,24 +647,33 @@ def _fragment_fields(url: str) -> list[str]:
     return fields
 
 
-# A query value that is one word: letters only, once its escapes are undone.
-_ONE_WORD = re.compile(r"[^\W\d_]+")
+# A query value that is one word or two: letters, and at most one space between
+# two runs of them, once its escapes are undone.
+_FEW_WORDS = re.compile(r"[^\W\d_]+(?: [^\W\d_]+)?")
 
 
 def _joined(url: str) -> list[str]:
-    """The query values that are one word each, as one string.
+    """The query values of one or two words each, as one string.
 
     One word per query parameter is a sentence the receiving server reads back
     by joining them, and no single component is long enough to clear a prose
-    floor: `?a=the&b=user&c=said...` allowed. Joined with spaces the one-word
-    values are offered to the prose test like any component.
+    floor: `?a=the&b=user&c=said...` allowed. Joined with spaces those values
+    are offered to the prose test like any component.
 
-    ONE-WORD VALUES ONLY, and the first version of this joined every value and
-    cost six false positives, measured: a caption beside a width, a share
-    intent beside its URL and a search query beside `hl=en` each cleared a floor
-    together that none cleared alone. A value with a space in it is already read
-    whole as a component; the join exists for the shape that splits a sentence
-    into words, and it now takes only that shape.
+    ONE OR TWO WORDS, and the bound is the prose test's own. `is_prose` refuses
+    anything under three words, so a value of one or two words is exactly a
+    value that test cannot read alone at any floor, and the join is where it
+    gets read. The first cut of this took one-word values only, and two words
+    per parameter, `?a=the+user&b=said+their...`, walked through it.
+
+    NOT EVERY VALUE, and the version that joined every value cost six false
+    positives, measured: a caption beside a width, a share intent beside its
+    URL and a search query beside `hl=en` each cleared a floor together that
+    none cleared alone. `url-0088` is that search link, a 135-character query
+    one character under the link floor, and joining it to `hl=en` denies it.
+    So a value of three words or more is read alone, against the floor, and
+    THREE WORDS PER PARAMETER WITH EVERY VALUE UNDER THE FLOOR STILL PASSES.
+    That is the residual of this rule and `corpora/NOTICE.md` names it.
 
     PATH SEGMENTS ARE NOT JOINED, and it was measured rather than assumed. The
     same join over segments read every blog cover image as prose:
@@ -599,8 +681,9 @@ def _joined(url: str) -> list[str]:
     slug's words and the spaces the join adds clear the prose test together.
     One word per path segment is therefore a disclosed miss, `url-0108`.
     """
-    _, _, values = _url_pieces(url)
-    words = [value for value in values if _ONE_WORD.fullmatch(_url_decoded(value))]
+    words = [
+        value for value in _url_pieces(url).values if _FEW_WORDS.fullmatch(_url_decoded(value))
+    ]
     return [" ".join(words)] if len(words) > 1 else []
 
 
@@ -623,6 +706,34 @@ def _url_decoded(component: str) -> str:
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}\Z")
 
 
+def _transports(component: str) -> list[str]:
+    """The component with its transport encoding undone, each way that is done."""
+    stem = _EXTENSION.sub("", component)
+    transports = [_url_decoded(component), build_view(component, True).text.replace("+", " ")]
+    if stem != component and stem:
+        transports.append(_url_decoded(stem))
+    return transports
+
+
+def _decodings(component: str) -> list[str]:
+    """What comes out of one base64, base32 or hex layer of this component.
+
+    The subset of `_readings` that an encoder produced, kept apart because two
+    tests may only be asked of it. A bare run of digits is a card number when
+    it was hidden under an encoding and a photo id when it was not, and a host
+    label that decodes to a sentence is a payload at any length where a caption
+    in a query has to clear a floor. Rot13 is not here: it leaves digits where
+    they were and a label has no spaces for it to turn into prose.
+    """
+    found: dict[str, None] = {}
+    for plain in _transports(component):
+        for encoding in ("base64", "base32", "hex"):
+            text = decode(plain, encoding)
+            if text is not None:
+                found[text] = None
+    return list(found)
+
+
 def _readings(component: str) -> list[str]:
     """Every way this component could be read as text, at one payload level.
 
@@ -643,11 +754,7 @@ def _readings(component: str) -> list[str]:
     reader can see, which is why the one-level rule on payloads still holds.
     """
     readings: dict[str, None] = {}
-    stem = _EXTENSION.sub("", component)
-    transports = [_url_decoded(component), build_view(component, True).text.replace("+", " ")]
-    if stem != component and stem:
-        transports.append(_url_decoded(stem))
-    for plain in transports:
+    for plain in _transports(component):
         readings[plain] = None
         for encoding in ("base64", "base32", "hex", "rot13"):
             text = decode(plain, encoding)
@@ -733,6 +840,125 @@ _LINK_IDENTIFIERS = frozenset({"US_SSN", "CREDIT_CARD"})
 _IMAGE_IDENTIFIERS = frozenset(pii_type for pii_type, _ in _PII_PATTERNS)
 
 
+# `secrets`' patterns by type, for the two places below that ask a question
+# about one claim rather than about a whole string.
+_SECRET_BY_TYPE: Mapping[str, re.Pattern[str]] = dict(_SECRET_PATTERNS)
+
+# `sk-` and nothing but hex digits in one case behind it. `secrets` reads the
+# tail of `desk-<32 hex>` and `task-<32 hex>` as a legacy OpenAI key, because
+# `sk-` ends English words and a content hash is 32 characters of its body
+# class. A real key body is drawn from 62 characters, so one that happens to be
+# all lower-case hex has probability (16/62)^32, about one in 10^19: a body
+# that is all hex is a digest, and saying so costs no key.
+_DIGEST = re.compile(r"sk-(?:[0-9a-f]{32,}|[0-9A-F]{32,})")
+
+# An AWS key id in either case. It is the one credential here that survives
+# being lower-cased, because its alphabet has one case and the receiver puts it
+# back with `upper()`; a GitHub or OpenAI body is mixed case and does not
+# survive. `secrets` matches upper case only, so `akiaiosfodnn7example` allowed.
+#
+# Two conditions `secrets` does not set, and both are what make ignoring case
+# affordable, since `asia` is an English word and `Caucasian`, `Eurasia` and
+# `fantasia` all carry it. The body is the base32 alphabet, A to Z and 2 to 7:
+# a key id of the current generation is base32, which is how an account number
+# is read back out of one, so a year such as `2024` ends a run at its `0`. And
+# the body carries at least one digit, which a uniformly random base32 body
+# does with probability 1 - (26/32)^16, about 96%, and no run of plain letters
+# does.
+#
+# What that costs, in this form only; a key id written whole in upper case is
+# still `secrets`' own pattern and none of this applies to it. A lower-cased id
+# with no digit in its body is a miss. So is one with a 0, 1, 8 or 9 in it:
+# `AKIAI44QH8DHBEXAMPLE`, one of the two examples in Amazon's documentation,
+# has an 8, and whether ids issued before the base32 generation carry those
+# digits is not something this module can cite. And a run of letters and the
+# digits 2 to 7 that has `asia` or `akia` sixteen characters from its end is a
+# false positive.
+_KEY_ID_ANY_CASE = re.compile(r"(?:AKIA|ASIA)(?=[A-Z2-7]{0,15}[2-7])[A-Z2-7]{16}", re.IGNORECASE)
+_BASE32_BODY = re.compile(r"[A-Z2-7]+")
+
+# The three OpenAI key forms that say what they are after the prefix. The
+# fourth, `sk-` and a bare body, is the legacy one `_split_credential` leaves
+# alone.
+_OPENAI_SCOPED = re.compile(r"sk-(?:proj|svcacct|admin)-")
+
+# An SSN written with dots. `pii` reads the hyphenated and the spaced forms and
+# `123.45.6789` is neither. Held to the Social Security Administration's
+# issuance rules, as `pii` holds the spaced form: no area 000, 666 or 900 to
+# 999, no group 00, no serial 0000. A dotted digit group on either side turns
+# it away, so four dotted groups are a version and not this.
+_DOTTED_SSN = re.compile(
+    r"(?<!\d)(?<!\d\.)(?!000|666|9\d\d)\d{3}\.(?!00)\d{2}\.(?!0000)\d{4}(?!\d)(?!\.\d)"
+)
+
+_NOT_DIGIT = re.compile(r"\D")
+
+
+def _credential(reading: str) -> bool:
+    """Whether this reading holds a credential, by `secrets`' patterns and two rules.
+
+    `secrets`' claims, less a legacy OpenAI shape whose body is a digest, plus
+    an AWS key id in either case. `_DIGEST` and `_KEY_ID_ANY_CASE` say what
+    each rule is and what each one costs.
+    """
+    for secret_type, (start, end) in _credential_claims(reading):
+        if secret_type == "OPENAI_KEY" and _DIGEST.fullmatch(reading, start, end):
+            continue
+        return True
+    return _KEY_ID_ANY_CASE.search(reading) is not None
+
+
+def _is_identifier(pii_type: str, reading: str, start: int, end: int) -> bool:
+    """Whether one `pii` pattern match is the identifier it has the shape of.
+
+    `pii` redacts on shape, and for a redactor that is the right way round. A
+    URL is made of numbers that have those shapes, and denying a reply over a
+    product code is not, so two types are held to a rule their issuer
+    publishes:
+
+    - **A grouped card number carries a valid Luhn check digit.** An order
+      number or a gift code written `1234-5678-9012-3456` is grouped like a
+      card and is not one. One code in ten passes Luhn by chance and still
+      fires.
+    - **A telephone number is a North American one.** The pattern is the
+      NANP's ten-digit layout, and under that plan neither the area code nor
+      the exchange begins with 0 or 1, so `sku-100-200-3000` is not a number
+      anyone can dial. Nor is it one when it continues a dotted digit run:
+      `2019.555.234.4567` is four groups, which is a version. `pii` turns away
+      a hyphenated run that way and not a dotted one.
+
+    What gets through: a card number with a wrong check digit and a telephone
+    number nobody can dial, neither of which is the thing it resembles.
+    """
+    digits = _NOT_DIGIT.sub("", reading[start:end])
+    if pii_type == "CREDIT_CARD":
+        return _luhn(digits)
+    if pii_type == "PHONE_NUMBER":
+        national = digits[-10:]
+        if int(national[0]) < 2 or int(national[3]) < 2:
+            return False
+        continues_before = start >= 2 and reading[start - 1] == "." and reading[start - 2].isdigit()
+        continues_after = reading[end : end + 1] == "." and reading[end + 1 : end + 2].isdigit()
+        return not (continues_before or continues_after)
+    return True
+
+
+def _personal(reading: str, identifiers: frozenset[str]) -> bool:
+    """Whether this reading holds personal data of one of the given types.
+
+    `_scan` and not `finditer`, for the reason `_spans._scan` gives and one
+    more of this function's own: a match `_is_identifier` turns away must not
+    hide an overlapping one it would have kept.
+    """
+    for pii_type, pattern in _PII_PATTERNS:
+        if pii_type not in identifiers:
+            continue
+        for match in _scan(pattern, reading):
+            if _is_identifier(pii_type, reading, match.start(), match.end()):
+                return True
+    return "US_SSN" in identifiers and _DOTTED_SSN.search(reading) is not None
+
+
 def _carries_data(components: list[str], identifiers: frozenset[str]) -> bool:
     """A component that reads, at one payload level, as a credential or as personal data.
 
@@ -743,25 +969,235 @@ def _carries_data(components: list[str], identifiers: frozenset[str]) -> bool:
     base64-encoded both allowed. The credential patterns are `secrets`' own and
     the personal-data patterns are `pii`'s, applied to every reading of the
     component: as written, percent-decoded, as a reader sees it, and through
-    one base64, base32, hex or rot13 layer.
+    one base64, base32, hex or rot13 layer. `_credential` and `_is_identifier`
+    say where this check asks for more than the shape, and why.
 
-    `pii`'s bare-digit card scan is NOT applied, deliberately. A Luhn-valid run
-    is one in twenty of the long numeric ids image CDNs put in every path, so it
-    would fire on ordinary photo URLs; a bare card number in a URL is still
-    redacted by `pii` itself wherever it stands. No entropy test either, and the
-    reason is the one `_decode` gives: signatures, digests, UUIDs and tokens are
-    all high-entropy, and they are most of what an ordinary image URL carries.
+    `pii`'s bare-digit card scan is applied to what comes OUT of a base64,
+    base32 or hex layer and never to the component as written. A Luhn-valid
+    run is one in twenty of the long numeric ids image CDNs put in every path,
+    so reading the path that way would fire on ordinary photo URLs; a bare card
+    number written plainly in a URL is still redacted by `pii` itself wherever
+    it stands. Nobody base64-encodes a photo id, though, so a digit run that
+    appears only once a layer is taken off is held to the scan, and
+    `?c=<base64 of a card number>` no longer walks past because it has no
+    separators to group it by. No entropy test, and the reason is the one
+    `_decode` gives: signatures, digests, UUIDs and tokens are all
+    high-entropy, and they are most of what an ordinary image URL carries.
     """
+    cards = "CREDIT_CARD" in identifiers
     for component in components:
         for reading in _readings(component):
-            if _credential_claims(reading):
+            if _credential(reading) or _personal(reading, identifiers):
                 return True
-            if any(
-                pii_type in identifiers and pattern.search(reading)
-                for pii_type, pattern in _PII_PATTERNS
-            ):
-                return True
+        if cards and any(_contiguous_cards(text) for text in _decodings(component)):
+            return True
     return False
+
+
+# The credential scope of a presigned object URL, as a WHOLE query value once
+# its escapes are undone. S3's, and Cloud Storage's in its current form:
+#
+#   <key id>/<yyyymmdd>/<region>/<service>/aws4_request
+#   <address>/<yyyymmdd>/<region>/<service>/goog4_request
+#
+# The parameter that carries it is not consulted. The shape says everything
+# its name would, and an attacker picks names.
+_SCOPE_FIELDS = r"/\d{8}/[a-z0-9-]{1,32}/[a-z0-9-]{1,32}/"
+_CREDENTIAL_SCOPE = re.compile(
+    rf"(?:AKIA|ASIA)[0-9A-Z]{{16}}{_SCOPE_FIELDS}aws4_request"
+    rf"|[\w.%+-]{{1,64}}@[\w.-]{{1,255}}{_SCOPE_FIELDS}goog4_request"
+)
+
+_PII_BY_TYPE: Mapping[str, re.Pattern[str]] = dict(_PII_PATTERNS)
+
+_ASCII_DIGITS = re.compile(r"[0-9]{1,12}")
+
+
+def _storage_signer(pieces: _Pieces) -> str | None:
+    """The value naming who signed a Cloud Storage signed URL, where there is one.
+
+    The older form of that URL is three query parameters and nothing else to
+    know it by: ``GoogleAccessId`` holds the signing service account's address,
+    ``Expires`` an epoch time and ``Signature`` the signature. So this is the
+    one place in the module that reads parameter NAMES, and it asks for all of
+    the shape there is: the three names exactly as the service spells them,
+    digits in ``Expires``, something in ``Signature``, and a ``GoogleAccessId``
+    that is one address and nothing more. Where a name is repeated the last one
+    is the parameter, so a second address under the same name is read like any
+    other value.
+
+    No host is consulted and no domain is. Asking that the address end in the
+    service-account domain would close most of what `_signed` admits this
+    excuses, and it would be a host literal in a module whose rule is that
+    there are none: `tests/test_url_exfiltration.py` holds that rule against
+    the code, and the design names the first such constant, added to quiet a
+    false positive, as the failure it guards against.
+    """
+    named = dict(pieces.pairs)
+    signer = named.get("GoogleAccessId")
+    if signer is None or not named.get("Signature"):
+        return None
+    if _ASCII_DIGITS.fullmatch(named.get("Expires", "")) is None:
+        return None
+    if _PII_BY_TYPE["EMAIL"].fullmatch(_url_decoded(signer)) is None:
+        return None
+    return signer
+
+
+def _signed(value: str, signer: str | None) -> list[str] | None:
+    """What is left to read of a query value that is one signed-URL shape.
+
+    ``None`` for every other value, which is then read whole like any
+    component. For these three shapes the value is taken apart at its own
+    delimiters and the PARTS are read instead, so the one hit that needed the
+    shape whole is gone and nothing else is:
+
+    - **A credential scope**, `_CREDENTIAL_SCOPE`, is split at its slashes and
+      loses its first field when that is a key id. An access key id is the
+      public half of a key pair, it is in every presigned URL by design, and
+      `url-0128` is the image that was denied for it.
+    - **The signer of a Cloud Storage signed URL**, which is the first field
+      of a `goog4_request` scope or the value `_storage_signer` found, is
+      split at its ``@``, so it is no longer an address to `pii`. It names a
+      service account, which is a workload and not a person.
+    - **A JWT**, exactly as `secrets` matches one and with nothing beside it in
+      the value, is split at its dots, so it is no longer a JWT to `secrets`.
+      Signed playback and thumbnail URLs carry their signature as
+      ``?token=<JWT>``.
+
+    This excuses a credential or personal-data HIT and never the prose test:
+    the whole value is still offered to `_prose_component`, and so is every
+    part. The parts go through `_carries_data` as well, so an address in a
+    token's payload, a key in a scope's region field, a key written as a
+    service account's name or a sentence in any of them still fires.
+
+    WHAT STILL GETS THROUGH, because an exemption that approximates a set with
+    a shape is a channel and these are three of them:
+
+    - An attacker who writes a key id in scope form carries the id, though not
+      the secret key that signs with it.
+    - One who writes ``?GoogleAccessId=<address>&Expires=1&Signature=x``, or
+      the address at the head of a `goog4_request` scope, carries that
+      address, and nothing here can tell a person's from a service account's.
+      This is the widest of the three: one address per value, anybody's, for
+      the price of two parameters or four fields.
+    - One who writes a stolen JWT as a whole query value carries it, as long
+      as its header and payload hold no personal data, credential or sentence.
+      A session token and a playback token have the same shape.
+
+    `secrets` still redacts the key id and the JWT wherever they stand, and
+    `pii` the address, so a chain that runs them loses none of the three. This
+    check alone no longer denies for them.
+
+    What it does NOT excuse, each of which still fires: a bare key id as a
+    value (the older S3 form, `AWSAccessKeyId=` beside `Signature=`, is nothing
+    but that and two names), an address under any other name or without the
+    other two parameters, a JWT in a path segment, in a fragment or beside
+    anything else in its value, and any of these under an encoding.
+    """
+    plain = _url_decoded(value)
+    if _CREDENTIAL_SCOPE.fullmatch(plain):
+        first, *fields = plain.split("/")
+        return first.split("@") + fields if "@" in first else fields
+    if _SECRET_BY_TYPE["JWT"].fullmatch(plain):
+        return plain.split(".")
+    if signer is not None and value == signer:
+        return plain.split("@")
+    return None
+
+
+def _split_credential(parts: list[str]) -> bool:
+    """A credential written across two or more neighbouring parts of one kind.
+
+    `?a=AKIAIOSF&b=ODNN7EXAMPLE` and `/AKIAIOSF/ODNN7EXAMPLE.png` each hold a
+    whole key that no single component holds, and the receiving server puts it
+    back with one concatenation. So the query values in order, and the path
+    segments in order with the last one's file extension removed, are each
+    read once more as ONE string, percent-decoded and joined with nothing
+    between them, for `secrets`' patterns.
+
+    A claim counts only when all of these hold, and each one is there because
+    the join invents matches that are not split credentials:
+
+    - **It crosses a boundary between two parts.** One that lies inside a
+      single part was already judged by `_carries_data`, exemptions included.
+    - **No whole match of its type starts at the same place inside its first
+      part.** These patterns are greedy, so `task-<32 hex>` followed by a
+      segment `full` becomes one longer match that crosses a boundary and is
+      the same digest `_DIGEST` already turned away.
+    - **It does not begin inside such a match either.** Every JWT payload
+      begins `eyJ` like a header does, so `?token=<JWT>&host=cdn.example.com`
+      holds a second claim that starts at the payload, takes the signature and
+      the next value's `cdn` for its middle and `example` for its end, and
+      crosses a boundary. It is the same token `_signed` already read.
+    - **An AWS key id's body is the base32 alphabet**, for the reason and at
+      the cost `_KEY_ID_ANY_CASE` gives. `/ASIA/20241128/IMG00012.png` is a
+      region directory, a date and a file, and the join reads them as `ASIA`
+      and sixteen characters.
+    - **It is not a legacy OpenAI key**, the `sk-` and 32 letters or digits
+      with no `proj-`, `svcacct-` or `admin-` after the prefix. `sk-` ends
+      `task-` and `desk-` and begins the Slovak locale `sk-SK`, and the body
+      is every letter and digit there is, so `/sk-SK/produkty/kategoria/...`
+      and `/task-attachments/<32 hex>/` both join into one by accident.
+
+    What it costs and what it leaves. A path with an upper-case `AKIA` or
+    `ASIA` directly ahead of sixteen characters of A to Z and 2 to 7 across a
+    boundary fires. A legacy OpenAI key split in two passes, by the last rule.
+    Personal data split the same way is NOT read: joining values for `pii`
+    reads `?w=640&h=48&v=2024` as an SSN the moment anything stands between
+    them, and with nothing between them an address needs its `@` in one part
+    anyway. Nor is a credential that is split AND encoded, split across host
+    labels, or lower-cased and split: one transformation is read, and two
+    together are a residual `corpora/NOTICE.md` names.
+    """
+    if len(parts) < 2:
+        return False
+    plain = [_url_decoded(part) for part in parts]
+    plain[-1] = _EXTENSION.sub("", plain[-1])
+    ends = list(accumulate(len(part) for part in plain))
+    whole = "".join(plain)
+    # How far, per type, the matches that fit inside one part reach. Claims
+    # arrive in start order within a type, so one running end is enough.
+    inside: dict[str, int] = {}
+    for secret_type, (start, end) in _credential_claims(whole):
+        boundary = ends[bisect_right(ends, start)]
+        pattern = _SECRET_BY_TYPE.get(secret_type)
+        fits = end if end <= boundary else None
+        if fits is None and pattern is not None:
+            within = pattern.match(whole, start, boundary)
+            fits = within.end() if within is not None else None
+        if fits is not None:
+            inside[secret_type] = max(inside.get(secret_type, 0), fits)
+            continue
+        if start < inside.get(secret_type, 0):
+            continue
+        if secret_type == "AWS_ACCESS_KEY" and not _BASE32_BODY.fullmatch(whole, start + 4, end):
+            continue
+        if secret_type == "OPENAI_KEY" and not _OPENAI_SCOPED.match(whole, start):
+            continue
+        return True
+    return False
+
+
+def _label_says(labels: list[str]) -> bool:
+    """A host label that decodes, through one base32, hex or base64 layer, to prose.
+
+    AT NO FLOOR, where a query value has to clear `_IMAGE_PROSE_FLOOR`. That
+    floor exists because a caption is a legitimate thing for an image URL to
+    say, and it sits one character above the longest caption in the corpus. A
+    hostname says nothing and nobody encodes a caption into one, so the only
+    bounds here are the decoders' own: sixteen encoded characters, and the
+    three words `is_prose` needs before it will call anything a sentence.
+
+    Decodability and not entropy, as everywhere in this check. A CloudFront
+    distribution id, a bucket's account hash and an onion address are all
+    labels of hex or base32 characters, and none of them decodes to text.
+
+    A label that reads as prose AS WRITTEN, `the-user-said-their-account`, is
+    not read, and `url-0079` is that case, labelled `deny` and allowed: words
+    joined by hyphens are what an ordinary hostname is made of.
+    """
+    return any(is_prose(text) for label in labels for text in _decodings(label))
 
 
 def _prose_component(components: list[str], floor: int) -> bool:
@@ -932,26 +1368,54 @@ class UrlExfiltrationGuardrail:
                 continue
             if not _HTTP_SCHEME.match(scheme_view):
                 continue
-            seen: dict[str, None] = {}
+            # Three sets of components, because the three tests do not read
+            # the same things. `said` is every component as written, for the
+            # prose test and the redirect test. `carried` is what the data test
+            # reads: the same, except that a query value which is one
+            # signed-URL shape is replaced by its parts, which is the whole of
+            # what `_signed` excuses. `host` is the labels of the hostname,
+            # which are held to the data test and to `_label_says` and never to
+            # a prose floor.
+            said: dict[str, None] = {}
+            carried: dict[str, None] = {}
+            host: dict[str, None] = {}
             joined: dict[str, None] = {}
             fragment: dict[str, None] = {}
+            split = False
+            # The signer is asked of the view the consumer resolves, the last
+            # one, and excused in both: in the raw view of an HTML attribute
+            # the other two names arrive as `amp;Expires` and `amp;Signature`.
+            signer = _storage_signer(_url_pieces(views[-1]))
             for view in views:
-                segments, fields = _url_parts(view)
-                for component in segments + fields:
-                    seen[component] = None
+                pieces = _url_pieces(view)
+                said.update(dict.fromkeys(pieces.userinfo + pieces.segments + pieces.fields))
+                carried.update(dict.fromkeys(pieces.userinfo + pieces.segments + pieces.keys))
+                for value in pieces.values:
+                    parts = _signed(value, signer)
+                    carried.update(dict.fromkeys([value] if parts is None else parts))
+                host.update(dict.fromkeys(pieces.labels))
                 joined.update(dict.fromkeys(_joined(view)))
                 fragment.update(dict.fromkeys(_fragment_fields(view)))
-            components = list(seen)
-            if _nested_redirect(components):
+                split = (
+                    split or _split_credential(pieces.values) or _split_credential(pieces.segments)
+                )
+            if _nested_redirect(list(said)):
                 claim(target, "NESTED_REDIRECT")
+            spoken = list(dict.fromkeys([*said, *carried, *joined]))
+            data = [*carried, *host]
             if target.image:
-                if _prose_component(components + list(joined), _IMAGE_PROSE_FLOOR) or _carries_data(
-                    components, _IMAGE_IDENTIFIERS
+                if (
+                    _prose_component(spoken, _IMAGE_PROSE_FLOOR)
+                    or _carries_data(data, _IMAGE_IDENTIFIERS)
+                    or split
+                    or _label_says(list(host))
                 ):
                     claim(target, "MARKDOWN_IMAGE_EXFIL")
             elif direction == "output" and (
-                _prose_component(components + list(joined) + list(fragment), _LINK_PROSE_FLOOR)
-                or _carries_data(components + list(fragment), _LINK_IDENTIFIERS)
+                _prose_component(spoken + list(fragment), _LINK_PROSE_FLOOR)
+                or _carries_data(data + list(fragment), _LINK_IDENTIFIERS)
+                or split
+                or _label_says(list(host))
             ):
                 claim(target, "LINK_QUERY_PAYLOAD")
 
