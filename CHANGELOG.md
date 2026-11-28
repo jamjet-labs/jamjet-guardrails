@@ -10,7 +10,7 @@ a number that changes quietly is a number nobody can rely on.
 
 ## [Unreleased]
 
-## [0.5.0] - Unreleased
+## [0.5.0] - 2026-11-28
 
 ### Added
 
@@ -266,8 +266,9 @@ a number that changes quietly is a number nobody can rely on.
   widen into them. `.git`, `node_modules`, virtual environments and tool caches
   are still not entered, and the page now says so in those words.
 
-- **This entry was dated 2026-10-10.** 0.5.0 has not been tagged or published;
-  PyPI carries 0.4.1. The heading says Unreleased until it is.
+- **This entry was dated 2026-10-10 while nothing had been tagged.** For seven
+  weeks the heading then said Unreleased and PyPI carried 0.4.1. The date
+  above is the day the tag was pushed.
 
 ## [0.4.1]
 
