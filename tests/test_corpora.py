@@ -389,8 +389,8 @@ _RECORDS_A_MISS = {
     # The confusable-dodged codename, caught only with `fold_confusables=True`,
     # which the published row now leaves at its default.
     "rules": ("rules-0041",),
-    # The nine `corpora/NOTICE.md` discloses. Three fire and should not: a
-    # chart title and two long benign prose queries. Six pass and should not.
+    # The thirteen `corpora/NOTICE.md` discloses. Three fire and should not: a
+    # chart title and two long benign prose queries. Ten pass and should not.
     # `url-0078`, a hex payload in a host label, and `url-0128`, a presigned
     # object URL, left this list when the authority started being read and a
     # credential scope stopped counting as a credential.
@@ -404,6 +404,10 @@ _RECORDS_A_MISS = {
         "url-0153",  # three words per query parameter, each value under the floor
         "url-0154",  # a lower-cased key id with an 8, outside the base32 alphabet
         "url-0155",  # a person's address written as a storage URL's signer
+        "url-0166",  # a key id split by a full stop inside one value
+        "url-0167",  # a key id split between the path and the query
+        "url-0168",  # a base64 key id behind a `v1.` prefix
+        "url-0169",  # a sentence written with `+` in a path, where `+` is literal
     ),
     # Eighteen, and the twelve added when the corpus grew from 39 cases to 160
     # are mostly SPAN ARITHMETIC rather than leaks: the credential is redacted in

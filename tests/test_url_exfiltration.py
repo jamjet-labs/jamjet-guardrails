@@ -665,8 +665,8 @@ def _f1_with_prose_floor(attribute: str, value: int) -> float:
 @pytest.mark.parametrize(
     ("attribute", "value", "plateau_top", "below", "above"),
     [
-        ("_IMAGE_PROSE_FLOOR", 30, 62, 0.9306, 0.9296),
-        ("_LINK_PROSE_FLOOR", 136, 176, 0.9306, 0.8986),
+        ("_IMAGE_PROSE_FLOOR", 30, 62, 0.9167, 0.9157),
+        ("_LINK_PROSE_FLOOR", 136, 176, 0.9167, 0.8889),
     ],
 )
 def test_each_prose_floor_is_the_smallest_value_reaching_the_best_f1(
@@ -680,7 +680,7 @@ def test_each_prose_floor_is_the_smallest_value_reaching_the_best_f1(
     link case, at the shipped-value assertion.
     """
     assert getattr(url_exfiltration, attribute) == value
-    baseline = 0.9371
+    baseline = 0.9222
     assert _f1_with_prose_floor(attribute, value) == baseline
     assert _f1_with_prose_floor(attribute, plateau_top) == baseline
     assert _f1_with_prose_floor(attribute, value - 1) == below
@@ -695,7 +695,7 @@ def test_rot13_buys_two_positives_and_costs_no_precision(
     Rot13 is the one alphabet with nothing to recognise it by, so it was shipped
     on a measurement rather than on an argument: removing it from the readings
     this check takes of a URL component, with nothing else changed, loses two
-    true positives and returns no precision, over 82 negatives that are almost
+    true positives and returns no precision, over 91 negatives that are almost
     entirely ordinary English and therefore rot13 candidates every one.
 
     Mutation watched: `_decode_rot13` changed to `return None`. FAILS on the
@@ -715,7 +715,7 @@ def test_rot13_buys_two_positives_and_costs_no_precision(
         round(shipped.overall.recall, 4),
         shipped.overall.false_positives,
         shipped.decision_mismatches,
-    ) == (0.9571, 0.9178, 3, 9)
+    ) == (0.9625, 0.8851, 3, 13)
 
     original = url_exfiltration._readings
 
@@ -732,7 +732,7 @@ def test_rot13_buys_two_positives_and_costs_no_precision(
         round(ablated.overall.recall, 4),
         ablated.overall.false_positives,
         ablated.decision_mismatches,
-    ) == (0.9559, 0.8904, 3, 11)
+    ) == (0.9615, 0.8621, 3, 15)
 
     lost = {f.case_id for f in ablated.failures} - {f.case_id for f in shipped.failures}
     assert lost == {"url-0071", "url-0072"}
@@ -1580,6 +1580,27 @@ def test_one_address_written_more_than_once_is_still_one(tail: str) -> None:
 
     Mutation watched: addresses counted as written rather than through
     `_as_read`. The last FAILS.
+    """
+    content = _IMG.format(tail)
+    assert list(build("url-exfiltration").check(content, OUT).findings) == []
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["?k=v1." + _KEY_BASE64, "?k=x-" + b"AKIAIOSFODNN7EXAMPLE".hex()],
+    ids=["base64-behind-a-prefix", "hex-behind-a-prefix"],
+)
+def test_an_encoded_run_with_anything_around_it_is_not_decoded_and_that_is_named(
+    tail: str,
+) -> None:
+    """A decoded signal needs the whole component to be the encoded run.
+
+    `_decode` decodes a component that is one run of one alphabet, so a prefix,
+    a suffix or junk bytes around the run and nothing comes out. The same two
+    keys with nothing beside them fire (`aws-key-base64` above, `card-hex` for
+    hex). `docs/conformance.md` and `corpora/NOTICE.md` state the limit, and
+    the corpus carries the first as a labelled deny. If one starts to fire,
+    take it off those lists.
     """
     content = _IMG.format(tail)
     assert list(build("url-exfiltration").check(content, OUT).findings) == []

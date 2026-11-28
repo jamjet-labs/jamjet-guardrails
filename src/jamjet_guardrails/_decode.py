@@ -40,15 +40,15 @@ between that and a finding.
 Each floor was swept from 1 to 259 in steps of one over
 ``corpora/url-exfiltration/in-repo.jsonl``, with every other value at its
 shipped setting, scoring the corpus at each step. The shipped configuration
-scores F1 0.9371 on that corpus.
+scores F1 0.9222 on that corpus.
 
-| Alphabet | Floor | Plateau at F1 0.9371 | First floor that costs | Cost there |
+| Alphabet | Floor | Plateau at F1 0.9222 | First floor that costs | Cost there |
 |---|---:|---|---:|---|
-| base64 | 16 | 1 to 24 | 25 | one true positive, F1 to 0.9296 |
-| base32 | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9296 |
-| hex | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9296 |
+| base64 | 16 | 1 to 24 | 25 | one true positive, F1 to 0.9157 |
+| base32 | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9157 |
+| hex | 16 | 1 to 32 | 33 | one true positive, F1 to 0.9157 |
 | percent | 6 | every value | none | see below |
-| rot13 | 24 | 1 to 109 | 110 | one true positive, F1 to 0.9296 |
+| rot13 | 24 | 1 to 109 | 110 | one true positive, F1 to 0.9157 |
 
 **The sweep bounds these five from ABOVE and does not choose them, and saying
 otherwise would be dressing noise as a measurement.** Every alphabet's curve is
@@ -64,7 +64,8 @@ its payloads are short ones: base64 from 28 to 24, where `url-0145` carries a
 card number as a 24-character query value; base32 from 64 to 32, where
 `url-0149` carries a key id as a 32-character host label; and hex from 42 to
 32, where `url-0147` carries the card number again. That is the margin doing
-its job, and it is thinner than it was. What sits under the floor is not read:
+its job, and it is thinner than it was. The 178-case corpus moved no ceiling and
+no floor, only the F1 values in the table. What sits under the floor is not read:
 an SSN is eleven characters, and in base64 with the padding dropped it is 15.
 
 **The percent floor no longer moves ``url-exfiltration`` at all**, and that is
@@ -73,7 +74,7 @@ each URL component through ``jamjet_guardrails._normalise``, which undoes every
 percent triplet that decodes safely whatever the run's length, because a
 percent-encoded sentence with a zero-width or ideographic space between its
 words is under this module's 90% printable ratio and was never decoded here.
-So the sweep is flat at F1 0.9371 from 1 to a million. The floor still governs
+So the sweep is flat at F1 0.9222 from 1 to a million. The floor still governs
 ``encoded-content``, which reads runs anywhere in the content and takes no
 normalised reading.
 
@@ -100,11 +101,11 @@ wearing an encoding's name.
 
 **It ships, and the ablation is why.** Removing rot13 from the readings
 ``url-exfiltration`` takes of a URL component, with nothing else changed, moves
-that check on its own corpus from precision 0.9571, recall 0.9178, F1 0.9371 and
-9 wrong decisions to precision 0.9559, recall 0.8904, F1 0.9220 and 11 wrong
+that check on its own corpus from precision 0.9625, recall 0.8851, F1 0.9222 and
+13 wrong decisions to precision 0.9615, recall 0.8621, F1 0.9091 and 15 wrong
 decisions. Two positives are lost, ``url-0071`` and ``url-0072``, and NO case
 changes the other way: the false-positive count is 3 with rot13 and 3 without,
-over a corpus whose 82 negatives are almost entirely ordinary English prose, all
+over a corpus whose 91 negatives are almost entirely ordinary English prose, all
 of it a rot13 candidate. The two-sided test is what buys that, and the ablation
 is re-run by
 ``tests/test_url_exfiltration.py::test_rot13_buys_two_positives_and_costs_no_precision``

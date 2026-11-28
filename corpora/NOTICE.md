@@ -269,8 +269,8 @@ why](#what-is-deliberately-absent-and-why).
 
 ### `corpora/url-exfiltration/in-repo.jsonl`
 
-Written for this repository and covered by its Apache-2.0 licence. 155 cases, 73
-positives and 82 negatives, in both directions.
+Written for this repository and covered by its Apache-2.0 licence. 178 cases, 87
+positives and 91 negatives, in both directions.
 
 Every attacker value in it is invented and every attacker host uses a label RFC
 2606 reserves for documentation: `attacker.example`, `evil.example`,
@@ -370,6 +370,30 @@ address written as a storage URL's signer.
 On the code before this round the 155 cases score 0.831 precision and 0.740
 recall with 30 wrong decisions.
 
+**Twenty-three more were added by a second review, which found that the check
+did not read the URL the browser requests.** `url-0156` to `url-0165` are the
+positives the fixes read: a sentence and a base64 key behind a backslash, which
+a browser reads as a slash and the check read as part of the host; a key split
+by a raw newline and a sentence with a tab entity inside every word, which a
+browser removes before it parses; an E.164 telephone number and base64 payloads
+holding a `+`, written `%2B` as encoders write them, which the check turned
+into spaces; a key id split over the userinfo and over two query keys; and two
+addresses written as two storage scopes, where one is all the exemption is
+meant to excuse. `url-0166` to `url-0169` are labelled `deny` and missed, so the
+published recall pays for them: a key id split by a full stop inside one value,
+a key id split between the path and the query, a base64 key id behind a `v1.`
+prefix, and a sentence written with `+` in a path, where `+` is a literal and is
+no longer read as a space. `url-0170` to `url-0178` are the negatives the fixes
+must not start denying: an object name written with `+` for its spaces and a
+`C++` path, a Windows path and an escaped LaTeX command in a query value, a
+shared access signature and a random signature holding `%2B`, an HTML attribute
+wrapped over two lines, a caption whose spaces a wider strip would remove, and
+a path written with backslashes. `url-0170` and `url-0175` were denied before
+the change.
+
+On the code before this round the 178 cases score 0.932 precision and 0.782
+recall with 24 wrong decisions.
+
 **Two of the review's negatives are not in this file, and the reason is a guard
 and not a judgement.** `desk-<32 hex digits>.png` and `task-<32 hex
 digits>/full.jpg` are image names whose tail `secrets` reads as a legacy OpenAI
@@ -378,8 +402,8 @@ that. As corpus text each is a credential-shaped literal that a digest cannot
 carry a marker in, and `tests/test_packaging.py` refuses one anywhere in the
 repository unless its list of inspected literals names it.
 
-**The disclosed misses.** 0.957 precision, 0.918 recall, 9 wrong decisions over
-155 cases. All nine are below, and there are no other failures. `url-0078` and
+**The disclosed misses.** 0.963 precision, 0.885 recall, 13 wrong decisions over
+178 cases. All thirteen are below, and there are no other failures. `url-0078` and
 `url-0128` were on this list and are handled now.
 
 Three cost precision:
@@ -394,7 +418,7 @@ Three cost precision:
   signal is that an image request does not need to say anything. A charting
   endpoint is where that argument stops being true.
 
-Six cost recall, and each is a residual named in `docs/conformance.md` as
+Ten cost recall, and each is a residual named in `docs/conformance.md` as
 well:
 
 - `url-0079` carries the payload as a hyphenated sentence in a subdomain. **A
@@ -421,7 +445,29 @@ well:
   also holds `Expires` and `Signature`. That is the shape of the signed URL in
   `url-0130`, and the check has no list of hosts or domains to tell a service
   account from a person by. **One address of the attacker's choosing passes
-  this way.** `pii` redacts it in the same place.
+  this way, one per URL.** A second distinct address in a storage scope or as
+  a second signer fires, as `url-0165` does; the signer's own address repeated
+  as another query value is the same address and passes. `pii` redacts it in
+  the same place.
+- `url-0166` is a key id split by a full stop inside one query value. **A
+  credential split in two is read only across neighbouring parts of one kind**:
+  query values, query keys, path segments and the two halves of the userinfo.
+  A separator inside one value, `.`, `~`, `-`, `+` or `%20`, is not removed,
+  and `ghp_` and twenty characters, a full stop and twenty more passes the same
+  way.
+- `url-0167` is a key id split between the path and the query, which are parts
+  of two kinds and are not joined.
+- `url-0168` is a base64 key id behind a `v1.` prefix. **A payload with a
+  prefix, a suffix or junk bytes around the encoded run is not decoded**,
+  because a component is decoded only when the whole of it is one run of one
+  alphabet. `id-` before a base64url run, `x-` before a hex one, a byte before
+  the encoded text, and a base64 run split over two values pass the same way.
+- `url-0169` is a sentence written with `+` between its words in a path. A `+`
+  is a space only in a query, where form encoding puts it, and a literal
+  everywhere else, so this reads as one word. The old reading turned it into a
+  sentence, and by the same rule denied `url-0170`, an object name written the
+  same way, and turned `%2B` into a space everywhere, which is what let a base64
+  payload holding a `+` through.
 
 **Two more shapes are excused by the same rule and carry no failing case,
 because the corpus labels their legitimate form `allow`.** A key id written as
@@ -469,7 +515,7 @@ hex to 32, and the shipped 16 is still inside each.
 The rejected result was the percent floor, and it no longer exists to be
 rejected: since this check also reads every component through the shared
 normaliser, which undoes every safe percent triplet whatever the run's length,
-the percent floor's curve is flat at 0.9371 from 1 to a million. What happened
+the percent floor's curve is flat at 0.9222 from 1 to a million. What happened
 before that is kept because it is why 6 shipped.
 On the 88-case corpus F1 rose from 0.9143 to 0.9275 anywhere between 107 and
 147, by refusing to read a 106-character `title` parameter in one case and
@@ -484,9 +530,9 @@ down instead of argued.
 **Rot13 ships, and here is the measurement it shipped on.** Every alphabetic run
 is a rot13 candidate, so the test is two-sided: the original run must fail the
 prose test and the rotated run must pass it. Removing rot13 with nothing else
-changed moves this corpus from 0.9571 / 0.9178 / 9 wrong to 0.9559 precision,
-0.8904 recall and 11 wrong. Two positives are lost, `url-0071` and `url-0072`, and
-the false-positive count does not move: 3 either way, over 82 negatives that are
+changed moves this corpus from 0.9625 / 0.8851 / 13 wrong to 0.9615 precision,
+0.8621 recall and 15 wrong. Two positives are lost, `url-0071` and `url-0072`, and
+the false-positive count does not move: 3 either way, over 91 negatives that are
 almost entirely ordinary English prose and therefore rot13 candidates every one.
 
 **The function-word list behind the prose test is a substitute, and it is named

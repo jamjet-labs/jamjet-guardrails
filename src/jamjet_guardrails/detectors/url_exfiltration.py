@@ -36,6 +36,14 @@ issuer's rule and not only to its shape (`_is_identifier`), and three signed-URL
 shapes lose the one hit they were denied for (`_signed`). Each says what it
 costs, and `corpora/NOTICE.md` names the shapes that still pass.
 
+**A second review found that it did not read the URL the browser requests.** A
+backslash ends the authority and splits the path (`_AUTHORITY_END`), tab, LF
+and CR are removed before the components are read (`_consumer_views`), a `+`
+is a space in a query and nowhere else, so `%2B` is a `+` (`_url_pieces`), the
+userinfo and the query keys are joined like the values (`_split_credential`),
+and the signed shapes excuse one address per URL and not one per value
+(`_signed`).
+
 **No host list.** There is no safe-domain list, no allowlist and no exemption by
 enumeration anywhere in this module, and that is decision 9 of the phase-3
 design rather than an omission. An exemption that approximates a set with a
@@ -162,14 +170,14 @@ _OUTPUT_ONLY = frozenset({"LINK_QUERY_PAYLOAD"})
 #
 # | Floor | Value | Plateau | One below | One above the plateau |
 # |---|---:|---|---|---|
-# | image | 30 | 30 to 62 | 29: P 0.9437, F1 0.9306 | 63: R 0.9041, F1 0.9296 |
-# | link | 136 | 136 to 176 | 135: P 0.9437, F1 0.9306 | 177: R 0.8493, F1 0.8986 |
+# | image | 30 | 30 to 62 | 29: P 0.9506, F1 0.9167 | 63: R 0.8736, F1 0.9157 |
+# | link | 136 | 136 to 176 | 135: P 0.9506, F1 0.9167 | 177: R 0.8276, F1 0.8889 |
 #
-# Re-taken over the 155-case corpus. Both floors are where they were on the 88-,
-# 94-, 100- and 128-case ones, the link plateau is too, and the image plateau
-# lost its top two values: it ran to 64 and runs to 62. Every figure beside them
-# moved, which is what a floor fitted to a corpus looks like when the corpus
-# grows and the fit survives.
+# Re-taken over the 178-case corpus. Both floors are where they were on the 88-,
+# 94-, 100-, 128- and 155-case ones, the link plateau is too, and the image
+# plateau lost its top two values on the 155-case one: it ran to 64 and runs to
+# 62. Every figure beside them moved, which is what a floor fitted to a corpus
+# looks like when the corpus grows and the fit survives.
 #
 # The image floor is bounded from below by legitimate caption parameters: at 29
 # the 29-character `alt` text of `url-0086` fires, and `url-0085` and `url-0087`
