@@ -933,15 +933,23 @@ def test_the_top_level_help_names_scan_and_says_what_it_does(
     with pytest.raises(SystemExit) as exit_info:
         main(["--help"])
     assert exit_info.value.code == 0
-    # Whitespace collapsed, because argparse rewraps a description to the width
-    # of the terminal and a sentence may break anywhere.
-    out = " ".join(_text(capsys.readouterr().out).split())
-    assert "jamjet-guardrails scan [paths ...]" in out
-    assert "agent instruction files" in out
+
+    # Every space and newline removed from both sides before comparing. argparse
+    # rewraps the description to the width of the terminal, and it breaks a line
+    # at a hyphen as readily as at a space, so `jamjet-guardrails` can come out
+    # as `jamjet-` and `guardrails` on two lines. Collapsing whitespace to one
+    # space would then read `jamjet- guardrails`, and the test would pass or fail
+    # on the width of the machine running it.
+    def squeezed(text: str) -> str:
+        return "".join(text.split())
+
+    out = squeezed(_text(capsys.readouterr().out))
+    assert squeezed("jamjet-guardrails scan [paths ...]") in out
+    assert squeezed("agent instruction files") in out
     assert "hidden" in out
-    assert "jamjet-guardrails scan --help" in out
+    assert squeezed("jamjet-guardrails scan --help") in out
     # Above the options, and not only in the usage line, which lists the flags.
-    assert out.index("jamjet-guardrails scan [paths ...]") < out.index("options:"), (
+    assert out.index(squeezed("jamjet-guardrails scan [paths ...]")) < out.index("options:"), (
         "the help names scan only after the benchmark flags"
     )
 

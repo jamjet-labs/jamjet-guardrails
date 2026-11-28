@@ -240,12 +240,12 @@ def test_the_readme_python_blocks_are_all_found() -> None:
 def test_every_python_block_runs_as_pasted(code: str, tmp_path: Path) -> None:
     """A reader pastes a block into an empty file and runs it.
 
-    The test above runs the two blocks that print their output, inside this
-    process, in a namespace that already has this module's imports in reach.
-    That cannot see a block that leans on a name it never imported, which is
-    how the `script-constraint` snippet raised `NameError` on a clean install
-    while every test passed. Each block, whichever way it is fenced, runs here
-    in a new interpreter from an empty directory.
+    `test_every_python_block_runs_and_prints_the_text_block_after_it` runs only
+    the ```python blocks that are followed by a text block, and runs them inside
+    this process. It never ran the three blocks fenced `py`, and that is how the
+    `script-constraint` snippet raised `NameError` on a clean install while every
+    test passed. Each block, whichever way it is fenced and whether or not it
+    prints anything, runs here in a new interpreter from an empty directory.
     """
     done = subprocess.run(
         [sys.executable, "-c", code],
