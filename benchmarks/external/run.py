@@ -132,6 +132,10 @@ def _records(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     previous = csv.field_size_limit()
     csv.field_size_limit(max(previous, FIELD_LIMIT))
     problem = None
+    # Every path that leaves either of these unset also sets `problem`, which raises
+    # below. Setting them here says so without tracing it.
+    columns: list[str] = []
+    records: list[dict[str, str]] = []
     try:
         with path.open(newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle)

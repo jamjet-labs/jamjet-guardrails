@@ -1398,7 +1398,9 @@ def test_nothing_between_the_arguments_and_the_end_of_the_write_can_end_the_run_
     try:
         code, out, err = _in_process(monkeypatch, [], b"hello", stdin=stdin, stdout=stdout)
     except SystemExit as exc:
-        pytest.fail(f"SystemExit({exc.code!r}) escaped main, so the process would exit with it")
+        raise AssertionError(
+            f"SystemExit({exc.code!r}) escaped main, so the process would exit with it"
+        ) from exc
     assert code == 2
     assert out == b""
     assert err.count("\n") == 1
@@ -1490,10 +1492,12 @@ def test_ctrl_c_while_the_verdict_waits_on_a_reader_that_never_reads_is_130_and_
         child.send_signal(signal.SIGINT)
         try:
             child.wait(timeout=60)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             child.kill()
             child.wait()
-            pytest.fail("the child was still alive 60 s after Ctrl-C: its exit flush is blocked")
+            raise AssertionError(
+                "the child was still alive 60 s after Ctrl-C: its exit flush is blocked"
+            ) from exc
         err = child.stderr.read()
     finally:
         if child.poll() is None:
@@ -1686,8 +1690,10 @@ def test_ctrl_c_while_the_line_is_written_to_stderr_is_130_and_not_a_traceback(
     monkeypatch.setattr(sys, "stderr", _StderrInterrupted(where))
     try:
         code = check_cli._ended_by(stopped_by)
-    except KeyboardInterrupt:
-        pytest.fail("Ctrl-C while the line was written escaped, so the user sees a traceback")
+    except KeyboardInterrupt as exc:
+        raise AssertionError(
+            "Ctrl-C while the line was written escaped, so the user sees a traceback"
+        ) from exc
     assert code == 130
 
 
@@ -1714,8 +1720,10 @@ def test_ctrl_c_while_the_line_is_built_is_130_and_not_a_traceback(
     monkeypatch.setattr(sys, "stderr", io.StringIO())
     try:
         code = check_cli._ended_by(stopped_by)
-    except KeyboardInterrupt:
-        pytest.fail("Ctrl-C while the line was built escaped, so the user sees a traceback")
+    except KeyboardInterrupt as exc:
+        raise AssertionError(
+            "Ctrl-C while the line was built escaped, so the user sees a traceback"
+        ) from exc
     assert code == 130
 
 
@@ -1837,10 +1845,12 @@ def test_a_refusal_with_stderr_on_a_full_pipe_nobody_reads_ends_2_and_does_not_w
     os.close(write_end)
     try:
         out, _ = child.communicate(_REFUSED_INPUT, timeout=60)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         child.kill()
         child.communicate()
-        pytest.fail("the child was still alive after 60 s: it waited on a stderr nobody reads")
+        raise AssertionError(
+            "the child was still alive after 60 s: it waited on a stderr nobody reads"
+        ) from exc
     finally:
         rest = _drain(read_end)[junk:]
     assert child.returncode == 2, child.returncode
@@ -2027,8 +2037,8 @@ def test_a_line_that_could_not_be_written_leaves_nothing_for_the_exit_to_flush(
         monkeypatch.setattr(sys, "stderr", _BrokenStderr(write_end, raised))
         try:
             done = check_cli._ended_by(check_cli._Refusal("anything"))
-        except KeyboardInterrupt:
-            pytest.fail("Ctrl-C while the line was written escaped")
+        except KeyboardInterrupt as exc:
+            raise AssertionError("Ctrl-C while the line was written escaped") from exc
         assert stat.S_ISCHR(os.fstat(write_end).st_mode), "stderr still points at the pipe"
         assert sys.stderr is None
     finally:
@@ -2095,10 +2105,10 @@ def test_ctrl_c_with_stdout_and_stderr_on_one_stuck_pipe_is_130_and_ends_promptl
         child.send_signal(signal.SIGINT)
         try:
             child.wait(timeout=60)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             child.kill()
             child.wait()
-            pytest.fail("the child was still alive 60 s after Ctrl-C")
+            raise AssertionError("the child was still alive 60 s after Ctrl-C") from exc
     finally:
         if child.poll() is None:
             child.kill()
@@ -2200,8 +2210,8 @@ def test_ctrl_c_mid_write_is_130_whatever_the_descriptor_does(
     stdout = _StdoutWhoseDescriptorMisbehaves(_Stops(KeyboardInterrupt(), -1), how)
     try:
         code, _, err = _in_process(monkeypatch, [], b"hello", stdout=stdout)
-    except BaseException as exc:  # noqa: BLE001 - any escape is the failure being tested
-        pytest.fail(f"{type(exc).__name__} escaped main")
+    except BaseException as exc:  # any escape is the failure being tested
+        raise AssertionError(f"{type(exc).__name__} escaped main") from exc
     assert code == 130
     assert "interrupted" in err
 
@@ -2258,8 +2268,10 @@ def test_ctrl_c_while_waiting_for_stdin_is_exit_130_with_nothing_on_stdout(
 
     try:
         code, out, err = _in_process(monkeypatch, [], stdin=Stdin())
-    except KeyboardInterrupt:
-        pytest.fail("the interrupt escaped main, so the user would see a traceback")
+    except KeyboardInterrupt as exc:
+        raise AssertionError(
+            "the interrupt escaped main, so the user would see a traceback"
+        ) from exc
     assert code == 130
     assert out == b""
     assert err.count("\n") == 1

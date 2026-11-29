@@ -597,7 +597,6 @@ def _ended_by(exc: BaseException) -> int:
     cannot pass off its own exception as a refusal with a message of its choosing.
     """
     code = 2
-    message = "internal error; nothing was decided"
     try:
         kind = type(exc)
         if kind is _Refusal:
