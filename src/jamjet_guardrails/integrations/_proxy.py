@@ -44,10 +44,10 @@ from __future__ import annotations
 import inspect
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from jamjet_guardrails._messages import _Copy, fresh, is_identifier, type_name
+from jamjet_guardrails._messages import _Copy, fresh, is_identifier, type_name, walk
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Blocked, Guard, GuardResult
 
@@ -79,8 +79,10 @@ NEVER_READ: Mapping[str, str] = {
 }
 
 # A label: no whitespace, at most 128 characters, ASCII letters, digits and
-# `_ . - : / @ +` only. The one rule for what a never-read key may hold unread.
-_LABEL = re.compile(r"[A-Za-z0-9_.:/@+-]{0,128}")
+# `_ . -` only. The one rule for what a never-read key may hold unread. Reading
+# a value costs nothing when it is an identifier, and skipping one is the
+# dangerous side: with `@` an email would be unread, with `:` and `/` a URL.
+_LABEL = re.compile(r"[A-Za-z0-9_.-]{0,128}")
 
 _LOGPROBS = "a redaction cannot reach the logprobs, which repeat the reply's tokens"
 _AUDIO = "a redaction cannot reach the audio the reply carries"
@@ -265,9 +267,9 @@ Put = Callable[[list[dict[str, Any]]], dict[str, object]]
 Request = Callable[[dict[str, object]], tuple[list[Any], Put]]
 #: Writes one walked message's checked copy back into the reply's copy.
 Write = Callable[[dict[str, Any]], None]
-#: The reply's copy, and what the call sent (for echoes), to the messages to
-#: walk, each with its ``Write``.
-Reply = Callable[[dict[str, Any], dict[str, Any]], list[tuple[dict[str, Any], Write]]]
+#: The reply's copy, and what the call sent (for echoes), to the content the
+#: proxy knows and the flat read of everything else.
+Reply = Callable[[dict[str, Any], dict[str, Any]], "tuple[list[Part], Flat]"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,7 +416,7 @@ def labels_only(value: object) -> bool:
     """True when every leaf of ``value`` is None, a bool, a number or a label.
 
     A label is a string with no whitespace, at most 128 characters, of ASCII
-    letters, digits and ``_ . - : / @ +`` only; a mapping's keys are held to
+    letters, digits and ``_ . -`` only; a mapping's keys are held to
     the same rule. Only such a value under a never-read key, or under
     ``type``, is left unread.
     """
@@ -530,19 +532,155 @@ class Flat:
         return message, write
 
 
-def as_message(view: dict[str, Any], target: dict[str, Any]) -> tuple[dict[str, Any], Write]:
-    """``view``, a part of ``target``, walked as an assistant message.
+# A path the walk names in a refusal: keys and `?<n>` ordinals, joined by `.`,
+# and list indices in brackets.
+_SEGMENT = re.compile(r"(?:^|\.)([A-Za-z_][A-Za-z0-9_-]{0,63}|\?[0-9]+)|\[([0-9]+)\]")
+# What a value the walk refuses is replaced by in the walked copy, tried in
+# turn: absent, a text, a mapping, a list. The value itself is read flat.
+_STAND_INS: tuple[object, ...] = (None, "", {}, [])
+# Passes of the walk while settling one reply; each pass removes what it refused.
+_PASSES = 32
 
-    Given that role when it has none; the checked copy's fields go back into
-    ``target``.
+
+def _path(where: str) -> list[str | int] | None:
+    steps: list[str | int] = []
+    at = 0
+    while at < len(where):
+        found = _SEGMENT.match(where, at)
+        if found is None or found.end() == at:
+            return None
+        name, number = found.groups()
+        steps.append(int(number) if number is not None else name)
+        at = found.end()
+    return steps or None
+
+
+def _step(holder: Any, step: str | int) -> Any:
+    """The key ``step`` names in ``holder``: itself, or a `?<n>` ordinal resolved."""
+    if type(step) is str and step.startswith("?") and type(holder) is dict:
+        keys = list(holder)
+        number = int(step[1:])
+        return keys[number] if number < len(keys) else None
+    return step
+
+
+def _parent(root: Any, steps: list[str | int]) -> tuple[Any, Any] | None:
+    """The container that holds the value at ``steps``, and its key there; or None."""
+    holder = root
+    for number, step in enumerate(steps):
+        key = _step(holder, step)
+        last = number == len(steps) - 1
+        if type(holder) is dict and type(key) is str:
+            if last:
+                return holder, key
+            if key not in holder:
+                return None
+        elif type(holder) is list and type(key) is int and key < len(holder):
+            if last:
+                return holder, key
+        else:
+            return None
+        holder = holder[key]
+    return None
+
+
+@dataclass(slots=True)
+class Part:
+    """Content the proxy knows: fields of ``target`` walked as one assistant message.
+
+    ``view`` is a copy of those fields. When the walk refuses a value in it
+    for its type (a list of strings under ``citations``, a string where a
+    mapping belongs), ``settle`` puts a stand-in in the view and reads the
+    value flat, and ``write`` puts the value, rewritten, back in its place:
+    on the reply side a refusal there would lose a paid call, and reading is
+    the safe side. If a place cannot be settled, the whole part is read flat.
     """
-    injected = view.get("role") is None
-    walked = {**view, "role": "assistant"} if injected else view
 
-    def write(checked: dict[str, Any]) -> None:
-        target.update({k: v for k, v in checked.items() if not (injected and k == "role")})
+    target: dict[str, Any]
+    keys: tuple[str, ...]
+    # A message, walked with a role (given ``assistant`` when it has none), or
+    # a role-less item, walked by its type.
+    message: bool = True
+    view: dict[str, Any] = field(init=False)
+    # The role the walk reads was given here, not by the reply: never written back.
+    injected: bool = field(init=False)
+    whole: bool = False
+    # (steps, original holder, key, whether the key was absent), and the stand-in tried.
+    kept: list[tuple[list[str | int], Any, Any, bool]] = field(default_factory=list)
+    tried: dict[str, int] = field(default_factory=dict)
 
-    return walked, write
+    def __post_init__(self) -> None:
+        view: dict[str, Any] = _Copy()({key: self.target[key] for key in self.keys})
+        self.injected = self.message and view.get("role") is None
+        if self.injected:
+            view["role"] = "assistant"
+        self.view = view
+
+    def settle(self, where: str | None, flat: Flat) -> None:
+        """Read flat what the walk refused at ``where``, with a stand-in in its place."""
+        if self.whole:
+            return
+        steps = _path(where) if where else None
+        place = _parent(self.view, steps) if steps else None
+        if steps is None or place is None or where is None:
+            self.read_whole(flat)
+            return
+        holder, key = place
+        attempt = self.tried.get(where, -1) + 1
+        if attempt >= len(_STAND_INS):
+            self.read_whole(flat)
+            return
+        if attempt == 0:
+            original = _parent(self.target, steps)
+            if original is None:
+                self.read_whole(flat)
+                return
+            source, at = original
+            absent = type(source) is dict and at not in source
+            if not absent:
+                flat.value(source, at)
+            self.kept.append((steps, source, at, absent))
+        self.tried[where] = attempt
+        holder[key] = _Copy()(_STAND_INS[attempt])
+
+    def read_whole(self, flat: Flat) -> None:
+        self.whole = True
+        self.view = {"role": "assistant"}
+        for key in self.keys:
+            if not (self.injected and key == "role"):
+                flat.value(self.target, key)
+
+    def write(self, checked: dict[str, Any]) -> None:
+        """The checked copy's fields into ``target``, each settled value back in its place."""
+        if self.whole:
+            return
+        # Taken before the fields are replaced: a settled field of ``target``
+        # itself holds its rewritten value only until then.
+        settled = [None if absent else source[at] for _, source, at, absent in self.kept]
+        for key in self.keys:
+            if not (self.injected and key == "role"):
+                self.target[key] = checked[key]
+        for (steps, _source, _at, absent), value in zip(self.kept, settled, strict=True):
+            place = _parent(self.target, steps)
+            if place is None:
+                continue
+            holder, key = place
+            if absent:
+                if type(holder) is dict:
+                    holder.pop(key, None)
+            else:
+                holder[key] = value
+
+
+def settle(parts: list[Part], flat: Flat) -> None:
+    """Walk the parts until the walk refuses nothing in them, reading flat what it did."""
+    for _ in range(_PASSES):
+        refused = walk([part.view for part in parts], check_system=True).refused
+        if not refused:
+            return
+        for index, _part, _role, _reason, where in refused:
+            if index is not None and 0 <= index < len(parts):
+                parts[index].settle(where, flat)
 
 
 class UnreadableReply:
@@ -584,7 +722,8 @@ def _unappliable(copy: object) -> str | None:
 class _Read:
     copy: dict[str, Any] | None
     messages: list[Any]
-    writes: list[Write]
+    parts: list[Part]
+    flat: Write | None
     unappliable: str | None
     refusal: str | None
 
@@ -608,9 +747,12 @@ def _read(api: Api, reply: object, sent: dict[str, Any]) -> _Read:
             refusal = f"reply is {a_type(copy)}"
     if refusal is not None or type(copy) is not dict:
         # The walk refuses this stand-in, so the record says the reply was refused.
-        return _Read(None, [UnreadableReply()], [], None, refusal)
-    pairs = api.reply(copy, sent)
-    return _Read(copy, [m for m, _ in pairs], [w for _, w in pairs], _unappliable(copy), None)
+        return _Read(None, [UnreadableReply()], [], None, None, refusal)
+    parts, flat = api.reply(copy, sent)
+    settle(parts, flat)
+    message, write = flat.message("assistant")
+    messages = [part.view for part in parts] + [message]
+    return _Read(copy, messages, parts, write, _unappliable(copy), None)
 
 
 def _finish(api: Api, reply: Any, read: _Read, result: GuardResult) -> Any:
@@ -626,9 +768,12 @@ def _finish(api: Api, reply: Any, read: _Read, result: GuardResult) -> Any:
         raise Blocked(result)
     if result.decision == "allow":
         return reply
-    assert read.copy is not None
-    for write, checked in zip(read.writes, fresh(result.messages), strict=True):
-        write(checked)
+    assert read.copy is not None and read.flat is not None
+    checked = fresh(result.messages)
+    # The flat read first: a settled value is written back from where it was read.
+    read.flat(checked[-1])
+    for part, copied in zip(read.parts, checked[:-1], strict=True):
+        part.write(copied)
     try:
         rebuilt = type(reply).model_construct(**read.copy)
     except Exception:  # noqa: BLE001 - a redacted reply that cannot be rebuilt is not returned

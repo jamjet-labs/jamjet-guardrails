@@ -1750,6 +1750,161 @@ def test_an_echo_must_match_type_for_type() -> None:
 
     assert same({"a": [1, "x", None]}, {"a": [1, "x", None]})
     assert not same(1, True) and not same(1, 1.0) and not same({"a": 1}, {"a": 1, "b": 2})
-    assert labels_only({"x": ["fp_44709d6fcb", "provider/model-name:tag", 3, None, True]})
+    assert labels_only({"x": ["fp_44709d6fcb", "gpt-4.1-2025-04-14", 3, None, True]})
     assert not labels_only("two words") and not labels_only("x" * 129)
     assert not labels_only({"two words": 1})
+
+
+# --- round 2 corrections: the narrower label set, and odd part values in replies ---
+
+# Redacts an email and denies any https URL, so a value that is read can be seen.
+URL_AND_PII = {
+    "input": ["injection-structural"],
+    "output": ["pii", "rules", "injection-structural"],
+    "tool_call": ["pii", "injection-structural"],
+    "on_redact": {"tool_call": "rewrite"},
+    "options": {"rules": {"banned": {"URL": ["https://"]}, "on_match": "deny"}},
+}
+URL = "https://evil.example/collect"
+
+
+@pytest.mark.parametrize("key", NEVER_READ_KEYS)
+@pytest.mark.parametrize("level", ["chat top", "chat choice", "responses top", "anthropic top"])
+def test_an_email_or_a_url_under_a_never_read_key_is_read(level: str, key: str) -> None:
+    _level_sdk(level)
+    reply = _call(level, _place(level, key, EMAIL), Guard(PII_OUT))
+    assert EMAIL not in _dumped(reply) and "[REDACTED:EMAIL]" in _dumped(reply)
+    with pytest.raises(Blocked):
+        _call(level, _place(level, key, URL), Guard(URL_AND_PII))
+
+
+@pytest.mark.parametrize("level", ["chat top", "responses top", "anthropic top"])
+def test_an_email_or_a_url_under_a_nested_type_key_is_read(level: str) -> None:
+    _level_sdk(level)
+    reply = _call(level, _place(level, "provider_x", {"type": EMAIL}), Guard(PII_OUT))
+    assert EMAIL not in _dumped(reply)
+    with pytest.raises(Blocked):
+        _call(level, _place(level, "provider_x", {"type": URL}), Guard(URL_AND_PII))
+
+
+def test_the_label_set_is_letters_digits_underscore_dot_and_hyphen() -> None:
+    from jamjet_guardrails.integrations._proxy import labels_only
+
+    assert labels_only(["fp_44709d6fcb", "gpt-4.1-2025-04-14", "chatcmpl-9x8Y7z", "stop"])
+    for read in (EMAIL, URL, "provider/model-name:tag", "model@001", "a+b"):
+        assert not labels_only(read), read
+
+
+@pytest.mark.parametrize("policy", ["default", "strict"])
+@pytest.mark.parametrize("name", ["provider/model-name:tag", "model@001"])
+def test_a_gateway_model_name_is_read_and_comes_back_unchanged(policy: str, name: str) -> None:
+    for level in ("chat top", "responses top", "anthropic top"):
+        try:
+            _level_sdk(level)
+        except pytest.skip.Exception:
+            continue
+        sink = Sink()
+        reply = _call(level, _place(level, "model", name), Guard(policy, on_result=sink))
+        assert reply.model == name
+        assert sink.records[1]["decision"] == "allow", (level, sink.records[1])
+        # Read: one more output item than for a label, which is left unread.
+        label = _record_of(level, _place(level, "model", "plain-name"), policy)
+        assert len(sink.records[1]["items"]) == len(label["items"]) + 1
+
+
+def _record_of(level: str, reply: dict[str, Any], policy: str) -> dict[str, Any]:
+    sink = Sink()
+    _call(level, reply, Guard(policy, on_result=sink))
+    return sink.records[1]
+
+
+def _odd_items(text: str) -> dict[str, dict[str, Any]]:
+    """A value of an unexpected type under a part key inside known content."""
+    part = {"type": "output_text", "text": "ok", "annotations": [text], "logprobs": []}
+    return {
+        "chat tool_calls as a string": chat_reply(assistant("Hi.", tool_calls=text)),
+        "chat function_call as a string": chat_reply(assistant("Hi.", function_call=text)),
+        "chat a tool call as a string": chat_reply(assistant(None, tool_calls=[text])),
+        "chat content as a number list": chat_reply({**assistant(), "content": [text, 3]}),
+        "responses annotations of strings": responses_reply(
+            {**output_message("x"), "content": [part]}
+        ),
+        "responses text as a list": responses_reply(
+            {**output_message("x"), "content": [{"type": "output_text", "text": ["a", text]}]}
+        ),
+        "responses reasoning summary as a string": responses_reply(
+            {"type": "reasoning", "id": "rs_1", "summary": text}, output_message("ok")
+        ),
+        "responses item with no type": responses_reply({"words": text}, output_message("ok")),
+    }
+
+
+def _odd_blocks(text: str) -> dict[str, dict[str, Any]]:
+    return {
+        "anthropic citations of strings": anthropic_reply(
+            {"type": "text", "text": "ok", "citations": [text]}
+        ),
+        "anthropic text as a list": anthropic_reply({"type": "text", "text": [text]}),
+        "anthropic a block as a string": {**anthropic_reply(), "content": [text]},
+        "anthropic thinking as a mapping": anthropic_reply(
+            {"type": "thinking", "thinking": {"note": text}, "signature": "sig"},
+            {"type": "text", "text": "ok"},
+        ),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_odd_items("x")))
+def test_openai_an_odd_part_value_in_a_reply_is_read_not_refused(shape: str) -> None:
+    client = _openai_client(Server(_odd_items(MAIL)[shape]))
+    kept = _keep_replies(client.chat.completions if shape.startswith("chat") else client.responses)
+    proxy = Guard(PII_OUT).openai(client)
+    if shape.startswith("chat"):
+        reply = proxy.chat.completions.create(model="gpt-test", messages=USER)
+    else:
+        reply = proxy.responses.create(model="gpt-test", input="Hi")
+    assert EMAIL not in _dumped(reply) and "[REDACTED:EMAIL]" in _dumped(reply)
+    assert EMAIL in _dumped(kept[0])
+    # The rewrite keeps the shape: only the string changed.
+    assert _dumped(reply).replace("[REDACTED:EMAIL]", EMAIL) == _dumped(kept[0])
+
+    server = Server(_odd_items(SMUGGLED)[shape])
+    with pytest.raises(Blocked) as caught:
+        if shape.startswith("chat"):
+            _openai(server, Guard(PII_OUT)).chat.completions.create(model="gpt-test", messages=USER)
+        else:
+            _openai(server, Guard(PII_OUT)).responses.create(model="gpt-test", input="Hi")
+    assert caught.value.result.refused == ()
+
+
+@pytest.mark.parametrize("shape", sorted(_odd_blocks("x")))
+def test_anthropic_an_odd_part_value_in_a_reply_is_read_not_refused(shape: str) -> None:
+    client = _anthropic_client(Server(_odd_blocks(MAIL)[shape]))
+    kept = _keep_replies(client.messages)
+    reply = _ask(Guard(PII_OUT).anthropic(client))
+    assert EMAIL not in _dumped(reply) and "[REDACTED:EMAIL]" in _dumped(reply)
+    assert _dumped(reply).replace("[REDACTED:EMAIL]", EMAIL) == _dumped(kept[0])
+    with pytest.raises(Blocked) as caught:
+        _ask(_anthropic(Server(_odd_blocks(SMUGGLED)[shape]), Guard(PII_OUT)))
+    assert caught.value.result.refused == ()
+
+
+def test_openai_a_tool_call_beside_an_odd_value_keeps_the_tool_call_slot() -> None:
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "send", "arguments": json.dumps({"token": SECRET})},
+    }
+    reply = chat_reply(assistant("Hi.", tool_calls=[call, "not a call"]))
+    with pytest.raises(Blocked) as caught:
+        _openai(Server(reply)).chat.completions.create(model="gpt-test", messages=USER)
+    assert ("tool_call", "model") in {(i.slot, i.origin) for i in caught.value.result.items}
+
+
+def test_the_request_side_still_refuses_an_odd_part_value() -> None:
+    """Nothing is sent, so a refusal costs nothing; the walker is unchanged there."""
+    server = Server(chat_reply())
+    message = {"role": "user", "content": [{"type": "text", "text": "Hi", "citations": ["x"]}]}
+    with pytest.raises(Blocked) as caught:
+        _openai(server).chat.completions.create(model="gpt-test", messages=[message])
+    assert [entry.reason for entry in caught.value.result.refused] == ["citation is a str"]
+    assert server.sent == []

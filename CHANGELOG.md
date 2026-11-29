@@ -100,7 +100,11 @@ a number that changes quietly is a number nobody can rely on.
   as plain text. One record each way. Ids, type names, timestamps, the model
   name, the fingerprint, the service tier, token counts, finish and stop
   reasons, choice index and status are left unread only while they hold
-  labels; text there is read. A Responses field the call sent, echoed back
+  labels (letters, digits, `_`, `.` and `-`); anything else there, a URL or an
+  email included, is read. In a reply, a value of an unexpected type inside
+  the known content, such as a list of strings under `citations`, is read as
+  text rather than refused; a request with one is still refused before it is
+  sent. A Responses field the call sent, echoed back
   exactly as sent, is the caller's own and is not read. On deny the call
   raises `Blocked`, and on redact the caller gets a rewritten copy while the
   SDK's object is left as it was. A redaction that cannot reach the reply's

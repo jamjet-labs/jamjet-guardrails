@@ -13,8 +13,10 @@ not read. Every parameter not named as checked is sent unread.
 
 Out: each chat choice's message fields in ``_MESSAGE`` are walked as an
 assistant message, so its tool calls run the ``tool_call`` list, and each
-Responses ``output`` item is walked as an item. Everything else in the reply is
-read flat (``_proxy.Flat``), with the never-read labels left out.
+Responses ``output`` item is walked as an item; a value in them of a type the
+walk does not expect is read flat and put back (``_proxy.Part``). Everything
+else in the reply is read flat (``_proxy.Flat``), with the never-read labels
+left out.
 
 A Responses field this call sent, echoed back with exactly the value it sent,
 is the caller's own and is not read. An echo the call did not send, or one that
@@ -29,7 +31,7 @@ from jamjet_guardrails._messages import type_name
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Guard
 from jamjet_guardrails.integrations import _proxy
-from jamjet_guardrails.integrations._proxy import Api, Write
+from jamjet_guardrails.integrations._proxy import Api, Flat, Part
 
 LABEL = "Guard.openai"
 #: The public methods each pass-through resource keeps.
@@ -109,49 +111,37 @@ _MESSAGE = frozenset(
 )
 
 
-def _chat_reply(copy: dict[str, Any], sent: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
-    pairs: list[tuple[dict[str, Any], Write]] = []
-    flat = _proxy.Flat(reply=True)
+def _chat_reply(copy: dict[str, Any], sent: dict[str, Any]) -> tuple[list[Part], Flat]:
+    parts: list[Part] = []
+    flat = Flat(reply=True)
     choices: Any = copy.get("choices")
     known = type(choices) is list
     if known:
         for number, choice in enumerate(choices):
             if type(choice) is dict and type(choice.get("message")) is dict:
                 message = choice["message"]
-                view = {k: v for k, v in message.items() if k in _MESSAGE}
-                pairs.append(_proxy.as_message(view, message))
+                parts.append(Part(message, tuple(k for k in message if k in _MESSAGE)))
                 flat.fields(message, _MESSAGE)
                 flat.fields(choice, frozenset({"message"}), table=True)
             else:
                 flat.value(choices, number)
     flat.fields(copy, frozenset({"choices"} if known else ()), table=True, echoes=sent)
-    pairs.append(flat.message("assistant"))
-    return pairs
+    return parts, flat
 
 
-def _responses_reply(
-    copy: dict[str, Any], sent: dict[str, Any]
-) -> list[tuple[dict[str, Any], Write]]:
-    pairs: list[tuple[dict[str, Any], Write]] = []
-    flat = _proxy.Flat(reply=True)
+def _responses_reply(copy: dict[str, Any], sent: dict[str, Any]) -> tuple[list[Part], Flat]:
+    parts: list[Part] = []
+    flat = Flat(reply=True)
     output: Any = copy.get("output")
     known = type(output) is list
     if known:
         for number, item in enumerate(output):
             if type(item) is dict:
-                pairs.append((item, _replace(output, number)))
+                parts.append(Part(item, tuple(item), message=False))
             else:
                 flat.value(output, number)
     flat.fields(copy, frozenset({"output"} if known else ()), table=True, echoes=sent)
-    pairs.append(flat.message("assistant"))
-    return pairs
-
-
-def _replace(holder: list[Any], number: int) -> Write:
-    def write(checked: dict[str, Any]) -> None:
-        holder[number] = checked
-
-    return write
+    return parts, flat
 
 
 CHAT = Api("chat.completions.create", frozenset({"messages", "stream"}), _chat_request, _chat_reply)

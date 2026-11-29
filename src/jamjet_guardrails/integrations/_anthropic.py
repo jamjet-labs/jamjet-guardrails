@@ -9,8 +9,9 @@ this call does not carry and this proxy does not read. Every parameter not
 named as checked is sent unread.
 
 Out: the ``content`` blocks of every type are walked as the assistant message
-they are (a ``tool_use`` runs the ``tool_call`` list); everything else in the
-reply is read flat (``_proxy.Flat``), with the never-read labels left out. A
+they are (a ``tool_use`` runs the ``tool_call`` list), a value of a type the
+walk does not expect read flat and put back; everything else in the reply is
+read flat (``_proxy.Flat``), with the never-read labels left out. A
 ``redacted_thinking`` block holds no readable text and is listed as skipped.
 """
 
@@ -22,7 +23,7 @@ from jamjet_guardrails._messages import type_name
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Guard
 from jamjet_guardrails.integrations import _proxy
-from jamjet_guardrails.integrations._proxy import Api, Write
+from jamjet_guardrails.integrations._proxy import Api, Flat, Part
 
 LABEL = "Guard.anthropic"
 #: The public methods each pass-through resource keeps, as the pinned SDK names them.
@@ -55,13 +56,12 @@ def _request(given: dict[str, object]) -> tuple[list[Any], _proxy.Put]:
     return [*front, *messages], put
 
 
-def _reply(copy: dict[str, Any], sent: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
+def _reply(copy: dict[str, Any], sent: dict[str, Any]) -> tuple[list[Part], Flat]:
     # The content as an assistant message, so its blocks keep their types (a
     # tool use runs the tool_call list); everything else read flat.
-    flat = _proxy.Flat(reply=True)
+    flat = Flat(reply=True)
     flat.fields(copy, frozenset({"role", "content"}), table=True, echoes=sent)
-    content = {"role": copy.get("role"), "content": copy.get("content")}
-    return [_proxy.as_message(content, copy), flat.message("assistant")]
+    return [Part(copy, tuple(k for k in ("role", "content") if k in copy))], flat
 
 
 MESSAGES = Api("messages.create", frozenset({"messages", "system", "stream"}), _request, _reply)

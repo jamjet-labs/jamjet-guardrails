@@ -888,11 +888,16 @@ class Guard:
         ``output`` item. Everything else (filter results, provider fields,
         ``error``, the wire ``output_text``, an ``output`` that is not a list)
         is read flat, as its leaf strings, so no field is mistaken for a
-        message part. Ids, ``object`` and ``type``, timestamps, the model name,
+        message part. Inside the known content too, a value of a type the walk
+        does not expect (a list of strings under ``citations``, a string where
+        a mapping belongs) is read flat and written back, not refused; a
+        request with one is still refused, before anything is sent. Ids,
+        ``object`` and ``type``, timestamps, the model name,
         ``system_fingerprint``, ``service_tier``, ``usage``, finish and stop
         reasons, choice ``index`` and ``status`` are left unread only while
         they hold labels (no whitespace, at most 128 ASCII letters, digits and
-        ``_ . - : / @ +``); text there is read. Encrypted reasoning is not
+        ``_ . -``); anything else there, a URL or an email included, is read.
+        Encrypted reasoning is not
         read, as in ``check_messages``. A Responses field this call sent,
         echoed back with exactly the value it sent, is the caller's own and is
         not read. An echo the call did not send, or one that differs in any
