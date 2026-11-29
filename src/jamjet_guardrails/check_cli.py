@@ -15,6 +15,16 @@ that did not decide must not look like one that allowed. ``130`` is Ctrl-C. On
 stderr is one plain line. The code is decided only after the whole object and its
 newline have been written and flushed.
 
+That is structural. Once the arguments are parsed, ``main`` returns ``0`` or ``1``
+only from the end of ``_run``, which is after the write. Anything else that ends
+the run before then is a ``2``, whatever it is and wherever it comes from: loading
+the policy, loading a plugin's module, a check's factory, a check, reading, or
+writing. That includes ``SystemExit`` with any code, ``0`` and ``None`` among
+them, which a plugin can raise from code the library does not guard and which the
+interpreter would turn into an exit code of its own. Only the class is named on
+stderr, never the exception's code or message. The parser's own exit for
+``--help`` is raised before that and is left alone.
+
 What reaches the two streams. The record holds no text, only each check's name,
 version and decision, the type and span of each finding, and a SHA-256 of what
 the check read. On a deny ``content`` is ``null``, and on a redact it is the
@@ -117,10 +127,11 @@ exit codes:
   0  allow
   1  redact or deny
   2  no verdict: bad invocation, stdin that is not UTF-8 text, a verdict that
-     could not be written whole, or a fault inside the command (stdout is
-     empty and stderr is one line)
+     could not be written whole, or a fault inside the command
 
-  130 is Ctrl-C. Treat any exit code other than 0 as not allowed.
+  On 2, stderr is one line and stdout is empty or, if a write failed part way,
+  holds a cut-off line with no newline. 130 is Ctrl-C. Treat any exit code other
+  than 0 as not allowed.
 """
 
 
@@ -324,20 +335,6 @@ def _read_stdin() -> str:
     return _text_of(data)
 
 
-def _check(guard: Guard, text: str, direction: Direction, origin: Origin | None) -> GuardResult:
-    try:
-        return guard.check(text, direction=direction, origin=origin)
-    except KeyboardInterrupt:
-        raise
-    except BaseException as exc:  # noqa: BLE001 - see below
-        # The chain lets `KeyboardInterrupt` and `SystemExit` through on purpose,
-        # because they are the operator's. Here a `SystemExit(0)` out of a check
-        # would end this process with exit code 0 and nothing on stdout, which
-        # reads as an allow. Only the parser's own `SystemExit`, for `--help`, is
-        # this command's to raise, and it is raised outside this function.
-        raise _Refusal(_fault(exc)) from None
-
-
 def _encoded(result: GuardResult) -> bytes:
     """The whole answer as bytes, built before any of it is written."""
     content = None if result.decision == "deny" else result.text
@@ -384,7 +381,11 @@ def _write_all(stream: Any, data: bytes) -> None:
         try:
             buffer.flush()
             return
-        except BlockingIOError:
+        except BlockingIOError as exc:
+            if getattr(exc, "characters_written", 0):
+                # It took some and stopped: moving, however slowly, is not stalled.
+                stalls = 0
+                continue
             stalls += 1
             if stalls > _STALLS:
                 raise OSError("the stream flushed nothing") from None
@@ -424,8 +425,12 @@ def _discard_the_rest(stream: Any) -> None:
         pass
 
 
-def _run(argv: Sequence[str]) -> int:
-    args = _parser().parse_args(list(argv))
+def _run(args: argparse.Namespace) -> int:
+    """Everything after the arguments, and the only place a ``0`` or a ``1`` comes from.
+
+    It returns after the write and not before, so a caller that gets a code from it
+    knows the whole verdict was written. Whatever ends it sooner is for ``main``.
+    """
     direction = cast(Direction, args.direction)
     # `None` when it was not given, and `Guard.check` says what that means: the
     # origin is not restated here, so it cannot drift from the library's.
@@ -435,20 +440,34 @@ def _run(argv: Sequence[str]) -> int:
     # read for nothing.
     guard = _guard(args.policy)
     text = _read_stdin()
-    result = _check(guard, text, direction, origin)
+    result = guard.check(text, direction=direction, origin=origin)
     _write(_encoded(result))
     return 0 if result.decision == "allow" else 1
 
 
-def main(argv: Sequence[str]) -> int:
-    try:
-        return _run(argv)
-    except _Refusal as refusal:
-        _say(str(refusal))
+def _ended_by(exc: BaseException) -> int:
+    """The exit code for a run that stopped before its verdict was written."""
+    if isinstance(exc, _Refusal):
+        _say(str(exc))
         return 2
-    except KeyboardInterrupt:
+    if isinstance(exc, KeyboardInterrupt):
         _say("interrupted; nothing was decided")
         return 130
-    except Exception as exc:  # noqa: BLE001 - fail closed on any fault
-        _say(_fault(exc))
-        return 2
+    # `SystemExit` among the rest, whatever its code. Its code could be a string
+    # that holds text, so only the class is named.
+    _say(_fault(exc))
+    return 2
+
+
+def main(argv: Sequence[str]) -> int:
+    try:
+        args = _parser().parse_args(list(argv))
+    except SystemExit:
+        # The parser's own, for `--help`, raised before anything is checked.
+        raise
+    except BaseException as exc:  # noqa: BLE001 - fail closed on any fault
+        return _ended_by(exc)
+    try:
+        return _run(args)
+    except BaseException as exc:  # noqa: BLE001 - not a verdict, so not a 0 or a 1
+        return _ended_by(exc)

@@ -3,8 +3,9 @@
 The command is the door for shells, CI and other languages, so what it promises
 is what a script can rely on: `0` allow, `1` redact or deny, `2` no verdict
 (a bad invocation, stdin that is not UTF-8, or a fault inside the command). On
-`2` stdout is empty and stderr is one plain line, so nothing that looks like an
-allow ever comes from a run that did not decide. On a deny, nothing the caller
+`2` stderr is one plain line and stdout is empty, or holds a cut-off line when a
+write failed part way, so nothing that looks like an allow ever comes from a run
+that did not decide. On a deny, nothing the caller
 sent comes back on either stream.
 
 Most tests run the command as a script would, in a subprocess started the way
@@ -900,10 +901,17 @@ class _Trickle:
         self.flush_calls += 1
         if self.mode == "slow-flush" and self.flush_calls < 3:
             raise BlockingIOError(errno.EAGAIN, "would block", 0)
+        if self.mode == "moving-flush" and self.flush_calls <= 10:
+            # A reader that takes a byte at a time: every flush moves, none finishes.
+            raise BlockingIOError(errno.EAGAIN, "would block", 1)
+        if self.mode == "stuck-flush":
+            if self.flush_calls > 50:
+                raise OSError(errno.EIO, "the double gives up, so a loop with no limit ends")
+            raise BlockingIOError(errno.EAGAIN, "would block", 0)
 
 
 class _Out:
-    def __init__(self, buffer: _Trickle) -> None:
+    def __init__(self, buffer: Any) -> None:
         self.buffer = buffer
 
 
@@ -931,6 +939,31 @@ def test_a_write_that_never_moves_is_exit_2_and_not_a_hang(
     code, _, err = _in_process(monkeypatch, [], b"hello", stdout=_Out(_Trickle("zero")))
     assert code == 2
     assert err.count("\n") == 1
+
+
+def test_a_flush_that_keeps_making_progress_is_not_given_up_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow reader that is still moving is not a stalled one, however many rounds it takes."""
+    monkeypatch.setattr(check_cli, "_POLL", 0.0)
+    monkeypatch.setattr(check_cli, "_STALLS", 3)
+    sink = _Trickle("moving-flush")
+    code, _, err = _in_process(monkeypatch, [], b"hello", stdout=_Out(sink))
+    assert (code, err) == (0, "")
+    assert sink.flush_calls == 11, "the flush was given up before the reader had taken it all"
+    assert bytes(sink.data).endswith(b"}\n")
+
+
+def test_a_flush_that_never_moves_is_exit_2_and_not_a_hang(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_cli, "_POLL", 0.0)
+    monkeypatch.setattr(check_cli, "_STALLS", 3)
+    sink = _Trickle("stuck-flush")
+    code, _, err = _in_process(monkeypatch, [], b"hello", stdout=_Out(sink))
+    assert code == 2
+    assert err.count("\n") == 1
+    assert sink.flush_calls <= 10, "a flush that moves nothing was tried again and again"
 
 
 def test_the_exit_code_is_decided_after_the_last_byte_is_written(
@@ -1077,6 +1110,166 @@ def test_a_check_that_stops_the_process_is_not_an_allow_and_not_a_traceback(
     assert named.encode() in run.err
     assert b"Traceback" not in run.err
     _nothing_of(run, MARKER)
+
+
+# A check's FACTORY runs while the policy is built, before stdin is read. A
+# factory is somebody else's code just as a check is, and the chain only guards
+# calls to a check, so what a factory raises reaches this command bare.
+_RAISING_FACTORY = """
+import sys
+from jamjet_guardrails import register
+from jamjet_guardrails.eval.cli import main
+
+def factory(**options):
+    raise %s
+
+register("raises", factory)
+sys.exit(main())
+"""
+
+# Distinct from MARKER: it is only ever in a `SystemExit`'s string code, which
+# the interpreter would print on stderr if the exception were left to escape.
+CODE_TEXT = "CODEq9z4 text"
+
+
+def _raises_policy(root: Path) -> Path:
+    policy = root / "policy.json"
+    policy.write_text('{"input": ["raises"], "output": ["raises"]}', encoding="utf-8")
+    return policy
+
+
+@pytest.mark.parametrize(
+    ("raised", "code", "named"),
+    [
+        pytest.param("SystemExit(0)", 2, "SystemExit", id="system-exit-0"),
+        pytest.param("SystemExit(1)", 2, "SystemExit", id="system-exit-1"),
+        pytest.param("SystemExit(None)", 2, "SystemExit", id="system-exit-none"),
+        pytest.param(
+            "SystemExit(256)", 2, "SystemExit", id="system-exit-256-which-is-0-to-a-shell"
+        ),
+        pytest.param(f"SystemExit({CODE_TEXT!r})", 2, "SystemExit", id="system-exit-string"),
+        pytest.param("KeyboardInterrupt()", 130, "interrupted", id="ctrl-c"),
+    ],
+)
+def test_a_factory_that_stops_the_process_is_exit_2_with_nothing_on_stdout(
+    tmp_path: Path, raised: str, code: int, named: str
+) -> None:
+    """The policy is built before stdin is read, and an exit 0 here would have checked nothing."""
+    policy = _raises_policy(tmp_path)
+    run = _run(
+        ["--policy", str(policy)], f"hello {MARKER}".encode(), code=_RAISING_FACTORY % raised
+    )
+    assert run.code == code
+    assert run.out == b""
+    assert run.err.count(b"\n") == 1
+    assert named.encode() in run.err
+    assert b"Traceback" not in run.err
+    _nothing_of(run, MARKER, CODE_TEXT)
+
+
+_FACTORY_THAT_LEAVES = "def factory(**options):\n    raise SystemExit(%s)\n"
+_MODULE_THAT_LEAVES = (
+    "import sys\nsys.exit(%s)\n\ndef factory(**options):\n    raise AssertionError\n"
+)
+
+
+@_POSIX
+@pytest.mark.parametrize(
+    "module",
+    [
+        pytest.param(_FACTORY_THAT_LEAVES % "0", id="factory-exits-0"),
+        pytest.param(_FACTORY_THAT_LEAVES % repr(CODE_TEXT), id="factory-exits-with-a-string"),
+        pytest.param(_MODULE_THAT_LEAVES % "0", id="module-exits-0-at-import"),
+        pytest.param(_MODULE_THAT_LEAVES % repr(CODE_TEXT), id="module-exits-with-a-string"),
+    ],
+)
+def test_an_installed_check_that_stops_the_process_is_exit_2_from_the_console_script(
+    tmp_path: Path, module: str
+) -> None:
+    """The real console script, and a check found the way an installed package's is."""
+    script = Path(sys.executable).parent / "jamjet-guardrails"
+    if not script.exists():
+        pytest.skip("the console script is not installed beside this interpreter")
+    (tmp_path / "jg_t11_leaves.py").write_text(module, encoding="utf-8")
+    dist_info = tmp_path / "jg_t11_leaves-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: jg-t11-leaves\nVersion: 1.0\n", encoding="utf-8"
+    )
+    (dist_info / "entry_points.txt").write_text(
+        "[jamjet_guardrails.checks]\nraises = jg_t11_leaves:factory\n", encoding="utf-8"
+    )
+    policy = _raises_policy(tmp_path)
+    inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    env = _env(PYTHONPATH=os.pathsep.join([str(tmp_path), *inherited]))
+    done = subprocess.run(
+        [str(script), "check", "--policy", str(policy)],
+        input=f"hello {MARKER}".encode(),
+        capture_output=True,
+        check=False,
+        env=env,
+        timeout=180,
+    )
+    run = Run(done.returncode, done.stdout, done.stderr)
+    assert run.code == 2, (run.code, run.out[:200], run.err[:400])
+    assert run.out == b""
+    assert run.err.count(b"\n") == 1
+    assert b"SystemExit" in run.err
+    assert b"Traceback" not in run.err
+    _nothing_of(run, MARKER, CODE_TEXT)
+
+
+class _Leaves:
+    """A stream whose reads, or writes, end the process the way `sys.exit(0)` does."""
+
+    def read(self, size: int = -1) -> bytes:
+        raise SystemExit(0)
+
+    def write(self, data: Any) -> int:
+        raise SystemExit(0)
+
+    def flush(self) -> None:
+        raise SystemExit(0)
+
+
+class _LeavingStdin:
+    buffer = _Leaves()
+
+
+@pytest.mark.parametrize("place", ["guard", "stdin", "encode", "write", "flush"])
+def test_nothing_between_the_arguments_and_the_end_of_the_write_can_end_the_run_with_0(
+    monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """The exit code is 0 or 1 only on the way out of a finished write.
+
+    Each place below is one stage of the run, and each raises the exception that
+    would otherwise make the interpreter exit 0 with nothing on stdout."""
+
+    def leave(*args: object, **kwargs: object) -> None:
+        raise SystemExit(0)
+
+    stdin: object | None = None
+    stdout: object | None = None
+    if place == "guard":
+        monkeypatch.setattr("jamjet_guardrails.check_cli.Guard", leave)
+    elif place == "stdin":
+        stdin = _LeavingStdin()
+    elif place == "encode":
+        monkeypatch.setattr(GuardResult, "to_dict", leave)
+    elif place == "write":
+        stdout = _Out(_Leaves())
+    else:
+        sink = _Trickle("short")
+        monkeypatch.setattr(sink, "flush", _Leaves().flush)
+        stdout = _Out(sink)
+    try:
+        code, out, err = _in_process(monkeypatch, [], b"hello", stdin=stdin, stdout=stdout)
+    except SystemExit as exc:
+        pytest.fail(f"SystemExit({exc.code!r}) escaped main, so the process would exit with it")
+    assert code == 2
+    assert out == b""
+    assert err.count("\n") == 1
+    assert "SystemExit" in err
 
 
 def test_ctrl_c_while_waiting_for_stdin_is_exit_130_with_nothing_on_stdout(
@@ -1362,6 +1555,20 @@ def test_the_check_help_describes_the_options_the_json_and_the_three_exit_codes(
     assert "allow" in exit_codes["0"]
     assert "redact" in exit_codes["1"] and "deny" in exit_codes["1"]
     assert "UTF-8" in exit_codes["2"] or "UTF-8" in flat
+
+
+def test_the_check_help_says_what_stdout_holds_when_the_exit_code_is_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Empty, except that a write which failed part way leaves a cut-off line."""
+    with pytest.raises(SystemExit):
+        main(["check", "--help"])
+    flat = " ".join(_help(capsys).split())
+    assert (
+        "On 2, stderr is one line and stdout is empty or, if a write failed part way, "
+        "holds a cut-off line with no newline." in flat
+    )
+    assert "(stdout is empty and stderr is one line)" not in flat
 
 
 def test_scan_and_the_benchmark_run_are_dispatched_as_before(
