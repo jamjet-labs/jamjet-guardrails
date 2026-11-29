@@ -38,7 +38,7 @@ from types import MappingProxyType
 from typing import Literal, cast
 
 from jamjet_guardrails.authoring import Limits
-from jamjet_guardrails.detectors import AVAILABLE, build
+from jamjet_guardrails.detectors import AVAILABLE, _factory_for, build
 from jamjet_guardrails.detectors.url_exfiltration import _OUTPUT_ONLY as _URL_OUTPUT_ONLY
 from jamjet_guardrails.detectors.url_exfiltration import UrlExfiltrationGuardrail
 from jamjet_guardrails.errors import GuardrailUnavailableError
@@ -55,10 +55,13 @@ _InputList = Literal["user", "retrieved", "model", "tool", "system"]
 _KEYS = ("input", "output", "tool_call", "options", "on_redact")
 _ON_REDACT = ("block", "rewrite")
 
-# Checks a named policy uses that ship in a package of their own. A policy
-# naming one is refused while it cannot be built, and the refusal says what to
-# install, because "guardrail 'injection' is not available" alone does not.
-_PROVIDED_BY: Mapping[str, str] = MappingProxyType({"injection": "jamjet-guardrails-injection"})
+# Checks a named policy uses that come from a separate package, which is not
+# released yet. A policy naming one is refused while nothing answers for the
+# name, and the refusal says why, because "guardrail 'injection' is not
+# available" alone does not. It names no package and prints no install command:
+# no package for it is held on a public index, and a message that printed one
+# would install whoever registered the name.
+_NOT_RELEASED: frozenset[str] = frozenset({"injection"})
 
 # The bound `detectors` puts on a name it quotes, applied here to the message of
 # an exception a check's constructor raised, which may be a third party's prose.
@@ -573,6 +576,19 @@ def _slots(policy: Policy) -> list[tuple[str, Direction, tuple[str, ...]]]:
     ]
 
 
+def _answered(name: str) -> bool:
+    """True if a registered check or an installed entry point answers for ``name``.
+
+    The lookup ``build`` makes first. A factory that is found and then fails is
+    a check that is there and broken, not a package that is missing.
+    """
+    try:
+        _factory_for(name)
+    except GuardrailUnavailableError:
+        return False
+    return True
+
+
 def _validated(policy: Policy) -> Policy:
     """Build every check once, and refuse one that cannot run where it is placed."""
     where: dict[str, list[tuple[str, Direction]]] = {}
@@ -589,11 +605,13 @@ def _validated(policy: Policy) -> Policy:
             # a policy is a configuration seam, and a caller who wraps it in
             # `except GuardrailUnavailableError` must not be walked past.
             hint = ""
-            if check in _PROVIDED_BY:
-                package = _PROVIDED_BY[check]
+            if check in _NOT_RELEASED and not _answered(check):
+                from jamjet_guardrails import __version__
+
                 hint = (
-                    f". {check!r} is provided by the separate package {package!r}; "
-                    f"install it with `pip install {package}`"
+                    f". {check!r} comes from a separate package that is not released yet, "
+                    "so no policy that names it, 'default+model' included, can be built in "
+                    f"jamjet-guardrails {__version__}; use 'default'"
                 )
             raise GuardrailUnavailableError(
                 f"policy refused: check {check!r} (in {slots}) cannot be built: "

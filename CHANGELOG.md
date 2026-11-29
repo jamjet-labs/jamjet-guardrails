@@ -66,9 +66,12 @@ stated in the entry it belongs to.
   options for a check no list runs, an option in a shape its check cannot take
   and a check placed where its direction never runs or where none of its
   selected finding types can fire, and builds every check once to prove it
-  can be built. `default+model` names a model check from a
-  separate package that is not released, and loading it raises and names the
-  package. `docs/conformance.md` has the schema.
+  can be built. `default+model` names a model check from a separate package
+  that is not released, and loading it raises, says the package is not
+  released and points at `default`. The refusal names no package and prints
+  no install command, and when a registered or installed `injection` check is
+  there and fails, it says what that check raised and nothing about a
+  release. `docs/conformance.md` has the schema.
 - **Conversations and tool traffic.** `Guard.check_messages` and
   `Guard.messages` read OpenAI and Anthropic message lists and Responses
   items: roles map to origins, system and developer messages are skipped

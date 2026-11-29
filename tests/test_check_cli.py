@@ -372,11 +372,12 @@ def test_an_unknown_policy_name_lists_the_names_and_says_which_of_them_is_refuse
         assert name in line
     assert ".json" in line and ".toml" in line
     if _injection_package_is_missing():
-        # Listed, and not usable here: the line says so and says what to install,
-        # so a reader does not try the name next.
+        # Listed, and not usable here: the line says so and says why, so a
+        # reader does not try the name next. It prints no install command.
         refused = line[line.index("refused") :]
         assert "default+model" in refused
-        assert "jamjet-guardrails-injection" in refused
+        assert "not released yet" in refused
+        assert "pip install" not in refused
         assert "default" in line[: line.index("refused")]
 
 
@@ -482,7 +483,8 @@ def test_a_listed_policy_that_cannot_be_built_here_is_exit_2_and_says_why() -> N
     if not _injection_package_is_missing():  # pragma: no cover - the package is installed
         pytest.skip("the optional injection package is installed")
     line = _refused(_run(["--policy", "default+model"]))
-    assert "jamjet-guardrails-injection" in line
+    assert "comes from a separate package that is not released yet" in line
+    assert "pip install" not in line
 
 
 def test_a_bad_policy_is_refused_before_stdin_is_read(tmp_path: Path) -> None:

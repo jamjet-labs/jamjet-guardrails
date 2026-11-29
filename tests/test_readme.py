@@ -1171,9 +1171,11 @@ def test_no_check_scores_toxicity_as_the_readme_says() -> None:
 def test_the_model_policy_raises_while_its_package_is_not_released() -> None:
     """The README describes the model package as coming, and says what happens until then.
 
-    `Guard("default+model")` has to raise the error it names, and that error has
-    to name what to install. When the package exists and is installed, this
-    skips, and the README sentence is the next thing to change.
+    `Guard("default+model")` has to raise the error it names, and that error
+    says the package is not released and points at `default`. It names no
+    package and prints no install command: the name is held on no public index.
+    When the package exists and is installed, this skips, and the README
+    sentence is the next thing to change.
     """
     import importlib.util
 
@@ -1181,11 +1183,16 @@ def test_the_model_policy_raises_while_its_package_is_not_released() -> None:
 
     if importlib.util.find_spec("jamjet_guardrails_injection") is not None:
         pytest.skip("the model package is installed; the README's 'coming' sentence is stale")
-    with pytest.raises(GuardrailUnavailableError, match="pip install jamjet-guardrails-injection"):
+    with pytest.raises(GuardrailUnavailableError) as caught:
         Guard("default+model")
+    message = str(caught.value)
+    assert "comes from a separate package that is not released yet" in message
+    assert "use 'default'" in message
+    assert "pip install" not in message
     text = _flat(_section("## What it does not catch"))
     assert 'is coming. Until it is released, `Guard("default+model")` raises' in text
-    assert "`GuardrailUnavailableError` and names the package it needs" in text
+    assert "`GuardrailUnavailableError` and says to use `default`." in text
+    assert "names the package it needs" not in text
 
 
 def test_no_bundled_check_calls_a_model_and_a_classifier_records_one() -> None:

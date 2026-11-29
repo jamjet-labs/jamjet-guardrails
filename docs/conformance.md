@@ -2195,7 +2195,8 @@ The validated, frozen value `load_policy` returns.
 The named policies are `default`, `strict` and `default+model`. Their lists are
 this implementation's defaults and not contract; the README tabulates
 `default`. `default+model` names a check, `injection`, that no package
-publishes yet, so loading it raises and says what to install.
+publishes yet, so loading it raises, says the package is not released and
+points at `default`. The refusal names no package and prints no install command.
 
 ## GuardResult and the audit record
 

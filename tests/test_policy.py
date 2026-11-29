@@ -109,9 +109,81 @@ def test_default_plus_model_is_refused_while_injection_is_not_installed(
     with pytest.raises(GuardrailUnavailableError) as exc:
         load_policy("default+model")
     message = str(exc.value)
-    assert "jamjet-guardrails-injection" in message, message
+    assert NOT_RELEASED in message, message
     assert "'injection'" in message
     assert "input.user" in message
+    assert "use 'default'" in message
+
+
+# The name the message used to print an install command for. It is held on no
+# public index, so whoever registered it would be installed by the message; the
+# message names no package now. Built by parts, so `git grep` for the name finds
+# only the model id under training/.
+UNHELD_NAME = "jamjet-guardrails-" + "injection"
+NOT_RELEASED = "comes from a separate package that is not released yet"
+
+
+def test_the_refusal_for_the_model_check_names_no_package_and_no_install_command(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        load_policy("default+model")
+    message = str(exc.value)
+    assert "pip install" not in message, message
+    assert UNHELD_NAME not in message, message
+    # The two pages that describe this refusal say the same.
+    root = Path(__file__).resolve().parent.parent
+    for page, sentence in (
+        (
+            "docs/conformance.md",
+            (
+                "so loading it raises, says the package is not released and points at `default`. "
+                "The refusal names no package and prints no install command."
+            ),
+        ),
+        (
+            "CHANGELOG.md",
+            (
+                "loading it raises, says the package is not released and points at `default`. "
+                "The refusal names no package and prints no install command, and when a "
+                "registered or installed `injection` check is there and fails, it says what that "
+                "check raised and nothing about a release."
+            ),
+        ),
+    ):
+        text = " ".join((root / page).read_text(encoding="utf-8").split())
+        assert sentence in text, page
+
+
+def test_the_not_released_sentence_is_left_out_when_a_registered_injection_check_fails(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    """A factory that is registered and raises is not a package that is missing,
+    so its refusal says what it raised and nothing about a release."""
+
+    def broken(**options: object) -> Guardrail:
+        raise ValueError("model weights not found")
+
+    register("injection", broken)
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        load_policy("default+model")
+    message = str(exc.value)
+    assert "ValueError: model weights not found" in message, message
+    assert "separate package" not in message, message
+
+
+def test_the_not_released_sentence_is_left_out_when_an_installed_injection_check_fails(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    """The same through an installed entry point, the other way a name is answered."""
+
+    def broken(**options: object) -> Guardrail:
+        raise ValueError("model weights not found")
+
+    fake_entry_points.add("injection", broken)
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        load_policy({"input": ["injection"], "output": ["pii"]})
+    assert "separate package" not in str(exc.value), str(exc.value)
 
 
 def _stand_in(name: str, directions: frozenset[Direction]) -> Callable[..., Guardrail]:

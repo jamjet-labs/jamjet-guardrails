@@ -80,7 +80,7 @@ paraphrase or in another language passes `injection-phrases`, and its corpus
 carries those as labelled misses. Nothing here scores toxicity. A separate
 package that runs a named third-party model on plain-language injection is
 coming. Until it is released, `Guard("default+model")` raises
-`GuardrailUnavailableError` and names the package it needs.
+`GuardrailUnavailableError` and says to use `default`.
 
 No bundled check calls a model. `ClassifierGuardrail` wraps a scorer you supply
 and records the model, revision and threshold on the verdicts it returns; no
