@@ -22,8 +22,15 @@ the policy, loading a plugin's module, a check's factory, a check, reading, or
 writing. That includes ``SystemExit`` with any code, ``0`` and ``None`` among
 them, which a plugin can raise from code the library does not guard and which the
 interpreter would turn into an exit code of its own. Only the class is named on
-stderr, never the exception's code or message. The parser's own exit for
-``--help`` is raised before that and is left alone.
+stderr, never the exception's code or message, and the step that names it and
+writes the line cannot change the code either: a class name that will not be read
+becomes a fixed word, and whatever writing the line raises is dropped, Ctrl-C
+excepted. The parser's own exit for ``--help`` is raised before that and is left
+alone.
+
+Once the write has started, a run that ends without having finished it, Ctrl-C
+included, points stdout at the null device before it returns, so that the
+interpreter's flush as it exits has nothing left to block on or fail at.
 
 What reaches the two streams. The record holds no text, only each check's name,
 version and decision, the type and span of each finding, and a SHA-256 of what
@@ -62,7 +69,6 @@ after ``_STALLS`` rounds in a row that take nothing.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import select
@@ -99,6 +105,8 @@ _POLL = 0.01
 _STALLS = 100
 # What is kept of a message that comes from a library.
 _MESSAGE_LIMIT = 2000
+# What is kept of the name of a class a plugin raised.
+_NAME_LIMIT = 200
 
 _DESCRIPTION = """\
 Read text on stdin, check it under a policy, and print the verdict as one JSON
@@ -224,16 +232,29 @@ def _parser() -> _Parser:
 
 def _say(message: str) -> None:
     """One line on stderr, made safe for a log, and never a reason to stop."""
-    # With stderr gone there is nothing to report to, and the exit code stands.
-    with contextlib.suppress(Exception):
+    # With stderr gone, or replaced by something that raises, there is nothing to
+    # report to and the exit code stands. Only Ctrl-C is the operator's to keep.
+    try:
         sys.stderr.write(f"{_PROG}: {safe_line(message)}\n")
         sys.stderr.flush()
+    except KeyboardInterrupt:
+        raise
+    except BaseException:  # noqa: BLE001 - reporting must not change the exit code
+        return
 
 
 def _fault(exc: BaseException) -> str:
     # The class only. The message of an exception raised while a text is being
-    # checked can hold that text.
-    return f"internal error ({type(exc).__name__}); nothing was decided"
+    # checked can hold that text. The class is somebody else's object and its name
+    # is one more thing that can raise, so a fixed word stands in for it then.
+    name = "unknown"
+    try:
+        found: object = type(exc).__name__
+        if type(found) is str:
+            name = found[:_NAME_LIMIT]
+    except BaseException:  # noqa: BLE001 - the name is not worth a different exit code
+        name = "unknown"
+    return f"internal error ({name}); nothing was decided"
 
 
 def _bounded(text: str) -> str:
@@ -423,6 +444,12 @@ def _write(data: bytes) -> None:
     except (OSError, ValueError):
         _discard_the_rest(stream)
         raise _Refusal("cannot write the verdict to stdout") from None
+    except BaseException:
+        # Ctrl-C, or an exit asked for from inside the stream: some of the bytes
+        # may be in the buffer still, and the flush at interpreter exit would
+        # block on them (a pipe nobody reads) or fail at them (a non-blocking one).
+        _discard_the_rest(stream)
+        raise
 
 
 def _discard_the_rest(stream: Any) -> None:
@@ -430,12 +457,14 @@ def _discard_the_rest(stream: Any) -> None:
 
     A reader that went away, or a file that is full, leaves bytes in the buffer,
     and the interpreter's own flush at exit would then print an ``Exception
-    ignored`` message of its own and exit 120, which is neither of ours.
+    ignored`` message of its own and exit 120, which is neither of ours. Ctrl-C
+    while the write waits on a reader that never reads leaves the same bytes, and
+    on a blocking pipe the flush at exit would wait on them for ever.
 
     The redirect is one way and is not undone: after it, this process's stdout is
     the null device. That is right for a command that is about to exit. A caller
-    that runs ``main`` in its own process and sees a write fail must not expect
-    to print to that stream again.
+    that runs ``main`` in its own process and sees a write fail or stop must not
+    expect to print to that stream again.
     """
     try:
         null = os.open(os.devnull, os.O_WRONLY)
@@ -468,17 +497,28 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _ended_by(exc: BaseException) -> int:
-    """The exit code for a run that stopped before its verdict was written."""
-    if isinstance(exc, _Refusal):
-        _say(str(exc))
-        return 2
-    if isinstance(exc, KeyboardInterrupt):
-        _say("interrupted; nothing was decided")
-        return 130
-    # `SystemExit` among the rest, whatever its code. Its code could be a string
-    # that holds text, so only the class is named.
-    _say(_fault(exc))
-    return 2
+    """The exit code for a run that stopped before its verdict was written.
+
+    Working out what to say is separate from saying it, and the code is settled
+    first, so that nothing raised by the reporting can change it: `exc` came from
+    code that is not ours and so can be asked nothing without risk.
+    """
+    code = 2
+    message = "internal error; nothing was decided"
+    try:
+        if isinstance(exc, _Refusal):
+            message = str(exc)
+        elif isinstance(exc, KeyboardInterrupt):
+            code = 130
+            message = "interrupted; nothing was decided"
+        else:
+            # `SystemExit` among the rest, whatever its code. Its code could be a
+            # string that holds text, so only the class is named.
+            message = _fault(exc)
+    except BaseException:  # noqa: BLE001 - the fixed words stand in for what was lost
+        code, message = 2, "internal error; nothing was decided"
+    _say(message)
+    return code
 
 
 def main(argv: Sequence[str]) -> int:
