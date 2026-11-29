@@ -257,6 +257,58 @@ def test_a_check_in_a_slot_whose_direction_it_does_not_declare_is_refused() -> N
     assert load_policy(_small(output=["url-exfiltration"], options=narrowed))
 
 
+_BEFORE = {o: ["injection-structural"] for o in ORIGINS}
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"input": ["url-exfiltration"]},
+        {"input": {**_BEFORE, "tool": ["url-exfiltration"]}},
+        {"input": {**_BEFORE, "system": ["url-exfiltration"]}},
+        {"input": ["url-exfiltration"], "output": ["url-exfiltration"]},
+    ],
+    ids=["every-origin", "tool-only", "system", "input-and-output"],
+)
+def test_an_input_slot_whose_selected_url_types_fire_on_output_only_is_refused(
+    where: dict[str, object],
+) -> None:
+    """`LINK_QUERY_PAYLOAD` never fires on input, so a policy that places the
+    check in an input slot with only that type selected would run it there on
+    every message and never report anything. It loaded, and found 0 of 8."""
+    policy = {
+        **_small(**where),
+        "options": {"url-exfiltration": {"types": ["LINK_QUERY_PAYLOAD"]}},
+    }
+    with pytest.raises(GuardrailUnavailableError, match="fires on output only") as exc:
+        load_policy(policy)
+    message = str(exc.value)
+    assert "'url-exfiltration'" in message and "LINK_QUERY_PAYLOAD" in message
+    assert "input." in message
+
+
+def test_output_only_url_types_load_where_one_of_them_can_fire() -> None:
+    both = {"url-exfiltration": {"types": ["LINK_QUERY_PAYLOAD", "SCRIPT_SCHEME"]}}
+    assert load_policy(_small(input=["url-exfiltration"], options=both))
+    alone = {"url-exfiltration": {"types": ["LINK_QUERY_PAYLOAD"]}}
+    assert load_policy(_small(output=["url-exfiltration"], options=alone))
+    assert load_policy(_small(tool_call=["url-exfiltration"], options=alone))
+
+
+def test_the_output_only_set_the_policy_reads_is_the_one_the_check_enforces() -> None:
+    """The policy imports the detector's own set, and the detector refuses the
+    same selection when it is told its direction: one set, two refusals."""
+    from jamjet_guardrails import policy as policy_module
+    from jamjet_guardrails.detectors import url_exfiltration
+
+    assert policy_module._URL_OUTPUT_ONLY is url_exfiltration._OUTPUT_ONLY
+    for type_name in url_exfiltration._OUTPUT_ONLY:
+        with pytest.raises(GuardrailUnavailableError, match="fires on output only"):
+            url_exfiltration.UrlExfiltrationGuardrail(
+                types={type_name}, directions=frozenset({"input"})
+            )
+
+
 def test_a_registered_output_only_check_is_refused_on_input_and_kept_on_tool_calls() -> None:
     register("out-only", _stand_in("out-only", frozenset({"output"})))
     with pytest.raises(GuardrailUnavailableError, match=r"'out-only'.*input\.user"):

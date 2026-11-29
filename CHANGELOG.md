@@ -64,8 +64,9 @@ stated in the entry it belongs to.
   file, and returns a frozen `Policy`. It refuses an unknown key, an unknown
   check, an empty list, an origin left out, a check listed twice in one list,
   options for a check no list runs, an option in a shape its check cannot take
-  and a check placed where its direction never runs, and builds every check
-  once to prove it can be built. `default+model` names a model check from a
+  and a check placed where its direction never runs or where none of its
+  selected finding types can fire, and builds every check once to prove it
+  can be built. `default+model` names a model check from a
   separate package that is not released, and loading it raises and names the
   package. `docs/conformance.md` has the schema.
 - **Conversations and tool traffic.** `Guard.check_messages` and

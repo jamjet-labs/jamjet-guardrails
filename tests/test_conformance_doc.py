@@ -1480,9 +1480,16 @@ def test_every_refusal_the_load_section_lists_is_one_load_policy_makes() -> None
             "output": ["url-exfiltration"],
             "options": {"url-exfiltration": {"directions": ["input"]}},
         },
+        "or where none of its selected finding types can fire": {
+            "input": ["url-exfiltration"],
+            "output": ["pii"],
+            "options": {"url-exfiltration": {"types": ["LINK_QUERY_PAYLOAD"]}},
+        },
     }
     section = " ".join(_subsection(POLICY, "What a load refuses").split())
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
     for phrase, policy in cases.items():
         assert phrase in section, f"the section no longer lists {phrase!r}"
+        assert phrase in changelog, f"the CHANGELOG's Policies bullet no longer lists {phrase!r}"
         with pytest.raises(GuardrailUnavailableError):
             load_policy(policy)

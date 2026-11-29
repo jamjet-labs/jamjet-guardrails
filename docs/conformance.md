@@ -2174,8 +2174,8 @@ sets `system` to the same list as `user`.
 `load_policy` raises `GuardrailUnavailableError`, naming the key or the check,
 for an unknown key, an unknown check, an empty list, an origin left out, a check
 listed twice in one list, options for a check no list runs, an option in a
-shape its check cannot take, and a check placed where its direction never runs.
-Every check a policy names is built once with its options at load, so a policy
+shape its check cannot take, and a check placed where its direction never runs
+or where none of its selected finding types can fire. Every check a policy names is built once with its options at load, so a policy
 that loads is a policy whose every check can be built. A `Guard` loads its
 policy in its constructor, so it fails there and not on the first call.
 

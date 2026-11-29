@@ -39,6 +39,8 @@ from typing import Literal, cast
 
 from jamjet_guardrails.authoring import Limits
 from jamjet_guardrails.detectors import AVAILABLE, build
+from jamjet_guardrails.detectors.url_exfiltration import _OUTPUT_ONLY as _URL_OUTPUT_ONLY
+from jamjet_guardrails.detectors.url_exfiltration import UrlExfiltrationGuardrail
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.protocol import Guardrail
 from jamjet_guardrails.types import Direction, Origin
@@ -603,6 +605,20 @@ def _validated(policy: Policy) -> Policy:
                     f"policy refused: check {check!r} is in {slot}, which runs in direction "
                     f"{direction!r}, and as configured it does not declare {direction!r}; "
                     "it would be skipped on every message there"
+                )
+            # The check refuses this selection itself when it is told it runs on
+            # input only. A policy builds it for both directions and places it,
+            # so the same refusal is made here, from the check's own set.
+            if (
+                direction == "input"
+                and isinstance(guardrail, UrlExfiltrationGuardrail)
+                and guardrail._types <= _URL_OUTPUT_ONLY
+            ):
+                raise GuardrailUnavailableError(
+                    f"policy refused: check {check!r} is in {slot} with only "
+                    f"{', '.join(sorted(guardrail._types))}, which fires on output only; "
+                    "it would run there and never report anything. Keep it in output, "
+                    "or select a type that fires on input as well"
                 )
     return policy
 
