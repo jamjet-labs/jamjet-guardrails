@@ -19,13 +19,15 @@ a number that changes quietly is a number nobody can rely on.
   record, the `check` command and what to do when a `Guard` raises. Its Python
   blocks are executed by `tests/test_readme.py` and their output compared with
   the block after each, as the README's are. The README links it first.
-- **Eight more examples, twelve in all.** `check_a_conversation.py`,
+- **Nine more examples, thirteen in all.** `check_a_conversation.py`,
   `check_tool_calls.py`, `wrap_a_function.py`, `choose_a_policy.py`,
-  `guard_a_client.py` (`Guard.anthropic` on a stand-in client, so no SDK and no
-  network), `check_async.py`, `bring_your_own_scorer.py` and
-  `run_the_check_command.py`. Each uses only the standard library and this
-  package, and `tests/test_examples.py` compares its output with the file of
-  the same name in `examples/expected/`. No behaviour changes.
+  `guard_an_openai_client.py` and `guard_a_client.py` (`Guard.openai` and
+  `Guard.anthropic` on stand-in clients, so no SDK and no network),
+  `check_async.py`, `bring_your_own_scorer.py` and `run_the_check_command.py`.
+  Each uses only the standard library and this package, and
+  `tests/test_examples.py` compares its output with the file of the same name in
+  `examples/expected/`, once as it runs and once with stdout limited to ASCII.
+  No behaviour changes.
 
 ## [0.6.0] - 2026-11-30
 
