@@ -69,9 +69,9 @@ stated in the entry it belongs to.
   can be built. `default+model` names a model check from a separate package
   that is not released, and loading it raises, says the package is not
   released and points at `default`. The refusal names no package and prints
-  no install command, and when a registered or installed `injection` check is
-  there and fails, it says what that check raised and nothing about a
-  release. `docs/conformance.md` has the schema.
+  no install command, and when a registered `injection` check, or an
+  installed one that loads, fails when it is built, it says what that check
+  raised and nothing about a release. `docs/conformance.md` has the schema.
 - **Conversations and tool traffic.** `Guard.check_messages` and
   `Guard.messages` read OpenAI and Anthropic message lists and Responses
   items: roles map to origins, system and developer messages are skipped

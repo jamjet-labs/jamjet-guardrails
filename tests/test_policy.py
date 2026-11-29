@@ -146,8 +146,8 @@ def test_the_refusal_for_the_model_check_names_no_package_and_no_install_command
             (
                 "loading it raises, says the package is not released and points at `default`. "
                 "The refusal names no package and prints no install command, and when a "
-                "registered or installed `injection` check is there and fails, it says what that "
-                "check raised and nothing about a release."
+                "registered `injection` check, or an installed one that loads, fails when it is "
+                "built, it says what that check raised and nothing about a release."
             ),
         ),
     ):
@@ -184,6 +184,23 @@ def test_the_not_released_sentence_is_left_out_when_an_installed_injection_check
     with pytest.raises(GuardrailUnavailableError) as exc:
         load_policy({"input": ["injection"], "output": ["pii"]})
     assert "separate package" not in str(exc.value), str(exc.value)
+
+
+def test_an_installed_injection_check_that_does_not_load_still_gets_the_not_released_sentence(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    """An entry point whose load() raises answers for no name, so the refusal
+    names the failed load and then says the package is not released. The
+    CHANGELOG's "an installed one that loads" leaves this case out."""
+    fake_entry_points.add("injection", ImportError("no torch"))
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        load_policy("default+model")
+    message = str(exc.value)
+    loaded = "entry point 'injection' from distribution 'some-dist' could not be loaded"
+    assert loaded in message, message
+    assert "ImportError raised; its message is withheld" in message, message
+    assert NOT_RELEASED in message, message
+    assert message.index(loaded) < message.index(NOT_RELEASED), message
 
 
 def _stand_in(name: str, directions: frozenset[Direction]) -> Callable[..., Guardrail]:
