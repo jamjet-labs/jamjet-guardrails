@@ -3006,8 +3006,8 @@ def test_call_shaped_text_inside_a_result_is_not_the_models_own(text: str, resul
     (read,) = found.items
     assert (read.slot, read.origin, read.field) == ("input", "tool", "content[0].content[0].input")
     assert (
-        "call-shaped text inside a result there takes the `tool` input list, because a tool "
-        "wrote it."
+        "call-shaped text inside a result part there, such as an `mcp_tool_result`, takes the "
+        "`tool` input list, because a tool wrote it."
     ) in _changelog()
 
 

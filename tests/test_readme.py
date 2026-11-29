@@ -1494,8 +1494,8 @@ def test_the_checks_page_says_what_is_read_raw_and_what_is_left_unread() -> None
             "is not checked."
         ),
         (
-            "A `signature` or `encrypted_content` that is one string, and the `data` of a "
-            "`redacted_thinking` block the model wrote, are left unread with no entry"
+            "A `signature` or `encrypted_content` that is one string is left unread with no "
+            "entry, and a `redacted_thinking` block the model wrote is skipped and listed"
         ),
         "in a reply the proxies leave such a value unread only while it is one base64 token.",
         (

@@ -39,10 +39,12 @@ Every key of every mapping is one of three kinds, and there is no fourth:
 
 Call text (the arguments, input and name of a tool call) runs in the
 ``tool_call`` slot only in a message the model wrote: an assistant message or
-a role-less call item, and not inside a result there, whose text a tool wrote.
-Anywhere else it runs in the input slot, with the origin
-its position has, so text a user wrote does not get the tool-call lists by
-looking like a call.
+a role-less call item, and not inside a result part there, whose text a tool
+wrote. Anywhere else it runs in the input slot, with the origin its position
+has, so text a user wrote does not get the tool-call lists by looking like a
+call. A role-less call item's own result keys (an ``mcp_call``'s ``output``,
+say) are not result parts: call-shaped text under them still runs in the
+``tool_call`` slot.
 
 A ``name`` and a mapping key are not text when they are a plain identifier;
 any other is checked where it stands. A key's redaction cannot be written
@@ -453,7 +455,7 @@ class _Ctx(NamedTuple):
     inside: str | None
     # In a message the model wrote (assistant, or a role-less call item):
     # call text runs in the tool_call slot. Anywhere else, in the input slot,
-    # and inside a result, whose text a tool wrote, wherever the result sits.
+    # and inside a result part, whose text a tool wrote, wherever the part sits.
     by_model: bool
     # In an assistant message or a reasoning item, where encrypted thinking
     # (`OPAQUE_PARTS`) is opaque.

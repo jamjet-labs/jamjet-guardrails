@@ -256,10 +256,10 @@ A `Guard` and the proxies leave some things unread. In a message, media
 payloads are skipped and listed in `skipped`: image, audio and video data, file
 data and file URLs, a base64 file or document whose media type is text
 included, so text sent that way is not checked. A `signature` or
-`encrypted_content` that is one string, and the `data` of a `redacted_thinking`
-block the model wrote, are left unread with no entry, because the provider
-signs or encrypts them; in a reply the proxies leave such a value unread only
-while it is one base64 token. The proxies send these request parameters
+`encrypted_content` that is one string is left unread with no entry, and a
+`redacted_thinking` block the model wrote is skipped and listed, because the
+provider signs or encrypts them; in a reply the proxies leave such a value
+unread only while it is one base64 token. The proxies send these request parameters
 unread: tool and function definitions, `tool_choice`, response and text format
 schemas, `prediction`, `web_search_options`, `include`, `metadata`, `user`,
 `stop`, `stop_sequences`, Anthropic `container` and `output_config`,
