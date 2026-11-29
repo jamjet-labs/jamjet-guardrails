@@ -8,6 +8,25 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
+## [Unreleased]
+
+### Documentation
+
+- **A usage guide, `docs/usage.md`.** One page from the install to each task a
+  `Guard` does, in the order a new user needs them: one call, a conversation,
+  tool calls and tool results, retrieved text, a client proxy, wrapping a
+  function, async, a policy, your own rule, a scorer you bring, the audit
+  record, the `check` command and what to do when a `Guard` raises. Its Python
+  blocks are executed by `tests/test_readme.py` and their output compared with
+  the block after each, as the README's are. The README links it first.
+- **Eight more examples, twelve in all.** `check_a_conversation.py`,
+  `check_tool_calls.py`, `wrap_a_function.py`, `choose_a_policy.py`,
+  `guard_a_client.py` (`Guard.anthropic` on a stand-in client, so no SDK and no
+  network), `check_async.py`, `bring_your_own_scorer.py` and
+  `run_the_check_command.py`. Each uses only the standard library and this
+  package, and `tests/test_examples.py` compares its output with the file of
+  the same name in `examples/expected/`. No behaviour changes.
+
 ## [0.6.0] - 2026-11-30
 
 0.6.0 adds `Guard`: one object, built from a policy, that checks text going in
@@ -1768,6 +1787,7 @@ First release.
   changes are in [corpora/NOTICE.md](corpora/NOTICE.md). The wheel contains code
   only.
 
+[Unreleased]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.0...HEAD
 [0.6.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.0...v0.4.1
