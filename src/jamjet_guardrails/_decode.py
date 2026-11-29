@@ -23,11 +23,23 @@ Private by name and on purpose. Nothing here is re-exported from the package
 root, and ``docs/conformance.md`` says a port may reach the same verdicts by any
 other means.
 
-Linear in the length of what it is given. Each alphabet is one ``finditer`` pass
-and each candidate run is decoded at most once per alphabet, so a caller pays per
-RUN rather than per document. It carries no published latency figure of its own,
-because it is not a check and nothing calls it on a whole document: the figure
-for its one caller today is in ``docs/performance.md`` under ``url-exfiltration``.
+Linear in the length of what it is given. Each alphabet is one pass over the
+content and each candidate run is decoded at most once per alphabet, so a caller
+pays per RUN rather than per document. It carries no published latency figure of
+its own: the figures for its two callers are in ``docs/performance.md`` under
+``url-exfiltration`` and ``encoded-content``.
+
+**That first sentence was false in 0.4.0, 0.4.1 and 0.5.0, and nothing
+measured saw it.** The percent alphabet was one regular expression, a class, a
+triplet and the class again, and on a run with no triplet in it the leading
+class consumed the whole run and then gave it back one character at a time,
+from every start position in the run. One unbroken word, one hex digest or one
+base64 blob paid for it: ``encoded-content``, which asks for the candidates
+once per call, took 2.27 seconds alone on a word of 50,000 letters under
+CPython 3.14.5, which at that growth is about seventeen minutes for a megabyte.
+``_percent_runs`` finds the same runs from the triplets outward, and
+``docs/performance.md`` records the measurement and the input classes the claim
+is now made over.
 
 ## The floors, and what each side of one costs
 
@@ -147,7 +159,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 # The five alphabets. Base32 is read by `url-exfiltration` only: `candidates`
 # does not offer base32 runs, so `encoded-content` sees the other four.
@@ -182,7 +194,15 @@ _HEX_FULL = re.compile(r"\A[0-9a-fA-F]+\Z")
 # A percent run is triplets and unreserved characters interleaved, and it must
 # carry at least one triplet: without that requirement every bare word in a path
 # is a percent candidate that decodes to itself.
-_PERCENT = re.compile(r"[%0-9A-Za-z\-._~+]*%[0-9A-Fa-f]{2}[%0-9A-Za-z\-._~+]*")
+#
+# The run was one pattern, `[%0-9A-Za-z\-._~+]*%[0-9A-Fa-f]{2}[%0-9A-Za-z\-._~+]*`,
+# and it was quadratic on any run of that class holding no triplet: the leading
+# class is greedy, so from EVERY start position in the run it consumed to the
+# end and backtracked one character at a time looking for a `%`. A run is now
+# found from its triplets outward by `_percent_runs`, which says why the two
+# report the same spans.
+_PERCENT_ALPHABET = "%0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-._~+"
+_PERCENT_RUN = re.compile(r"[%0-9A-Za-z\-._~+]+")
 _PERCENT_TRIPLET = re.compile(r"%[0-9A-Fa-f]{2}")
 
 # Letters and the spaces between them. Punctuation ends a run, which splits
@@ -490,6 +510,39 @@ def decode(run: str, encoding: str) -> str | None:
     return text
 
 
+def _percent_runs(content: str) -> list[tuple[int, int]]:
+    """Every maximal run of the percent alphabet that holds a triplet.
+
+    The same spans, in the same order, as ``finditer`` over the pattern this
+    replaced, and the reason is short. Every character of a triplet is in the
+    alphabet, so a match of that pattern lies inside one maximal run of the
+    alphabet; a run holding a triplet matches from its first character, because
+    the leading class reaches any triplet from there; and both classes are
+    greedy, so the match takes the whole run. A run with no triplet matched
+    nowhere, and it was the run that cost the time.
+
+    So this walks the triplets, which one pass finds, and for each one outside
+    the run already reported takes the run around it: back to the last
+    character before it that is not in the alphabet, forward by one match.
+    The slice handed to ``rstrip`` begins where the last reported run ended,
+    so the slices do not overlap and the whole walk is linear.
+    ``tests/test_linear_time.py`` holds it against the old pattern and times
+    it.
+    """
+    runs: list[tuple[int, int]] = []
+    reported = 0
+    for triplet in _PERCENT_TRIPLET.finditer(content):
+        at = triplet.start()
+        if at < reported:
+            continue
+        start = reported + len(content[reported:at].rstrip(_PERCENT_ALPHABET))
+        run = _PERCENT_RUN.match(content, at)
+        assert run is not None  # a triplet opens with `%`, which the run class holds
+        reported = run.end()
+        runs.append((start, reported))
+    return runs
+
+
 def candidates(content: str) -> list[tuple[int, int, str]]:
     """Every maximal run in each alphabet that clears that alphabet's floor.
 
@@ -506,16 +559,16 @@ def candidates(content: str) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     seen: set[tuple[int, int, str]] = set()
     order = {name: index for index, name in enumerate(ENCODINGS)}
-    for encoding, pattern in (
-        ("base64", _B64_STANDARD),
-        ("base64", _B64_URLSAFE),
-        ("hex", _HEX),
-        ("percent", _PERCENT),
-        ("rot13", _ROT13),
-    ):
+    runs: tuple[tuple[str, Iterable[tuple[int, int]]], ...] = (
+        ("base64", (match.span() for match in _B64_STANDARD.finditer(content))),
+        ("base64", (match.span() for match in _B64_URLSAFE.finditer(content))),
+        ("hex", (match.span() for match in _HEX.finditer(content))),
+        ("percent", _percent_runs(content)),
+        ("rot13", (match.span() for match in _ROT13.finditer(content))),
+    )
+    for encoding, spans in runs:
         floor = FLOORS[encoding]
-        for match in pattern.finditer(content):
-            start, end = match.span()
+        for start, end in spans:
             if end - start < floor:
                 continue
             key = (start, end, encoding)

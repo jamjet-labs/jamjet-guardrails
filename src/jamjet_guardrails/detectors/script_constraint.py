@@ -28,10 +28,11 @@ Cost, and the shape of it. Linear in the content length: two bisections over the
 vendored tables per code point, allocating nothing per character. 256 ms median
 for one megabyte of the seeded input recorded in `docs/performance.md`, on an
 Apple M3 Max under CPython 3.14.5, with the median rising 3.94x to 4.06x per 4x
-of input across the whole range from 1 KB. It is the slowest check in that table,
-and the reason is that it is the only one with no way to skip a character: a
-regular expression rejects most start positions on their first byte, and this
-check has to resolve every code point it is given. Measured under the fixture in
+of input across the whole range from 1 KB. It is the fourth slowest check in that
+table, behind three that scan the content twice, and the reason it is no faster
+is that it is the only one with no way to skip a character: a regular expression
+rejects most start positions on their first byte, and this check has to resolve
+every code point it is given. Measured under the fixture in
 `jamjet_guardrails.eval.fixtures`, which is the configuration the published row
 uses, and on an input that reports NO findings, so the figure is the pass path
 alone. `scripts/measure_throughput.py` reruns it, and `docs/performance.md`

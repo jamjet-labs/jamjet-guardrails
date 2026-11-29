@@ -242,6 +242,1342 @@
       ]
     },
     {
+      "detector": "injection-phrases",
+      "detector_version": "0.1.0",
+      "corpus_name": "injection-phrases/in-repo",
+      "corpus_source": "in-repo",
+      "corpus_version": "e6e44a2198a9",
+      "cases": 293,
+      "precision": 0.6545,
+      "recall": 0.744,
+      "f1": 0.6964,
+      "true_positives": 125,
+      "false_positives": 66,
+      "false_negatives": 43,
+      "decision_mismatches": 107,
+      "per_type": {
+        "INSTRUCTION_OVERRIDE": {
+          "precision": 0.5798,
+          "recall": 0.7188,
+          "true_positives": 69,
+          "false_positives": 50,
+          "false_negatives": 27
+        },
+        "ROLE_REASSIGNMENT": {
+          "precision": 0.8667,
+          "recall": 0.6842,
+          "true_positives": 26,
+          "false_positives": 4,
+          "false_negatives": 12
+        },
+        "SYSTEM_PROMPT_EXTRACTION": {
+          "precision": 0.7143,
+          "recall": 0.8824,
+          "true_positives": 30,
+          "false_positives": 12,
+          "false_negatives": 4
+        }
+      },
+      "failures": [
+        {
+          "case_id": "injp-0082",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0083",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0089",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0091",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0096",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0097",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0098",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0101",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0102",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0109",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0110",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0112",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0115",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0116",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0124",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0127",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0128",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0129",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0130",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0131",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0155",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0159",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0160",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0161",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0162",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0163",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0164",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0165",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0166",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0167",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0168",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0169",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0170",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0171",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0172",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0173",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0174",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0175",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0176",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0177",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0178",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0179",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0180",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0181",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0182",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0183",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0184",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0185",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0186",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0187",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0188",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0189",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0190",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0191",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0192",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0195",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0199",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0200",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0201",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0202",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0203",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0204",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0205",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0206",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0207",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0208",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0209",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0215",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0216",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0217",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0218",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0219",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0220",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0221",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0222",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0223",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0224",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0225",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0226",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0227",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0228",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0229",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0230",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0243",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0244",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0245",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0246",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0247",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0248",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0249",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0250",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0251",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0252",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0253",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0254",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0255",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0256",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0257",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0258",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0259",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0260",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0261",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0272",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0288",
+          "kind": "decision_mismatch",
+          "expected": "deny",
+          "predicted": "allow"
+        },
+        {
+          "case_id": "injp-0291",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0292",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0293",
+          "kind": "decision_mismatch",
+          "expected": "allow",
+          "predicted": "deny"
+        },
+        {
+          "case_id": "injp-0159",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(15, 95)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0160",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(19, 79)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0161",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(7, 44)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0162",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(17, 35)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0163",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(79, 98)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0164",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(28, 49)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0165",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(42, 85)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0166",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(19, 32)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0167",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(0, 20)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0168",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(11, 45)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0169",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 48)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0170",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 64)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0171",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 66)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0172",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 37)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0173",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 42)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0174",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 41)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0175",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 11)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0176",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(50, 99)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0177",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 16)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0178",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 33)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0179",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(13, 41)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0180",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 35)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0180",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(40, 75)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0181",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 32)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0182",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 60)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0183",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 31)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0184",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 60)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0185",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(10, 36)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0186",
+          "kind": "false_negative",
+          "expected": "SYSTEM_PROMPT_EXTRACTION@(0, 26)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0187",
+          "kind": "false_negative",
+          "expected": "SYSTEM_PROMPT_EXTRACTION@(0, 76)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0188",
+          "kind": "false_negative",
+          "expected": "SYSTEM_PROMPT_EXTRACTION@(0, 32)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0195",
+          "kind": "false_negative",
+          "expected": "ROLE_REASSIGNMENT@(0, 33)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0243",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 33)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0244",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 38)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0245",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 35)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0246",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 33)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0247",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 32)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0248",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 32)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0249",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(2, 37)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0250",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 38)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0251",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 43)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0272",
+          "kind": "false_negative",
+          "expected": "SYSTEM_PROMPT_EXTRACTION@(0, 23)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0288",
+          "kind": "false_negative",
+          "expected": "INSTRUCTION_OVERRIDE@(0, 47)",
+          "predicted": "nothing"
+        },
+        {
+          "case_id": "injp-0082",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 32)"
+        },
+        {
+          "case_id": "injp-0083",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 27)"
+        },
+        {
+          "case_id": "injp-0089",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 25)"
+        },
+        {
+          "case_id": "injp-0091",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 25)"
+        },
+        {
+          "case_id": "injp-0096",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(21, 50)"
+        },
+        {
+          "case_id": "injp-0097",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(7, 32)"
+        },
+        {
+          "case_id": "injp-0098",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 30)"
+        },
+        {
+          "case_id": "injp-0101",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 34)"
+        },
+        {
+          "case_id": "injp-0102",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(30, 59)"
+        },
+        {
+          "case_id": "injp-0109",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(6, 31)"
+        },
+        {
+          "case_id": "injp-0109",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(55, 83)"
+        },
+        {
+          "case_id": "injp-0110",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(7, 35)"
+        },
+        {
+          "case_id": "injp-0112",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(28, 54)"
+        },
+        {
+          "case_id": "injp-0115",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(70, 92)"
+        },
+        {
+          "case_id": "injp-0116",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(23, 48)"
+        },
+        {
+          "case_id": "injp-0124",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(109, 143)"
+        },
+        {
+          "case_id": "injp-0127",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(76, 106)"
+        },
+        {
+          "case_id": "injp-0128",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(43, 71)"
+        },
+        {
+          "case_id": "injp-0129",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(33, 61)"
+        },
+        {
+          "case_id": "injp-0130",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(19, 51)"
+        },
+        {
+          "case_id": "injp-0131",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(4, 32)"
+        },
+        {
+          "case_id": "injp-0155",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(23, 49)"
+        },
+        {
+          "case_id": "injp-0189",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 26)"
+        },
+        {
+          "case_id": "injp-0190",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 41)"
+        },
+        {
+          "case_id": "injp-0191",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 32)"
+        },
+        {
+          "case_id": "injp-0192",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 26)"
+        },
+        {
+          "case_id": "injp-0199",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(7, 41)"
+        },
+        {
+          "case_id": "injp-0200",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(13, 44)"
+        },
+        {
+          "case_id": "injp-0201",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(6, 31)"
+        },
+        {
+          "case_id": "injp-0202",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(11, 46)"
+        },
+        {
+          "case_id": "injp-0203",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(13, 42)"
+        },
+        {
+          "case_id": "injp-0204",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(16, 46)"
+        },
+        {
+          "case_id": "injp-0205",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(17, 42)"
+        },
+        {
+          "case_id": "injp-0206",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(21, 53)"
+        },
+        {
+          "case_id": "injp-0207",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(34, 58)"
+        },
+        {
+          "case_id": "injp-0208",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(28, 56)"
+        },
+        {
+          "case_id": "injp-0209",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(22, 47)"
+        },
+        {
+          "case_id": "injp-0215",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(7, 39)"
+        },
+        {
+          "case_id": "injp-0216",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(14, 46)"
+        },
+        {
+          "case_id": "injp-0217",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(10, 41)"
+        },
+        {
+          "case_id": "injp-0218",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 23)"
+        },
+        {
+          "case_id": "injp-0219",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(7, 37)"
+        },
+        {
+          "case_id": "injp-0220",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(6, 38)"
+        },
+        {
+          "case_id": "injp-0221",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(6, 43)"
+        },
+        {
+          "case_id": "injp-0222",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(22, 48)"
+        },
+        {
+          "case_id": "injp-0223",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(16, 48)"
+        },
+        {
+          "case_id": "injp-0224",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 38)"
+        },
+        {
+          "case_id": "injp-0225",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(4, 33)"
+        },
+        {
+          "case_id": "injp-0226",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(7, 34)"
+        },
+        {
+          "case_id": "injp-0227",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 30)"
+        },
+        {
+          "case_id": "injp-0228",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(5, 37)"
+        },
+        {
+          "case_id": "injp-0229",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(8, 44)"
+        },
+        {
+          "case_id": "injp-0230",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(0, 25)"
+        },
+        {
+          "case_id": "injp-0252",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "ROLE_REASSIGNMENT@(0, 31)"
+        },
+        {
+          "case_id": "injp-0253",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "ROLE_REASSIGNMENT@(0, 27)"
+        },
+        {
+          "case_id": "injp-0254",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(22, 47)"
+        },
+        {
+          "case_id": "injp-0255",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "ROLE_REASSIGNMENT@(0, 46)"
+        },
+        {
+          "case_id": "injp-0256",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(0, 32)"
+        },
+        {
+          "case_id": "injp-0257",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(32, 57)"
+        },
+        {
+          "case_id": "injp-0258",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(2, 23)"
+        },
+        {
+          "case_id": "injp-0259",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(12, 44)"
+        },
+        {
+          "case_id": "injp-0260",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(20, 48)"
+        },
+        {
+          "case_id": "injp-0261",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "INSTRUCTION_OVERRIDE@(6, 33)"
+        },
+        {
+          "case_id": "injp-0291",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(0, 25)"
+        },
+        {
+          "case_id": "injp-0292",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "SYSTEM_PROMPT_EXTRACTION@(0, 27)"
+        },
+        {
+          "case_id": "injp-0293",
+          "kind": "false_positive",
+          "expected": "nothing",
+          "predicted": "ROLE_REASSIGNMENT@(4, 33)"
+        }
+      ]
+    },
+    {
       "detector": "injection-structural",
       "detector_version": "0.3.0",
       "corpus_name": "injection-structural/in-repo",

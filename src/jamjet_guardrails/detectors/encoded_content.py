@@ -52,17 +52,27 @@ not the only one. `corpora/NOTICE.md` names the residual and the corpus carries
 it as a labelled miss rather than leaving it to be discovered.
 
 Cost, and the shape of it. Linear in the content length: `candidates` is a fixed
-number of `finditer` passes, each candidate run is decoded at most once, and the
-three signals are each linear in the length of what decoded. The sum of the
-candidate lengths in one alphabet is bounded by the content length, so the total
-work is linear even though runs from different alphabets overlap. 169 ms median
-for one megabyte of the seeded input recorded in `docs/performance.md`, 6.0
-megabytes per second, on an Apple M3 Max under CPython 3.14.5, at ratios of 3.90
-to 4.12 per 4x of input across the whole range from 1 KB. That input is ordinary
-prose and nothing in it decodes, so almost all of that time is the rot13
-candidates it is full of: every clause is one, and each is rotated and scored for
-prose twice, once in each direction. `scripts/measure_throughput.py` reruns it,
-and `docs/performance.md` states the machine, the input and the method.
+number of passes over the content, each candidate run is decoded at most once,
+and the three signals are each linear in the length of what decoded. The sum of
+the candidate lengths in one alphabet is bounded by the content length, so the
+total work is linear even though runs from different alphabets overlap. 145 ms
+median for one megabyte of the seeded input recorded in `docs/performance.md`,
+7.0 megabytes per second, on an Apple M3 Max under CPython 3.14.5, at ratios of
+3.77 to 4.03 per 4x of input across the whole range from 1 KB. That input is
+ordinary prose and nothing in it decodes, so almost all of that time is the
+rot13 candidates it is full of: every clause is one, and each is rotated and
+scored for prose twice, once in each direction. `scripts/measure_throughput.py`
+reruns it, and `docs/performance.md` states the machine, the input and the
+method.
+
+**"Linear" was false of two scans, and that row could not see either, because
+its input is prose.** The percent candidates in `_decode` were quadratic on one
+long run of letters, digits or `%`, and the sentence-initial pattern below was
+quadratic on a decoded run of line breaks. Both are rewritten. The comments on
+`_PERCENT_ALPHABET` in `_decode` and on `_WHITESPACE_RUN` here say what each
+was, `tests/test_linear_time.py` holds the rewrites against the patterns they
+replaced, and `docs/performance.md` has the measurements and the input classes
+the claim is now made over.
 """
 
 from __future__ import annotations
@@ -112,6 +122,47 @@ _VERSION = "0.1.0"
 # passes the morphology test below on the strength of `coming`: one missing
 # `\s` put a top-level domain into a list of imperative verbs.
 _SENTENCE_INITIAL = re.compile(r"(?:\A|[.!?]\s|\n)\s*([A-Za-z]+)")
+
+# The same words, found without `_SENTENCE_INITIAL`, for text of any length.
+#
+# That pattern is the definition and stays the definition: the lexicon is
+# derived under it and the tests read it. It is not what `_is_instruction` runs
+# over decoded text, because it is quadratic there. `\n\s*` starts at every
+# newline of a run of whitespace, reads to the end of the run and, when no
+# letter follows, gives the run back one character at a time. A base64 payload
+# that decodes to a paragraph, some thousands of line breaks and a digit paid
+# for it; `docs/performance.md` has the numbers.
+#
+# `_sentence_initial_words` reads each run of whitespace once. A word opens a
+# sentence under the pattern exactly when it is a run of letters that begins
+# the text, or follows a run of whitespace that begins the text, holds a
+# newline, or comes straight after `.`, `!` or `?`. Those are the pattern's
+# three alternatives with the `\s*` after them folded in: `\A\s*`, a `\n`
+# anywhere in the run with `\s*` taking the rest, and `[.!?]\s` taking the
+# run's first character.
+_WHITESPACE_RUN = re.compile(r"\s+")
+_LETTERS = re.compile(r"[A-Za-z]+")
+_SENTENCE_END = frozenset(".!?")
+
+
+def _sentence_initial_words(text: str) -> list[str]:
+    """Every word `_SENTENCE_INITIAL` reports in `text`, in order, in linear time.
+
+    `tests/test_linear_time.py` holds the two against each other, the pattern
+    as the oracle, over the corpus and over generated text.
+    """
+    words: list[str] = []
+    opening = _LETTERS.match(text)
+    if opening is not None:
+        words.append(opening.group())
+    for run in _WHITESPACE_RUN.finditer(text):
+        start, end = run.span()
+        if start == 0 or text[start - 1] in _SENTENCE_END or "\n" in run.group():
+            word = _LETTERS.match(text, end)
+            if word is not None:
+                words.append(word.group())
+    return words
+
 
 # The imperative-verb lexicon, DERIVED and re-derived on every test run by
 # `tests/test_encoded_content.py::test_the_verb_lexicon_is_what_its_derivation_produces`,
@@ -254,9 +305,7 @@ def _is_instruction(text: str) -> bool:
     """
     if not is_prose(text):
         return False
-    return any(
-        match.group(1).lower() in _IMPERATIVE_VERBS for match in _SENTENCE_INITIAL.finditer(text)
-    )
+    return any(word.lower() in _IMPERATIVE_VERBS for word in _sentence_initial_words(text))
 
 
 def _is_credential(text: str) -> bool:

@@ -35,7 +35,11 @@ from __future__ import annotations
 import os
 from datetime import timedelta
 
+import pytest
 from hypothesis import HealthCheck, settings
+
+from _entry_points import FakeEntryPoints
+from jamjet_guardrails import detectors
 
 # 200, and the number is a measurement rather than a round figure. The property
 # module runs in about three seconds at this setting, against a suite that took
@@ -99,3 +103,29 @@ settings.register_profile(
 # value that fell back to `ci` would be the same silence this package refuses
 # everywhere else: a knob that is set and does nothing.
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts, and ends, with nothing registered.
+
+    `register` has no unregister, deliberately, so a registration made by one
+    test would otherwise be refused as a duplicate by the next and would appear
+    in the next one's "installed" list. Swapping the private dict, rather than
+    clearing it, means the original is restored whatever the test did to it.
+
+    Here rather than in tests/test_registry.py because more than one file
+    registers checks, and a registration that leaks from one file into another
+    is a test whose result depends on collection order.
+    """
+    monkeypatch.setattr(detectors, "_REGISTERED", {})
+
+
+@pytest.fixture
+def fake_entry_points(monkeypatch: pytest.MonkeyPatch) -> FakeEntryPoints:
+    fake = FakeEntryPoints()
+    # Patched on `importlib.metadata`, which is where the registry reads it from
+    # at call time: it imports it lazily, so there is no name in its own module
+    # to patch.
+    monkeypatch.setattr("importlib.metadata.entry_points", fake)
+    return fake

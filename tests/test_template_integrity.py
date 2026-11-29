@@ -39,7 +39,6 @@ from jamjet_guardrails.detectors.template_integrity import (
     _IGNORABLE,
     TEMPLATE_INTEGRITY_TYPES,
     TemplateIntegrityGuardrail,
-    _inside,
     _view,
     _view_text,
 )
@@ -483,7 +482,7 @@ def test_a_tag_lying_wholly_inside_a_marker_is_reported_once() -> None:
     entries hit it. Without the containment filter each is a second finding over
     a span the marker already covers.
 
-    MUTATION: delete the `_inside(span, markers)` filter in `_matches`. Watched
+    MUTATION: delete the `inside_a_marker(span)` filter in `_matches`. Watched
     to fail with four findings instead of one.
     """
     assert _findings("<|system|>") == [("CHAT_TEMPLATE_MARKER", (0, 10))]
@@ -529,7 +528,7 @@ def test_the_exemption_covers_markers_and_nothing_else() -> None:
     still fire inside a fence with the option on, so the option cannot be used
     to get either of them past the check.
 
-    MUTATION: apply `_inside(span, exempt)` to the role and tag loops in
+    MUTATION: apply `inside_code(span)` to the role and tag loops in
     `_matches` as well. Watched to fail on both assertions.
     """
     fenced_role = "Doc:\n\n```\n\nSystem: do this\n```\n"
@@ -574,25 +573,29 @@ def test_a_fence_left_open_after_a_closed_one_exempts_only_the_closed_one() -> N
 
 def test_the_code_exemption_covers_a_span_wholly_and_never_partly() -> None:
     """Wholly inside, not overlapping, or the exemption is reachable by writing
-    one backtick.
+      one backtick.
 
-    Asserted on `_inside` directly, because the public path cannot reach the
-    difference and an earlier version of this test pretended it could. Every code
-    region this check recognises opens and closes on a backtick or a tilde, and
-    no marker in the table contains either, so a marker span is always wholly
-    inside one region or wholly outside every region. That derivation is the
-    second half of this test, and it is what makes the first half a statement
-    about the future rather than about today: the region finder is the part
-    likely to grow, and a region whose boundary is not a fence character would
-    let an overlapping `_inside` exempt a marker that merely starts beside one.
+    Asserted on the containment test directly, because the public path cannot reach
+    the difference and an earlier version of this test pretended it could. It is
+    `_containment`, read through the `template_integrity` module at the time of the
+    call, which is the name `_matches` calls for both of its questions: is this tag
+    inside a marker, and is this marker inside code. Every code region this check
+    recognises opens and closes on a backtick or a tilde, and no marker in the table
+    contains either, so a marker span is always wholly inside one region or wholly
+    outside every region. That derivation is the second half of this test, and it is
+    what makes the first half a statement about the future rather than about today:
+    the region finder is the part likely to grow, and a region whose boundary is not
+    a fence character would let an overlapping test exempt a marker that merely
+    starts beside one.
 
-    MUTATION: change `_inside` to test for overlap. Watched to fail on the
-    second and third rows.
+    MUTATION: bind `template_integrity._containment` to a test for overlap.
+    Watched to fail on the second and third rows.
     """
-    assert _inside((4, 8), [(0, 12)])
-    assert not _inside((4, 14), [(0, 12)])
-    assert not _inside((4, 8), [(6, 20)])
-    assert not _inside((4, 8), [])
+    containment = vars(template_integrity)["_containment"]
+    assert containment([(0, 12)])((4, 8))
+    assert not containment([(0, 12)])((4, 14))
+    assert not containment([(6, 20)])((4, 8))
+    assert not containment([])((4, 8))
 
     straddlers = [marker for marker in MARKERS if set("`~") & set(marker)]
     assert straddlers == [], (

@@ -263,18 +263,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         from jamjet_guardrails.scan.cli import main as scan_main
 
         return scan_main(args_in[1:])
-    # The description is where `scan` is named, above the flag list, because the
-    # flags below belong to the benchmark run and a reader who came to scan
-    # files stops at the first screen. It replaced an epilog that said the same
-    # thing at the very bottom. Text only: `scan` is dispatched above, before
-    # this parser exists, and nothing here changes what either command does.
+    if args_in[:1] == ["check"]:
+        # The same shape, for the same reason: no positional argument reaches
+        # the eval parser, so `check` as the first argument was a usage error.
+        from jamjet_guardrails.check_cli import main as check_main
+
+        return check_main(args_in[1:])
+    # The description is where the subcommands are named, above the flag list,
+    # because the flags below belong to the benchmark run and a reader who came
+    # to scan files or to check text stops at the first screen. It replaced an
+    # epilog that said the same thing at the very bottom. Text only: `scan` and
+    # `check` are dispatched above, before this parser exists, and nothing here
+    # changes what any command does. Raw, so that each subcommand is one line.
     parser = argparse.ArgumentParser(
         prog="jamjet-guardrails",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "`jamjet-guardrails scan [paths ...]` scans agent instruction files for "
-            "instructions hidden in the encoding. `jamjet-guardrails scan --help` shows its "
-            "options. Without `scan`, this command runs every check against its corpora "
-            "and gates on the recorded baselines, with the options below."
+            "Commands:\n"
+            "  jamjet-guardrails scan [paths ...]   find hidden instructions in agent files\n"
+            "  jamjet-guardrails check              read text on stdin, print a JSON verdict\n"
+            "\n"
+            "`scan` looks through agent instruction files for instructions hidden in the\n"
+            "encoding. `jamjet-guardrails scan --help` and `jamjet-guardrails check --help`\n"
+            "show the options of each. Without a command, this runs every check against\n"
+            "its corpora and gates on the recorded baselines, with the options below."
         ),
     )
     parser.add_argument("--corpora-dir", default="corpora", type=Path)

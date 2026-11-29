@@ -7,7 +7,6 @@ client does. Verified against litellm 1.104.2.
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
@@ -16,7 +15,7 @@ from litellm.exceptions import GuardrailRaisedException
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.types.utils import GenericGuardrailAPIInputs
 
-from jamjet_guardrails import ChainResult, Context, build_chain
+from jamjet_guardrails import Guard, GuardrailUnavailableError, GuardResult
 
 if TYPE_CHECKING:
     from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
@@ -26,38 +25,19 @@ AUDIT_LOG = logging.getLogger("jamjet_guardrails.litellm")
 DEFAULT_CHECKS = ("injection-structural", "pii", "secrets")
 
 
-def audit_record(result: ChainResult) -> dict[str, Any]:
-    """Which check, at which version, decided what about which text.
+def log_records(record: dict[str, Any]) -> None:
+    """One line per distinct text in a call: the library's audit record, which holds no content.
 
-    `saw` is the SHA-256 of the exact string each check inspected, so the record
-    ties a decision to its text without storing the text.
+    LiteLLM passes most request text twice, in `texts` and in
+    `structured_messages`. The two records of one text are equal, because
+    `saw` is the hash of the text, so the second is not logged again. A call
+    with a refusal, such as a message whose role the library does not know,
+    also logs the whole call record, whose `refused` says what and why.
     """
-    return {
-        "decision": result.decision,
-        "checks": [
-            {
-                "detector": verdict.provenance.detector,
-                "version": verdict.provenance.version,
-                "decision": verdict.decision,
-                "saw": verdict.saw,
-                "findings": [{"type": f.type, "span": f.span} for f in verdict.findings],
-            }
-            for verdict in result.verdicts
-        ],
-    }
-
-
-def decoded(arguments: str) -> str:
-    """Tool call arguments with their JSON escapes undone.
-
-    A model may write a hidden character as `\\udb40\\udc69` or a letter as
-    `\\u0073`, and the checks read characters, not escapes.
-    """
-    try:
-        value = json.loads(arguments)
-    except ValueError:
-        return arguments
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    for line in dict.fromkeys(json.dumps(item["record"]) for item in record["items"]):
+        AUDIT_LOG.info(line)
+    if record["refused"]:
+        AUDIT_LOG.info(json.dumps(record))
 
 
 class JamjetGuardrail(CustomGuardrail):
@@ -66,15 +46,25 @@ class JamjetGuardrail(CustomGuardrail):
     ) -> None:
         # litellm 1.104.2 catches ValueError and TypeError from a guardrail's
         # constructor, logs them, and starts the proxy WITHOUT that guardrail.
-        # A typo in config.yaml must stop the proxy instead, so both are
-        # re-raised as an error it does not catch.
+        # A typo in config.yaml must stop the proxy instead, so every error is
+        # re-raised as one it does not catch.
         try:
             if isinstance(jamjet_checks, str) or not jamjet_checks:
                 raise ValueError(f"jamjet_checks must be a non-empty list, got {jamjet_checks!r}")
             if not isinstance(allow_streaming, bool):
                 raise TypeError(f"allow_streaming must be true or false, got {allow_streaming!r}")
-            self.chain = build_chain(list(jamjet_checks))
-        except (ValueError, TypeError) as error:
+            checks = list(jamjet_checks)
+            policy = {
+                "input": checks,
+                "output": checks,
+                "tool_call": checks,
+                # Tool calls in a request already ran, so a redaction there is
+                # written back rather than refusing the conversation.
+                "on_redact": {"tool_call": "rewrite"},
+            }
+            # A gateway's callers write their own system messages, so they are checked.
+            self.guard = Guard(policy, check_system=True, on_result=log_records)
+        except (ValueError, TypeError, GuardrailUnavailableError) as error:
             raise RuntimeError(f"jamjet-guardrails is misconfigured: {error}") from error
         self.allow_streaming = allow_streaming
         super().__init__(**kwargs)
@@ -92,6 +82,26 @@ class JamjetGuardrail(CustomGuardrail):
                 "it and call super().apply_guardrail(...)."
             )
 
+    def _refuse(self, results: list[GuardResult]) -> None:
+        """Raise the proxy's block on a deny, naming what fired and never the content."""
+        denied = [result for result in results if result.decision == "deny"]
+        if not denied:
+            return
+        fired = {
+            verdict.provenance.detector
+            for result in denied
+            for item in result.items
+            for verdict in item.result.verdicts
+            if verdict.decision == "deny"
+        }
+        fired |= {entry.reason for result in denied for entry in result.refused}
+        raise GuardrailRaisedException(
+            guardrail_name=self.guardrail_name,
+            message=f"denied by jamjet-guardrails ({', '.join(sorted(fired))})",
+            status_code=400,
+            blocked_content=True,
+        )
+
     async def apply_guardrail(
         self,
         inputs: GenericGuardrailAPIInputs,
@@ -99,68 +109,37 @@ class JamjetGuardrail(CustomGuardrail):
         input_type: Literal["request", "response"],
         logging_obj: LiteLLMLoggingObj | None = None,
     ) -> GenericGuardrailAPIInputs:
-        if input_type == "request":
-            if request_data.get("stream") and not self.allow_streaming:
-                raise GuardrailRaisedException(
-                    guardrail_name=self.guardrail_name,
-                    message=(
-                        "jamjet-guardrails refuses stream: true, because reply checks cannot "
-                        "rewrite or stop a streamed reply; send the request without streaming"
-                    ),
-                    status_code=400,
-                    blocked_content=True,
-                )
-            context = Context(direction="input", origin="user")
-        else:
-            context = Context(direction="output", origin="model")
-        results: dict[str, ChainResult] = {}
-
-        def check(text: str) -> str:
-            # The same text can arrive twice, as a text and inside a structured
-            # message, so each distinct text is checked and logged once.
-            if text not in results:
-                results[text] = self.chain.run(text, context)
-                AUDIT_LOG.info(json.dumps(audit_record(results[text])))
-            return results[text].content
-
-        texts = [check(text) for text in inputs.get("texts", [])]
-        # Responses API tool outputs (`function_call_output`) and `instructions`
-        # reach the model through `structured_messages` only, never `texts`.
-        original = inputs.get("structured_messages")
-        messages: list[Any] | None = copy.deepcopy(list(original)) if original else None
-        changed = False
-        for message in messages or []:
-            fields: list[tuple[Any, Any]] = []
-            content = message.get("content")
-            if isinstance(content, str):
-                fields.append((message, "content"))
-            elif isinstance(content, list):
-                fields += [(p, "text") for p in content if isinstance(p, dict)]
-            for call in message.get("tool_calls") or []:
-                if isinstance(call, dict) and isinstance(call.get("function"), dict):
-                    fields.append((call["function"], "arguments"))
-            for holder, key in fields:
-                if isinstance(holder.get(key), str):
-                    text = decoded(holder[key]) if key == "arguments" else holder[key]
-                    checked = check(text)
-                    if checked != text:
-                        holder[key] = checked
-                        changed = True
-        denied = [audit_record(r) for r in results.values() if r.decision == "deny"]
-        if denied:
-            # Names what fired, never the content: the content is what was denied.
-            fired = sorted(
-                {c["detector"] for r in denied for c in r["checks"] if c["decision"] == "deny"}
-            )
+        texts = list(inputs.get("texts", []))
+        if input_type == "response":
+            # Each distinct text is checked, and logged, once.
+            replies = {
+                text: await self.guard.acheck(text, direction="output")
+                for text in dict.fromkeys(texts)
+            }
+            self._refuse(list(replies.values()))
+            inputs["texts"] = [str(replies[text].text) for text in texts]
+            return inputs
+        if request_data.get("stream") and not self.allow_streaming:
             raise GuardrailRaisedException(
                 guardrail_name=self.guardrail_name,
-                message=f"denied by jamjet-guardrails ({', '.join(fired)})",
+                message=(
+                    "jamjet-guardrails refuses stream: true, because reply checks cannot "
+                    "rewrite or stop a streamed reply; send the request without streaming"
+                ),
                 status_code=400,
                 blocked_content=True,
             )
-        inputs["texts"] = texts
-        if changed and messages is not None:
-            # A new list tells LiteLLM to write these messages back; the same
-            # object tells it nothing changed.
-            inputs["structured_messages"] = messages
+        # Responses API tool outputs (`function_call_output`) and `instructions`
+        # reach the model through `structured_messages` only, never `texts`, so
+        # both go through one check: the texts first, as user messages.
+        original = list(inputs.get("structured_messages") or [])
+        asked = [{"role": "user", "content": text} for text in texts] + original
+        result = await self.guard.acheck_messages(asked)
+        self._refuse([result])
+        checked: list[Any] = list(result.messages or [])
+        inputs["texts"] = [message["content"] for message in checked[: len(texts)]]
+        if checked[len(texts) :] != original:
+            # A new list tells LiteLLM to write these messages back; leaving
+            # the key alone tells it nothing changed.
+            inputs["structured_messages"] = checked[len(texts) :]
         return inputs

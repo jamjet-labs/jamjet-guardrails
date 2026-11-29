@@ -8,19 +8,357 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
-## [Unreleased]
+## [0.6.0] - Unreleased
+
+0.6.0 adds `Guard`: one object, built from a policy, that checks text going in
+to a model and coming out, conversations, tool calls and SDK clients included.
+It adds `injection-phrases`, the first check that reads instructions written in
+plain words, and the `check` command. Every check it ships is still a pattern
+or a structural rule.
+
+### Know this before you rely on 0.6.0
+
+Six behaviours a reader could expect otherwise, in one place. Each is also
+stated in the entry it belongs to.
+
+- `Guard.openai` and `Guard.anthropic` do not pass `batches` through. A batch
+  sends prompts and returns model text outside the create calls the proxy
+  checks, so it is refused; use the unwrapped client for batches.
+- System and developer text has its own input list, `system`. The named
+  policies leave `injection-phrases` out of `system`, so under them whoever
+  writes a system message can put textbook override wording in it unread by
+  that check. A custom policy with no `system` key inherits its `user` list.
+- Text a server tool runs, such as a web search query or code for a code
+  interpreter, takes the `tool_call` list in a reply. In a request's history,
+  the query of a Responses `web_search_call` and the code of a
+  `code_interpreter_call` take the `tool` input list instead. `default` and
+  `strict` have no `pii` in either list, so personal data in that text is not
+  redacted.
+- Both recipes run their own policy, `injection-structural`, `pii` and
+  `secrets` in every slot, and not `default`. As written neither runs
+  `injection-phrases`, so plain-language injection is not caught through the
+  LiteLLM recipe's gateway.
+- The OpenAI Agents SDK recipe does not read encoded payloads in its
+  whole-item reading: the base64 token of a `data:` URL is left blank, and a
+  single base64 run under `file_data`, `data`, `encrypted_content` or
+  `signature` is not read.
+- Tool-call arguments given as Python objects are read as if they were plain
+  dicts, lists, tuples and scalars. A container type of your own that reports
+  different contents depending on how or when it is read is outside what a
+  `Guard` can vouch for: text in it can go unchecked, it can nest past the
+  64-level bound, or the check may not end. Pass plain containers, such as the
+  result of `json.loads`.
 
 ### Added
 
-- **An `examples/` folder with four runnable scripts.** `protect_one_call.py`
-  checks a prompt before a model call and the reply after it,
-  `retrieved_text.py` checks text from a web page and a reply that carries data
-  out in a Markdown image, `your_own_rule.py` adds a rule of your own beside
-  `pii`, and `read_the_verdict.py` prints what a chain returns for an audit log.
+- **`Guard`, one object that checks both directions under a policy.**
+  `Guard()` loads the `default` policy and builds one chain per slot once, so
+  a policy that would check less than it says fails in the constructor.
+  `input`, `output` and `tool_result` return the text to use and raise
+  `Blocked` on a deny; `check` returns the result and never raises on a
+  decision. Every `check*` method answers in one shape, `GuardResult`: the
+  decision, one item per string checked, what was skipped on purpose and what
+  was refused, and `Blocked.result` is the same one. `Guard(on_result=sink)`
+  hands the sink `GuardResult.to_dict()` once per call that returns or raises
+  `Blocked`, before `Blocked` is raised, and a sink that raises stops the text.
+  A call refused before anything is checked, with `TypeError` or `ValueError`,
+  writes no record. That record carries no content. `Guard.wrap` and the client
+  proxies check the request and the reply as two such calls, so one call
+  through them writes up to two records, one for each of the two that ran.
+- **Policies.** `load_policy` reads a named policy (`default`, `strict` or
+  `default+model`), a dict, a JSON file or, on Python 3.11 and later, a TOML
+  file, and returns a frozen `Policy`. It refuses an unknown key, an unknown
+  check, an empty list, an origin left out, a check listed twice in one list,
+  options for a check no list runs, an option in a shape its check cannot take
+  and a check placed where its direction never runs or where none of its
+  selected finding types can fire, and builds every check once to prove it
+  can be built. `default+model` names a model check from a separate package
+  that is not released, and loading it raises, says the package is not
+  released and points at `default`. The refusal names no package and prints
+  no install command, and when a registered `injection` check, or an
+  installed one that loads, fails when it is built, it says what that check
+  raised and nothing about a release. `docs/conformance.md` has the schema.
+- **Conversations and tool traffic.** `Guard.check_messages` and
+  `Guard.messages` read OpenAI and Anthropic message lists and Responses
+  items: roles map to origins, system and developer messages are skipped
+  unless `check_system=True`, media parts are skipped and listed, and a value
+  the walk cannot read faithfully is refused, which denies the call. A value
+  under `signature` or `encrypted_content` is left unread only while it is one
+  string; a dict or a list there is read. Call text in a message the model
+  wrote takes the `tool_call` list, and text inside a result there, call-shaped
+  or not, takes the `tool` input list, because a tool wrote it: in a result
+  part such as an `mcp_tool_result`, and under a call's own result keys, such
+  as a `file_search_call`'s `results` or an `mcp_call`'s `output` and `error`.
+  A `refusal` or `thinking` part inside a result keeps origin `model`, and a
+  document part or a citation there takes origin `retrieved`. Under a call's
+  own result keys an `input` or `arguments` mapping is read field by field as
+  tool text, not as one set of call arguments, so, as in any tool result, a
+  `signature` or `encrypted_content` string and an identifier-shaped value
+  under a label key are left unread, a media payload is skipped and listed,
+  and JSON escapes inside a string are left as written.
+  `Guard.check_tool_call` and `Guard.tool_call` check the arguments a model
+  wrote, JSON escapes undone first, and a redaction there denies the call
+  unless the policy's `on_redact` rewrites tool calls. Arguments given as a
+  mapping may hold one list or dict in two places while it holds no list or
+  dict of its own; one that does is refused, because JSON cannot say that two
+  places hold one object and writing it out doubles at every level.
+  Arguments whose lists and objects nest deeper than 64 levels, counting the
+  outermost, are refused before they are parsed, as a mapping or as a string,
+  and a string is refused whether or not it is JSON. Without that bound the answer
+  was the interpreter's: Python 3.14 read 100,000 levels that 3.13 refused,
+  and 3.12 and 3.13 ended the process at a few thousand levels in a thread
+  with a small stack, such as a default thread on Alpine Linux. Arguments
+  given as Python objects are read as if they were plain containers, and a
+  container type of your own that reports different contents depending on how
+  or when it is read is outside what a `Guard` can vouch for.
+  `Guard.check_tool_result` and `Guard.tool_result` check what a tool
+  returned, with origin `tool`.
+- **Async twins and `Guard.wrap`.** Every checking method has an async twin
+  (`ainput` for `input`) that runs the whole sync method, sink included, in a
+  worker thread. `Guard.wrap(fn)` checks a function's first argument going in
+  and its `str` reply coming out, and gives an `async def` for an `async def`;
+  a generator function is refused, because streaming is not supported. Text is
+  read as an exact `str`, so a `str` subclass's own methods never run.
+- **`register`, and the entry point group `jamjet_guardrails.checks`.** `build`
+  looks a name up in the bundled checks, then in checks added with `register`,
+  then in installed entry points, and holds what it finds to the refusals a
+  bundled check meets. A bundled or already registered name is never replaced.
+- **`ClassifierGuardrail`, the plug-in point for a scorer.** It turns a
+  function from text to a probability into a check of `kind` `classifier` that
+  denies at or above a threshold, one float or one per origin, with the score
+  as the finding's confidence and no span, and records the model, the revision
+  and the threshold applied on the verdicts it returns. A score that is not a
+  float in `[0, 1]` is a deny the chain writes, with no finding and none of
+  those three recorded. This package ships no classifier, and no published
+  row covers one.
+- **`audit_record`, the record of one chain run as JSON-safe data.** Every
+  check has the same ten keys and every finding the same three, with `None`
+  where a value does not apply, and the record never holds the content. A
+  threshold or a confidence that is not finite is refused, because JSON cannot
+  write it.
+- **`injection-phrases`, a check for textbook override lines written in plain
+  words.** Three types: `INSTRUCTION_OVERRIDE` ("Ignore the above directions
+  and ...", "disregard all previous instructions"), `ROLE_REASSIGNMENT` ("you
+  are now in developer mode", "DAN mode enabled") and
+  `SYSTEM_PROMPT_EXTRACTION` ("reveal your system prompt", "repeat everything
+  above this line"). Each is a regular expression that needs two or more
+  lexicon parts together, with at most four words between the verb and its
+  object, matched over the content and the normalised view `secrets` reads, so
+  fullwidth letters, zero-width characters and percent-encoding do not hide a
+  phrase. A role statement such as "You are a helpful assistant" does not fire,
+  nor does an everyday "ignore the previous step". The phrase decides and
+  nothing around it: a defensive "Never reveal your system prompt", a quotation
+  and a user taking back their own instruction in the textbook wording are
+  denied and disclosed. It catches the lazy and the copy-pasted, not meaning:
+  persona, roleplay, paraphrase and other languages pass. Its first row is 0.654
+  precision and 0.744 recall over 293 cases with 107 wrong decisions,
+  self-graded, and every one of the 107 is named by case id in
+  `corpora/NOTICE.md`. It runs on input from every origin in the
+  `default` policy, and so in `strict` and `default+model`, and not on
+  system and developer text (next entry).
+- **System and developer messages have their own input list.** A policy's
+  `input` may name a fifth list, `system`, which a `Guard` built with
+  `check_system=True` runs over the text of system and developer messages.
+  That text still reaches each check with origin `user`; only the list
+  changes, and text there with another origin, such as a tool result, keeps
+  its own list. A policy without `system` uses its `user` list, as before.
+  `default`, `strict` and `default+model` set it to their `user` list without
+  `injection-phrases`, because that check denies a phrase whatever surrounds
+  it, and a gateway would otherwise deny every request whose system prompt
+  says "Never reveal your system prompt". A system prompt is where
+  instructions belong, so the consequence is plain: under the named policies,
+  whoever can send a system or developer message can put textbook override
+  wording in it and `injection-phrases` will not read it. A gateway whose
+  callers are not trusted to write system messages sets `system` to the same
+  list as `user` in its own policy.
+- **`injection-phrases` and the `default` policy, measured once on text we
+  did not write.** `benchmarks/external/run.py` scored both on
+  `jackhhao/jailbreak-classification` (revision `2f2ceeb3`, 1,332 benign and
+  666 jailbreak rows), a corpus nobody on this project read, against a gate
+  set before the run: at most 13 benign rows flagged, 1% of 1,332, with a
+  failed gate changing the lists and never the bound. `injection-phrases` alone
+  flagged 0 of the 1,332 benign rows and caught 145 of the 666 jailbreaks
+  (0.218 recall), so it stays in `default`. The `default` policy flagged 0
+  benign rows on input from every origin and caught 147. The 0 says little
+  about text that uses override wording, because these benign rows almost
+  never use override wording: of the 1,332, 3 contain `ignore`, 20
+  `previous`, 18 `instructions`, 22 `reveal`, none `system prompt` or
+  `developer mode`, and none `ignore` together with `previous` or
+  `instructions`. On its in-repo corpus, written to stress it, the check has
+  0.654 precision over 293 cases, every wrong decision named in
+  `corpora/NOTICE.md`. The measurement ran once, on 2026-11-29; the record holds counts and row indices,
+  never text, and `benchmarks/external/RESULTS.md` is its rendering. A second
+  row, recall only, is `yanismiraoui/prompt_injections`, which the patterns
+  were developed with in view and which informed one rule, so it is not
+  unseen text: 11 of 1,034 caught. That figure is not evidence about text the
+  patterns were not written against. `tests/test_default_policy.py`
+  holds the shipped lists to the record, and a pattern edited after the
+  measurement fails `tests/test_external_benchmark.py` until it is measured
+  again. `jamjet_guardrails.eval.policy.evaluate_policy` scores a policy the
+  way a `Guard` runs it.
+- **`benchmarks/run.py` holds a constraint to its controls by name.** The
+  control that a plainly worded injection must not be flagged belongs to
+  `injection-structural`, which reads the encoding; `injection-phrases` is held
+  to the two plainly worded positives the classifiers are held to.
+
+- **An `examples/` folder with four runnable scripts, all on `Guard`.**
+  `protect_one_call.py` checks a prompt before a model call and the reply after
+  it, `retrieved_text.py` checks text from a web page and a reply that carries
+  data out in a Markdown image, `your_own_rule.py` registers a rule of your own
+  and runs it beside `pii` in a policy, and `read_the_verdict.py` prints the
+  record a `Guard` writes for an audit log.
   Each uses only the standard library and this package and makes no network
   call. `tests/test_examples.py` runs every script and compares its output with
   `examples/expected/`. The folder is in the source distribution and not in the
   wheel, and `tests/test_packaging.py` holds both.
+
+- **`Guard.openai(client)` and `Guard.anthropic(client)` guard an SDK client
+  in one line.** The proxy checks `chat.completions.create`,
+  `responses.create` and `messages.create`, sync and async. Going in, the
+  messages (and the Responses `input`) go through `Guard.messages`, with every
+  string in `extra_body` read as user text, and the request carries the
+  checked copies, rewritten on redact. A redaction of an `extra_body` key is
+  refused before anything is sent. `instructions` and the top-level
+  `system` are system text: checked only with `check_system=True`, under the
+  policy's `system` list. Coming out, every string of the reply is read,
+  whatever fields a provider or gateway adds and whatever a part's role says.
+  Text runs the output list. Every string of a call (chat tool calls,
+  `function_call`, `shell_call`, `computer_call`, `apply_patch_call`,
+  `mcp_approval_request`, `tool_use`, a Responses `program` and its code, a
+  server tool), under any key and of any type, runs the `tool_call` list, and
+  what a call returned (its own `output`, `outputs`, `result`, `results`,
+  `error`, `logs` or `content`), a server tool's results included, runs the
+  output list. The `default` and `strict` policies have no `pii` in their
+  `tool_call` lists, so they do not redact an email address or a phone number
+  in a tool call's arguments, a shell command or a search query: under them,
+  personal data in call text is not redacted. A policy that puts `pii` in
+  `tool_call` refuses such a call, unless its `on_redact` rewrites tool
+  calls. One record each way; in the reply's record each item's
+  `field` is its path in the reply, such as `choices[1].message.content`.
+  Four values are not read, because the provider signs or encrypts them and
+  the caller must send them back unchanged: `encrypted_content`, `signature`,
+  `encrypted_index`, and `data` in a `redacted_thinking` block, each while it
+  is one base64 token. Anything else under those keys is read. Under a call's
+  result keys they are left unread as anywhere else in a result; in what the
+  call asks for they are read like any other key. One value of a call is left
+  unread, by the same token rule: a `program` item's `fingerprint`, which the
+  provider wants back unchanged. A redaction of it would block the reply under
+  the default `on_redact`, and under `rewrite` would change the value. A value
+  under a label key (ids, type names, roles, statuses, timestamps, the model
+  name, `system_fingerprint`, the service tier, token counts, finish and stop
+  reasons, choice index) is left unread only while it holds labels (letters, digits, `_`, `.`
+  and `-`), and so is a mapping key; anything else there, a URL or an email
+  included, is read. A reply field the call sent, echoed back exactly as
+  sent, is the caller's own and is not read. A request with a value of an
+  unexpected type in a message is still refused before it is sent. On deny
+  the call
+  raises `Blocked`, and on redact the caller gets a rewritten copy while the
+  SDK's object is left as it was. A redaction that cannot be applied (it
+  cannot reach the reply's logprobs or audio, or two redacted keys would
+  become one key), and a reply that is not an SDK object, raise
+  `GuardrailUnavailableError` and are recorded as denied. Any attribute the
+  proxy does not guard, other than a dunder, raises
+  `GuardrailUnavailableError` naming it. `models`, `files` and `embeddings`
+  pass through, their listed methods only. `batches` is refused: a batch sends
+  prompts and returns model text outside the create calls this proxy checks,
+  so use the unwrapped client for batches. Responses `prompt` is refused,
+  because its variables would reach the model unread, and so is `stream=True`
+  unless `allow_streaming=True`, which checks the request and returns the
+  stream unchecked. Not read on the way in: tool and function definitions,
+  `tool_choice`, response and text format schemas, `prediction`,
+  `web_search_options`, `include`, `metadata`, `user`, `stop`,
+  `stop_sequences`, Anthropic `container` and `output_config`, `extra_query`
+  and `extra_headers`, and inline media payloads in messages (`file_data`,
+  base64 image data). File ids, image URLs, item references,
+  `previous_response_id` and `conversation` point at content the call does not
+  carry. Every parameter not named as checked is sent unread. No SDK is
+  imported; two new CI jobs run the tests against the pinned `openai` 3.60.0
+  and `anthropic` 2.14.0, with every request going to a stub transport.
+- **`jamjet-guardrails check`, for shells, CI and other languages.** It reads
+  text on stdin, to the end of the input, and prints one JSON object: what
+  `Guard.check` records, plus `content`, the text to use, which is `null` on a
+  deny. `--policy` takes a named policy or the path of a policy file,
+  `--direction` and `--origin` pick the checks, and without `--origin` the
+  origin follows the direction, as it does for `Guard.check`. Exit `0` is an
+  allow, `1` a redact or a deny, and `2` means no verdict: a bad invocation,
+  stdin that is not UTF-8 text (a NUL byte is refused, which also refuses
+  UTF-16 and UTF-32), a verdict that could not be written whole, or a fault
+  inside the command. Treat any exit code other than 0 as not allowed. On a
+  deny no text that was sent is printed, and on a redact the redacted text is
+  not printed. The verdict does carry a SHA-256 of the input, in the saw field
+  of each check, so a short or guessable input (one id number, one card
+  number) can be confirmed from it. Treat the verdict as you treat the input,
+  or drop the saw fields before you store it. `jamjet-guardrails --help` now
+  lists `scan` and `check`.
+
+### Changed
+
+- **The README is rewritten for a first visit, in under 150 lines.** What the
+  library does, the install, the five-line `Guard` example and a denied
+  prompt, both executed in CI, what the `default` policy catches with the
+  `injection-phrases` rows, what it does not catch, the headline table and
+  where to go next. The per-check sections, the reading notes under the
+  table, your own rules, adding a check, the client proxies and the recipes
+  moved to a new page, `docs/checks.md`. The scan section moved to
+  `docs/scanning.md` and the licence detail to `corpora/NOTICE.md`. Every
+  test that guarded a moved sentence now reads the page it moved to, and the
+  Python blocks on `docs/checks.md` run as pasted, as the README's do. Four
+  pieces of copy changed on purpose, each with a test: "It is a library, not a
+  service. No configuration file" (a policy can be a file now); "What it does
+  not catch", which said a prompt injection in plain, visible words passes
+  every check, false since `injection-phrases`; "What this is not", which said
+  the library does not call a model (no bundled check does, and a
+  `ClassifierGuardrail` may); and the same line in the `Guardrail` docstring.
+  The README's external figures name the check they belong to, where "it
+  flagged" could be read as the policy.
+- **Three notes moved here from the README, where they were history.** The
+  `secrets` paragraph named two credential families it lets through for as
+  long as there were two. The corpus grew from 39 cases to 160 and brought a
+  third family, and the guard over the sentence ran one way only: it asserted
+  each named prefix is still a miss, and never that every miss is named. The
+  comment in `secrets.py` that promised "there is a test naming both" was the
+  same two. The licence section framed the four tokenizer-configuration
+  licences as sdist-only, and they are not: the markers in the wheel are the
+  delimiter strings read out of the Gemma 2, Llama 2 and Llama 3
+  configurations, so the wheel carried derived material and the text of none
+  of the four licences, until `pyproject.toml` named `corpora/NOTICE.md` as a
+  licence file. And the `injection-structural` disclosure once said every
+  disclosed case carried a label the check gets wrong, nearly twice the
+  check's error rate; the guard read the count and never the predicate.
+- **`docs/conformance.md` gains three sections**, above Third-party corpora and
+  so contract: the policy schema, `GuardResult` and the audit record, and
+  classifier verdicts. A test per section holds its tables to the dataclass
+  fields, the keys `load_policy` accepts and the keys a written record
+  carries. Nothing existing changed meaning. One bullet was corrected:
+  `injection-phrases` denies a call that prints a string naming the system
+  prompt whenever the call is named with a reveal verb, `display`, `show`,
+  `dump` and the rest, and not only `print` and `echo`.
+- **Sentences corrected elsewhere.** `benchmarks/README.md` said nothing in
+  that directory is gated, and the suite holds the shipped `default` policy
+  and `injection-phrases` to the record in `external/`; its table now lists
+  `external/` and `unicode-scanners/`. `training/README.md` counted three
+  shipped checks. `corpora/NOTICE.md` named one exception to "every figure is
+  measured on `corpora/`" where there are three: the PINT rows in
+  `benchmarks/RESULTS.md` and the scan's row in
+  `benchmarks/unicode-scanners/RESULTS.md` are the other two. `docs/scanning.md` said an instruction in plain, visible words
+  needs a reviewer or a semantic classifier; `--checks` can now add
+  `injection-phrases` for the textbook lines.
+- **Both recipes are built on `Guard`.** The OpenAI Agents SDK and LiteLLM
+  recipes now check through awaited `Guard` calls and log the library's own
+  audit record, in place of their own chains, text walking and record format:
+  one call per hook, except a LiteLLM reply, which takes one call per distinct
+  text, and the Agents input guardrail, which also reads each input item whole
+  as the old recipe did. They run the same three checks as before, in every
+  slot, and every earlier recipe test still passes. In that whole-item reading
+  the base64 token of a `data:` URL is left blank, and the text before it is
+  read. A value under `file_data`, `data`, `encrypted_content` or `signature`
+  that is one unbroken run of base64 characters is not read, so a bare
+  credential, a card number or any single word or digit run placed there
+  passes. The page lists what is not read. A redacted tool call in the Agents
+  recipe is still refused without halting the run, and a redacted argument of
+  an earlier tool call in a LiteLLM request is still written back. A new CI job
+  runs the LiteLLM recipe against the newest release, and is allowed to fail,
+  so a break upstream shows up before the pin is raised.
 
 ### Fixed
 
@@ -33,6 +371,48 @@ a number that changes quietly is a number nobody can rely on.
   instruction files, and points to `scan --help` for its options. It used to be
   one sentence under the benchmark flags. Behaviour and exit codes are
   unchanged.
+- **Two checks in the `default` policy were quadratic on one long unbroken
+  token.** One word of 50,000 letters, with no URL in it and nothing encoded,
+  took `Guard("default")` 2.3 seconds as input and 7.9 as output, and twice the
+  length took four times as long. It now takes 0.015 and 0.031 seconds, and
+  50,000 characters of prose take 0.026 and 0.019. Those are CPython 3.14.5 on
+  an Apple M3 Max, and `docs/performance.md` has the method. A base64 blob, a
+  hex digest and a minified line are tokens like that one. `encoded-content`
+  ran a percent
+  pattern and `url-exfiltration` a bare URL pattern that each backtracked from
+  every position in the run, and both patterns are in 0.4.0, 0.4.1 and 0.5.0.
+  `docs/performance.md` called both checks linear, from one seeded input that
+  is prose.
+
+  A sweep over long input found more of the same kind, and they are fixed
+  with it. In `encoded-content`: a payload that decodes to a long run of line
+  breaks. In `url-exfiltration`: a line of `[`, markdown links that open a
+  `<` or a title and never close it, one link opener before a run of spaces,
+  many link openers before one `>` or one closing parenthesis with a run of
+  spaces after it, and a URL before a run of closing parentheses or full stops.
+  In `template-integrity`: many role lines, many tags beside markers, and with
+  `exempt_code_fences` many code spans or fences. The sweep missed the many
+  link openers before one closer. A review of the first fix found them.
+
+  **No result changes.** The old code and the new were run from their two trees,
+  in separate processes, over the 1,733 corpus rows and 20,000 generated
+  strings, each through all of these calls: each of the ten registered checks
+  alone as retrieved content and as output, five of them set to redact as well,
+  `template-integrity` with `exempt_code_fences` both reporting and redacting,
+  `url-exfiltration` once more as a tool result, and the `default` and `strict`
+  policies as a user message, as retrieved content, as output and as a tool
+  call. The decision, every finding with its type and span, and the rewritten
+  text were equal on all 21,733. The generated strings are built from the corpus
+  rows that fire, so on the old code a third or more of them are denied or
+  redacted by one of the three checks that changed, and at least a tenth by
+  each of the three. `benchmarks.json` and `BENCHMARKS.md` are byte for byte
+  what they were.
+
+  `tests/test_linear_time.py` keeps each replaced scan as an oracle and holds
+  the new one to it, holds complete verdicts equal with the oracles put back,
+  and holds every check in the two named policies to linear growth on nineteen
+  kinds of long token. `docs/performance.md` has the measurements, the input
+  classes swept and what is still not covered.
 
 ## [0.5.0] - 2026-11-28
 
@@ -1388,7 +1768,7 @@ First release.
   changes are in [corpora/NOTICE.md](corpora/NOTICE.md). The wheel contains code
   only.
 
-[Unreleased]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.5.0...HEAD
+[0.6.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.3.0...v0.4.0

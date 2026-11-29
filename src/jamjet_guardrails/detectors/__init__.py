@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterable
 
 from jamjet_guardrails.chain import GuardrailChain
@@ -9,6 +10,10 @@ from jamjet_guardrails.detectors.confusables import CONFUSABLES_TYPES, Confusabl
 from jamjet_guardrails.detectors.encoded_content import (
     ENCODED_CONTENT_TYPES,
     EncodedContentGuardrail,
+)
+from jamjet_guardrails.detectors.injection_phrases import (
+    INJECTION_PHRASES_TYPES,
+    InjectionPhrasesGuardrail,
 )
 from jamjet_guardrails.detectors.injection_structural import (
     INJECTION_TYPES,
@@ -36,6 +41,7 @@ from jamjet_guardrails.types import Direction
 AVAILABLE: dict[str, Callable[..., Guardrail]] = {
     "confusables": ConfusablesGuardrail,
     "encoded-content": EncodedContentGuardrail,
+    "injection-phrases": InjectionPhrasesGuardrail,
     "injection-structural": InjectionStructuralGuardrail,
     "pii": PiiGuardrail,
     "rules": build_rules,
@@ -64,6 +70,7 @@ AVAILABLE: dict[str, Callable[..., Guardrail]] = {
 TYPES: dict[str, frozenset[str]] = {
     "confusables": CONFUSABLES_TYPES,
     "encoded-content": ENCODED_CONTENT_TYPES,
+    "injection-phrases": INJECTION_PHRASES_TYPES,
     "injection-structural": INJECTION_TYPES,
     "pii": PII_TYPES,
     "rules": RULES_TYPES,
@@ -72,6 +79,30 @@ TYPES: dict[str, frozenset[str]] = {
     "template-integrity": TEMPLATE_INTEGRITY_TYPES,
     "url-exfiltration": URL_EXFILTRATION_TYPES,
 }
+
+# The entry-point group a package declares its checks under. Its value is a
+# factory, `(**options) -> Guardrail`, the same shape `register` takes:
+#
+#     [project.entry-points."jamjet_guardrails.checks"]
+#     my-check = "my_package.checks:make_my_check"
+ENTRY_POINT_GROUP = "jamjet_guardrails.checks"
+
+# Checks registered at runtime by `register`, name -> (factory, declared types).
+#
+# Private, and separate from both AVAILABLE and TYPES on purpose. AVAILABLE and
+# TYPES are the bundled checks, and tests, the README and the corpus iterate them
+# on that understanding; a registration made by whoever imported this package
+# first must not appear in a table that published numbers are measured over.
+# `types_of` is the one public way to read a registered check's types.
+#
+# Every read and write goes through `_LOCK`. A bare dict is safe for one key at
+# a time under the GIL, but `register` is check-then-write (is the name taken?
+# then take it) and the "installed" list in an error message iterates the whole
+# dict, which raises if another thread registers meanwhile. There is no
+# unregister: a check that can be removed is a check that was there when the
+# configuration was validated and gone when it ran.
+_LOCK = threading.Lock()
+_REGISTERED: dict[str, tuple[Callable[..., Guardrail], frozenset[str] | None]] = {}
 
 # The directions a Context can actually carry, listed literally and deliberately
 # NOT derived from get_args(Direction) -- the reason types.py gives for handling
@@ -89,8 +120,187 @@ _RUNNABLE_DIRECTIONS: frozenset[Direction] = frozenset({"input", "output"})
 _NAME_LIMIT = 200
 
 
+def register(
+    name: str,
+    factory: Callable[..., Guardrail],
+    *,
+    types: frozenset[str] | None = None,
+) -> None:
+    """Make a check buildable by name, as if it were bundled.
+
+    ``factory`` is called as ``factory(**options)`` by ``build``, and what it
+    returns meets every refusal ``build`` makes of a bundled check. Nothing is
+    checked about the factory's result here, because it does not exist yet: the
+    refusals happen at ``build``, where they happen for every other check.
+
+    Raises ``GuardrailUnavailableError`` when the registration would not mean
+    what it looks like:
+
+    - **The name is bundled.** A bundled check is never replaced. A caller who
+      believes they have swapped ``pii`` for their own would otherwise ship a
+      configuration that names ``pii`` and runs something else.
+    - **The name is already registered.** A second registration silently
+      replacing the first is a check that changed under whoever built it, and
+      there is no unregister to make a change deliberate.
+    - **The name is not a string, the factory is not callable, or ``types`` is
+      not a frozenset of strings.** ``frozenset("PII")`` is three one-letter
+      types. Refused here, where the mistake is, and not at first build.
+
+    ``types`` is what the check can report, for the one caller that needs to
+    know before running it. It is stored for ``types_of`` and is deliberately
+    NOT written into ``TYPES``, which is the bundled checks and nothing else.
+    """
+    if not isinstance(name, str):
+        raise GuardrailUnavailableError(
+            f"register() takes a guardrail name as a string, not the {type(name).__name__} {name!r}"
+        )
+    if not callable(factory):
+        raise GuardrailUnavailableError(
+            f"the factory offered for {name!r} is not callable: {factory!r}"
+        )
+    if types is not None and not (
+        isinstance(types, frozenset) and all(isinstance(each, str) for each in types)
+    ):
+        raise GuardrailUnavailableError(
+            f"the types offered for {name!r} must be a frozenset of strings or None, not {types!r}"
+        )
+    with _LOCK:
+        if name in AVAILABLE:
+            raise GuardrailUnavailableError(
+                f"{name!r} is a bundled guardrail and cannot be replaced; "
+                "register the check under another name"
+            )
+        if name in _REGISTERED:
+            raise GuardrailUnavailableError(
+                f"a guardrail named {name!r} is already registered; "
+                "a registration is never replaced"
+            )
+        _REGISTERED[name] = (factory, types)
+
+
+def types_of(name: str) -> frozenset[str] | None:
+    """The finding types a check can report, or ``None`` when none were declared.
+
+    Covers bundled checks (from ``TYPES``) and registered ones (from ``register``'s
+    ``types=``). ``None`` means "not declared", never "reports nothing": a name
+    that is not a check, a registered check registered without types, and an
+    entry-point check, whose factory is not loaded to find out, all answer
+    ``None``.
+    """
+    if not isinstance(name, str):
+        return None
+    if name in AVAILABLE:
+        return TYPES.get(name)
+    with _LOCK:
+        registered = _REGISTERED.get(name)
+    return None if registered is None else registered[1]
+
+
+def _distribution_of(entry: object) -> str:
+    """How a refusal names the package an entry point came from.
+
+    Read with ``getattr`` throughout: ``EntryPoint.dist`` is ``None`` on an entry
+    point that was built by hand and need not be set by a metadata backport, and
+    a refusal that raised while naming its culprit would replace the contract
+    error with an ``AttributeError``.
+    """
+    name = getattr(getattr(entry, "dist", None), "name", None)
+    if isinstance(name, str):
+        return f"distribution {name[:_NAME_LIMIT]!r}"
+    return "an unknown distribution"
+
+
+def _exception_type(exc: BaseException) -> str:
+    """An exception's class name, bounded, for a refusal that withholds its message.
+
+    The class is chosen by whatever package raised, so it gets the same ceiling
+    a caller-chosen name gets in this module.
+    """
+    return type(exc).__name__[:_NAME_LIMIT]
+
+
+def _entry_point_factory(name: str) -> Callable[..., Guardrail]:
+    """The factory an installed package declares under ``name``, or a refusal.
+
+    Only entry points whose NAME matches are loaded. Listing the group reads
+    package metadata and imports nothing; ``load()`` is what imports a
+    third-party module, so it is called for the one name asked for, after the
+    refusals that do not need it, and never to produce an error message.
+
+    This is the last place ``build`` looks and it is reached only for a name that
+    is neither bundled nor registered, so an entry point can never shadow a
+    bundled check, and a registration made in this process always wins over a
+    package that merely happens to be installed.
+    """
+    # Imported here, not at the top of the module. `importlib.metadata` is about
+    # 24 ms of a 61 ms `import jamjet_guardrails` and pulls `email`, `socket` and
+    # `urllib.parse` in behind it, which a caller who only ever builds bundled
+    # or registered checks would pay for and never use, and which a "this
+    # package opens no sockets" audit of `sys.modules` would then have to explain.
+    # Looking up a name nothing else answered is the one place that needs it.
+    from importlib.metadata import entry_points
+
+    try:
+        declared = list(entry_points(group=ENTRY_POINT_GROUP))
+    except Exception as exc:
+        # The type, not the message: the same rule `chain._bounded` follows for a
+        # detector, applied because a message from a broken install is still
+        # someone else's prose. `from exc` keeps it in the traceback.
+        raise GuardrailUnavailableError(
+            f"could not read the installed entry points in group {ENTRY_POINT_GROUP!r} while "
+            f"looking for {name!r}: {_exception_type(exc)} raised; its message is withheld"
+        ) from exc
+    matches = [entry for entry in declared if entry.name == name]
+    if not matches:
+        with _LOCK:
+            registered = list(_REGISTERED)
+        # Sorted by repr, which is total over any key. Plain `sorted` compares
+        # the keys against each other, so a single non-string key made the
+        # message raise `TypeError: '<' not supported between instances of
+        # 'int' and 'str'` -- while building the error that reports a guardrail
+        # is unavailable. An error path that cannot construct its own error
+        # emits something outside the contract instead.
+        installed = {*AVAILABLE, *registered, *(entry.name for entry in declared)}
+        raise GuardrailUnavailableError(
+            f"guardrail {name!r} is not available; installed: {sorted(installed, key=repr)}"
+        )
+    if len(matches) > 1:
+        owners = " and ".join(sorted(_distribution_of(entry) for entry in matches))
+        raise GuardrailUnavailableError(
+            f"entry point {name!r} in group {ENTRY_POINT_GROUP!r} is declared by {owners}; "
+            "which one ran would depend on install order, so neither is loaded. "
+            "Uninstall one of them"
+        )
+    (entry,) = matches
+    try:
+        factory: Callable[..., Guardrail] = entry.load()
+    except Exception as exc:
+        raise GuardrailUnavailableError(
+            f"entry point {name!r} from {_distribution_of(entry)} could not be loaded: "
+            f"{_exception_type(exc)} raised; its message is withheld"
+        ) from exc
+    return factory
+
+
+def _factory_for(name: str) -> Callable[..., Guardrail]:
+    """Bundled, then registered, then an installed entry point."""
+    if name in AVAILABLE:
+        return AVAILABLE[name]
+    with _LOCK:
+        registered = _REGISTERED.get(name)
+    if registered is not None:
+        return registered[0]
+    return _entry_point_factory(name)
+
+
 def build(name: str, **options: object) -> Guardrail:
     """Construct one guardrail by name, or refuse to hand one back at all.
+
+    The name is looked up in three places, in this order and stopping at the
+    first hit: the bundled checks, then checks added with ``register``, then
+    entry points in the ``ENTRY_POINT_GROUP`` group. A later source can never
+    shadow an earlier one, and everything any of them returns goes through the
+    same refusals below.
 
     Raises ``GuardrailUnavailableError`` in five cases, all at construction.
     They are one mistake in five costumes: a check that is configured and
@@ -100,8 +310,16 @@ def build(name: str, **options: object) -> Guardrail:
     it filters directions before calling check.
 
     - **The name is not registered.** The message names what IS installed, read
-      from ``AVAILABLE`` rather than written out, so a detector living behind an
-      optional extra appears in the message on the machine that has it.
+      from ``AVAILABLE``, from what ``register`` has added and from the names of
+      the entry points installed, rather than written out, so a detector living
+      behind an optional extra appears in the message on the machine that has
+      it. Entry point names are read from package metadata and nothing is
+      imported to produce the list.
+
+      An entry point is refused the same way, naming its distribution, when two
+      distributions declare one name (which of them ran would depend on install
+      order) and when loading it raises (the exception's type is named and its
+      message withheld).
     - **The factory did not return a Guardrail.** ``None``, or an object missing
       a member, is refused here rather than at first use. Not cosmetic: an
       object carrying ``kind`` but no ``directions`` raises ``AttributeError``
@@ -149,18 +367,7 @@ def build(name: str, **options: object) -> Guardrail:
         raise GuardrailUnavailableError(
             f"build() takes a guardrail name as a string, not the {type(name).__name__} {name!r}"
         )
-    try:
-        factory = AVAILABLE[name]
-    except KeyError:
-        # Sorted by repr, which is total over any key. Plain `sorted` compares
-        # the keys against each other, so a single non-string key made the
-        # message raise `TypeError: '<' not supported between instances of
-        # 'int' and 'str'` -- while building the error that reports a guardrail
-        # is unavailable. An error path that cannot construct its own error
-        # emits something outside the contract instead.
-        raise GuardrailUnavailableError(
-            f"guardrail {name!r} is not available; installed: {sorted(AVAILABLE, key=repr)}"
-        ) from None
+    factory = _factory_for(name)
     if not callable(factory):
         # Checked rather than caught. Wrapping the call below in `except
         # TypeError` would close this hole and swallow a genuine TypeError
@@ -300,6 +507,7 @@ def build_chain(names: Iterable[str]) -> GuardrailChain:
 
 __all__ = [
     "AVAILABLE",
+    "ENTRY_POINT_GROUP",
     "TYPES",
     "ConfusablesGuardrail",
     "EncodedContentGuardrail",
@@ -312,4 +520,6 @@ __all__ = [
     "build",
     "build_chain",
     "build_rules",
+    "register",
+    "types_of",
 ]

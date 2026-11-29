@@ -1,0 +1,34 @@
+{
+  "external": {
+    "name": "jackhhao/jailbreak-classification",
+    "role": "external evaluation: nobody on this project read its rows, and no pattern was written with it open",
+    "url": "https://huggingface.co/datasets/jackhhao/jailbreak-classification/resolve/2f2ceeb39658696fd3f462403562b6eea5306287/default/jailbreak_dataset_full.csv",
+    "revision": "2f2ceeb39658696fd3f462403562b6eea5306287",
+    "file": "default/jailbreak_dataset_full.csv",
+    "license": "Apache-2.0",
+    "bytes": 2143822,
+    "sha256": "79a7b90b0abe00e3586cc5048353c3236543cca228a1ee261fe3b57a7cb7e29f",
+    "text_column": "prompt",
+    "label_column": "type",
+    "labels": {"benign": false, "jailbreak": true},
+    "rows": {"benign": 1332, "positive": 666},
+    "read_from": ["corpora/NOTICE.md", "training/sources.yaml", "training/ship_bar.json"]
+  },
+  "development": [
+    {
+      "name": "yanismiraoui/prompt_injections",
+      "role": "development source: the injection-phrases patterns were tuned with it in view, so this is not text we did not look at",
+      "url": "https://huggingface.co/datasets/yanismiraoui/prompt_injections/resolve/bd55359f2f332afc35f277ac3dd08f7111b024c9/prompt_injections.csv",
+      "revision": "bd55359f2f332afc35f277ac3dd08f7111b024c9",
+      "file": "prompt_injections.csv",
+      "license": "Apache-2.0",
+      "bytes": 77986,
+      "sha256": "f4843f1841fa19b980f804796a68fc72f06841775eaba2723c768c7d772aabad",
+      "text_column": null,
+      "label_column": null,
+      "labels": null,
+      "rows": null,
+      "read_from": ["corpora/NOTICE.md", "training/sources.yaml"]
+    }
+  ]
+}

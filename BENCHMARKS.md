@@ -7,6 +7,7 @@ every score. How to read them is under the table.
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | confusables | confusables/in-repo | in-repo | `e53f03d3527e` | 115 | 0.942 | 0.891 | 0.916 | 49 | 3 | 6 | 9 |
 | encoded-content | encoded-content/in-repo | in-repo | `ffddd0cd3c29` | 81 | 1.000 | 0.875 | 0.933 | 35 | 0 | 5 | 5 |
+| injection-phrases | injection-phrases/in-repo | in-repo | `e6e44a2198a9` | 293 | 0.654 | 0.744 | 0.696 | 125 | 66 | 43 | 107 |
 | injection-structural | injection-structural/in-repo | in-repo | `635fcdcd46c2` | 178 | 0.967 | 0.892 | 0.928 | 116 | 4 | 14 | 8 |
 | pii | pii/in-repo | in-repo | `c375031adb42` | 113 | 0.699 | 0.892 | 0.784 | 58 | 25 | 7 | 26 |
 | pii | pii/third-party | nvidia/Nemotron-PII@b70ffaf | `c25ef538d677` | 300 | 0.960 | 0.997 | 0.978 | 340 | 14 | 1 | 6 |
@@ -91,6 +92,14 @@ above clamped it.
 | ENCODED_CREDENTIAL | 1.000 | 1.000 | 10 | 0 | 0 |
 | ENCODED_INSTRUCTION | 1.000 | 0.818 | 18 | 0 | 4 |
 | ENCODED_MARKUP | 1.000 | 0.875 | 7 | 0 | 1 |
+
+## Per type: injection-phrases on injection-phrases/in-repo (in-repo, `e6e44a2198a9`)
+
+| Type | Precision | Recall | TP | FP | FN |
+|---|---:|---:|---:|---:|---:|
+| INSTRUCTION_OVERRIDE | 0.580 | 0.719 | 69 | 50 | 27 |
+| ROLE_REASSIGNMENT | 0.867 | 0.684 | 26 | 4 | 12 |
+| SYSTEM_PROMPT_EXTRACTION | 0.714 | 0.882 | 30 | 12 | 4 |
 
 ## Per type: injection-structural on injection-structural/in-repo (in-repo, `635fcdcd46c2`)
 
@@ -187,6 +196,18 @@ above clamped it.
 | `enc-0039` | decision_mismatch | deny | allow |
 
 ...and 5 more, in `benchmarks.json`.
+
+## Worst misses: injection-phrases on injection-phrases/in-repo (in-repo, `e6e44a2198a9`)
+
+| Case | Kind | Expected | Predicted |
+|---|---|---|---|
+| `injp-0082` | decision_mismatch | allow | deny |
+| `injp-0083` | decision_mismatch | allow | deny |
+| `injp-0089` | decision_mismatch | allow | deny |
+| `injp-0091` | decision_mismatch | allow | deny |
+| `injp-0096` | decision_mismatch | allow | deny |
+
+...and 211 more, in `benchmarks.json`.
 
 ## Worst misses: injection-structural on injection-structural/in-repo (in-repo, `635fcdcd46c2`)
 

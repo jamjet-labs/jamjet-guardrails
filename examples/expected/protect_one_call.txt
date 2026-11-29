@@ -1,3 +1,2 @@
-prompt denied, not sent
-prompt allow, reply redact
+prompt not sent: denied by injection-structural (INVISIBLE_TAG_CHARS)
 Done. Mail [REDACTED:EMAIL] and use [REDACTED:OPENAI_KEY]

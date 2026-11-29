@@ -72,10 +72,10 @@ tried to tell parsing from fetching inside a package would be a guard nobody
 could check.
 
 Cost, and the shape of it. Linear in the content length: a fixed number of
-``finditer`` passes, then one bounded decode per URL component. 123 ms median
-for one megabyte of the seeded input recorded in `docs/performance.md`, on an
-Apple M3 Max under CPython 3.14.5, rising 3.9x to 4.0x per 4x of input across
-the whole range from 1 KB. That input carries no URL, so the figure is the
+passes over the content, then one bounded decode per URL component. 78 ms
+median for one megabyte of the seeded input recorded in `docs/performance.md`,
+on an Apple M3 Max under CPython 3.14.5, rising 3.9x to 4.0x per 4x of input
+across the whole range from 1 KB. That input carries no URL, so the figure is the
 discovery pass and none of the decoding; content full of URLs costs more, and
 that extra cost is bounded by how many URLs there are and how long they are
 rather than by the document around them. `scripts/measure_throughput.py` reruns
@@ -91,9 +91,33 @@ attribute patterns rescanned to the end of the content from every ``<img`` or
 took 38 seconds and a megabyte of ``<img `` took 37, against a published 112
 ms and a sentence in `docs/performance.md` written to foreclose exactly this
 shape. Both sites are bisects now, both curves are 4.0x per 4x, and the two
-inputs take 0.22 and 0.02 seconds. `tests/test_url_exfiltration.py` holds each
+inputs took 0.226 and 0.113 seconds then. The check has since begun reading the
+parts of every URL several ways, and on 2026-11-29, checked as output, a
+megabyte of each takes 1.01 and 0.09 seconds under CPython 3.14.5 (as input,
+the direction of the first figures, about 0.53 and 0.09), still at 4.0x per 4x.
+`tests/test_url_exfiltration.py` holds each
 with a budget loose enough for a loaded runner and far under what the
 quadratic form needed.
+
+**It was false a second time, in more places, and again the row could not see
+it.** One long word with no URL in it was quadratic in the bare URL pattern.
+So were four shapes of markdown that never closes, and a long run of
+punctuation after a URL. The comments on `_INLINE_OPENER`, on `_SCHEME_RUN` and
+in `_trim_bare` say what each was. `tests/test_linear_time.py` holds the
+rewrites against the patterns they replaced, and `docs/performance.md` has the
+measurements and the input classes the claim is now made over.
+
+The inline link reader, `_md_inline`, is a pattern's backtracking written out
+by hand: it tries what the pattern tried, in the order the pattern tried it,
+and stops where the pattern stopped. An atomic group or a possessive quantifier
+would have said most of it inside the pattern, and `re` has those from Python
+3.11 while this package supports 3.10. The pattern itself is kept in the
+comment on `_INLINE_OPENER` and, compiled, in `tests/test_linear_time.py`,
+where it is the oracle `_md_inline` is compared against.
+
+**And a third time, found in review of the second.** Many openers on one line
+all reach the same `>` or `)`, and the whitespace after that closer was read
+once for each of them. `_Occurrences.after_whitespace` reads it once.
 """
 
 from __future__ import annotations
@@ -220,17 +244,52 @@ _LINK_PROSE_FLOOR = 136
 # image, with the payload left behind it. The reference definition and an
 # unquoted HTML attribute had the same hole and take their own specification's
 # rule below.
-_MD_INLINE = re.compile(
-    r"(!?)\[[^\]\n]*\]\(\s*"
-    r"(<[^>\n]*>|(?:[^\x00-\x20\x7f()]|\([^\x00-\x20\x7f()]*\))*)"
-    r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?"
-    r"\s*\)"
-)
+#
+#     (!?)\[[^\]\n]*\]\(\s*
+#     (<[^>\n]*>|(?:[^\x00-\x20\x7f()]|\([^\x00-\x20\x7f()]*\))*)
+#     (?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?
+#     \s*\)
+#
+# THAT PATTERN IS THE DEFINITION AND IS NO LONGER WHAT RUNS. `finditer` over it
+# was quadratic in four places, none of which needs a link in the content:
+#
+# - a label is read from every `[` to the first `]` on the line, so a line of
+#   `[` with one `]` far along it, or none, is read once per `[`;
+# - `](<` reads to the next `>` or the end of the line, once per opener, and a
+#   line of openers has no `>`;
+# - a title in parentheses, `](x (`, reads to the next `)` the same way;
+# - after `](` the pattern has three runs of whitespace in a row when the
+#   destination is empty, the one after the parenthesis, the one before a title
+#   and the one before the closing parenthesis, so ONE `](` followed by a long
+#   run of spaces and no `)` is split between them every possible way.
+#
+# `_md_inline` finds the same constructs, with the same spans, the same `!` and
+# the same destination, by reading each of those once. It starts from the `](`,
+# of which a document holds few, instead of from the `[`, and it asks "where is
+# the next `>`" of a sorted list instead of the content.
+#
+# The first version of it left a fifth place, and reading "each of those once"
+# was not yet true of it: many openers that share one closer. A line of `[a](<`
+# and then one `>` sends every opener to that `>`, and the whitespace after it
+# was matched again for each. So was the whitespace after a shared `)` that
+# closes a title. `_Occurrences.after_whitespace` keeps the answer for a
+# position, so a run of whitespace is read once however many openers reach it.
+# `tests/test_linear_time.py` keeps the pattern above as the oracle and holds
+# `_md_inline` against it over the corpus and over generated text.
+_INLINE_OPENER = re.compile(r"\]\(")
+_WHITESPACE = re.compile(r"\s*")
+_SOFT_SPACES = re.compile(r"\s+")
+_DESTINATION_RUN = re.compile(r"[^\x00-\x20\x7f()]+")
+_DESTINATION_GROUP = re.compile(r"\([^\x00-\x20\x7f()]*\)")
+_TITLE_CLOSER: Mapping[str, str] = {'"': '"', "'": "'", "(": ")"}
 
 # Reference-style use and its definition. The definition holds the URL, so that
 # is where the span goes; whether it is an image is decided by how the LABEL is
 # used, which is the only place that information exists.
-_MD_REF_USE = re.compile(r"(!?)\[[^\]\n]*\]\[([^\]\n]*)\]")
+#
+# A use was `(!?)\[[^\]\n]*\]\[([^\]\n]*)\]`, which reads a label from every
+# `[` as the inline pattern did. `_md_image_labels` starts from the `][`.
+_REF_OPENER = re.compile(r"\]\[")
 _MD_REF_DEF = re.compile(
     r"^[ ]{0,3}\[([^\]\n]+)\]:[ \t]*(<[^>\n]*>|[^\x00-\x20\x7f]+)", re.MULTILINE
 )
@@ -260,10 +319,27 @@ _HTML_CLOSE = re.compile(r">")
 # URLs. A markdown or HTML construct is discovered whatever its scheme, because
 # the destination is whatever sits inside the parentheses or the attribute, so
 # this limit reaches only text that is not a link in any renderer either.
-_BARE_URL = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.\-]*://|data:|javascript:|vbscript:|mailto:|tel:)[^\s<>\"'`]+",
-    re.IGNORECASE,
-)
+#
+#     (?:[A-Za-z][A-Za-z0-9+.\-]*://|data:|javascript:|vbscript:|mailto:|tel:)[^\s<>"'`]+
+#
+# ignoring case. THAT PATTERN IS THE DEFINITION AND IS NO LONGER WHAT RUNS,
+# for the reason `confusables` gives for its own URL scan, which had the same
+# scheme class: on a run of `[A-Za-z0-9+.-]` with no `://` after it the class
+# consumes to the end of the run and backtracks one character at a time, from
+# EVERY start position in the run. No URL is needed to pay for it. One unbroken
+# word of 50,000 letters took this check alone 7.85 seconds under CPython
+# 3.14.5, which is all but 0.01 of the 7.86 the `default` policy took on it as
+# output, and at that growth is about an hour for a megabyte.
+#
+# `_bare_urls` reports the same spans from three patterns that are each linear.
+# The first reads a whole run of scheme characters once, because the lookbehind
+# turns away every start that is not the start of a run. Case is ignored in all
+# of them exactly as it was, so the letters the old pattern took for a scheme
+# only because of that flag, U+017F and U+212A among them, are still taken.
+_SCHEME_RUN = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]+://", re.IGNORECASE)
+_SCHEME_LETTER = re.compile(r"[A-Za-z]", re.IGNORECASE)
+_OPAQUE_SCHEME = re.compile(r"data:|javascript:|vbscript:|mailto:|tel:", re.IGNORECASE)
+_URL_BODY = re.compile(r"[^\s<>\"'`]+")
 
 # Trailing punctuation belongs to the sentence, not to the URL. Closing brackets
 # are trimmed only where nothing opened them inside the match.
@@ -381,13 +457,280 @@ def _trim_bare(url: str) -> str:
     parenthesis test counts rather than assuming: a URL that opened its own
     parenthesis keeps the one that closes it.
     """
-    while url and url[-1] in _TRAILING:
-        url = url[:-1]
-    while url.endswith(")") and url.count(")") > url.count("("):
-        url = url[:-1]
-        while url and url[-1] in _TRAILING:
-            url = url[:-1]
-    return url
+    # An index and two counts, taken once. Slicing one character off the end
+    # per step, and counting both parentheses afresh for each one dropped, read
+    # the whole URL once per trailing character: a URL followed by 65,536 `)`
+    # took 1.2 seconds, and one followed by 262,144 full stops took 0.6.
+    end = len(url)
+    while end and url[end - 1] in _TRAILING:
+        end -= 1
+    closing = url.count(")", 0, end)
+    opening = url.count("(", 0, end)
+    while end and url[end - 1] == ")" and closing > opening:
+        end -= 1
+        closing -= 1
+        while end and url[end - 1] in _TRAILING:
+            end -= 1
+    return url[:end]
+
+
+class _Occurrences:
+    """Where a few single characters stand in the content, asked by bisect.
+
+    "Where is the next `>`" is asked once per `](<`, and answering it with
+    `str.find` reads to the end of the line every time. Each character's
+    positions are listed once, the first time it is asked about, so content
+    with no markdown link in it never builds a list.
+
+    It also remembers where the whitespace at a position ends. A bisect sends
+    every opener on a line to the same `>` or `)`, and what stands after that
+    closer was then read once per opener: 8,000 of `[a](<`, one `>` and a run
+    of spaces was the spaces read 8,000 times. The answer for a position does
+    not depend on who asks, so it is kept for the one walk over the content
+    that an instance of this class serves.
+    """
+
+    def __init__(self, content: str) -> None:
+        self._content = content
+        self._positions: dict[str, list[int]] = {}
+        self._after_whitespace: dict[int, int] = {}
+
+    def after_whitespace(self, at: int) -> int:
+        """`\\s*` at ``at``: where it ends, which is ``at`` where none stands there."""
+        end = self._after_whitespace.get(at)
+        if end is None:
+            run = _WHITESPACE.match(self._content, at)
+            assert run is not None  # `\s*` matches everywhere
+            end = self._after_whitespace[at] = run.end()
+        return end
+
+    def next(self, character: str, at: int) -> int:
+        """The first index at or after ``at`` holding ``character``, or -1."""
+        positions = self._positions.get(character)
+        if positions is None:
+            positions = []
+            index = self._content.find(character)
+            while index != -1:
+                positions.append(index)
+                index = self._content.find(character, index + 1)
+            self._positions[character] = positions
+        index = bisect_left(positions, at)
+        return positions[index] if index < len(positions) else -1
+
+    def closes_on_line(self, character: str, at: int) -> int:
+        """The first ``character`` at or after ``at`` with no newline before it, or -1."""
+        close = self.next(character, at)
+        if close == -1:
+            return -1
+        newline = self.next("\n", at)
+        return close if newline == -1 or newline > close else -1
+
+
+def _title_end(content: str, at: int, occurrences: _Occurrences) -> int:
+    """Where a title opening at ``at`` ends, or -1 where none opens or closes.
+
+    `"[^"\\n]*"`, `'[^'\\n]*'` or `\\([^)\\n]*\\)`: an opener, then the first
+    closer, with no newline between them.
+    """
+    closer = _TITLE_CLOSER.get(content[at : at + 1])
+    if closer is None:
+        return -1
+    close = occurrences.closes_on_line(closer, at + 1)
+    return close + 1 if close != -1 else -1
+
+
+def _closing_parenthesis(content: str, at: int, occurrences: _Occurrences) -> int:
+    """`\\s*\\)` at ``at``: the index after the parenthesis, or -1."""
+    after = occurrences.after_whitespace(at)
+    return after + 1 if content[after : after + 1] == ")" else -1
+
+
+def _after_destination(content: str, at: int, occurrences: _Occurrences) -> int:
+    """What may follow a destination ending at ``at``: the construct's end, or -1.
+
+    Whitespace and a title and the closing parenthesis, and where that does not
+    hold, the closing parenthesis alone. In that order, as the pattern tried
+    them. A title needs whitespace in front of it and a parenthesis is not
+    whitespace, so at most one of the two can hold.
+    """
+    title = occurrences.after_whitespace(at)
+    if title > at:
+        titled = _title_end(content, title, occurrences)
+        if titled != -1:
+            end = _closing_parenthesis(content, titled, occurrences)
+            if end != -1:
+                return end
+    return title + 1 if content[title : title + 1] == ")" else -1
+
+
+def _inline_tail(content: str, bracket: int, occurrences: _Occurrences) -> tuple[int, str] | None:
+    """The rest of an inline construct from its `](`: where it ends, and its destination.
+
+    ``bracket`` is the index of the `]`. This is the pattern in the comment on
+    `_INLINE_OPENER` from its `\\]\\(` onward, taken in the order the pattern
+    tried its alternatives, because the first one that holds is the match and
+    two of them can hold with different destinations.
+
+    1. A destination in angle brackets, `<` to the first `>` on the line.
+    2. A destination of ordinary characters and balanced one-level
+       parentheses, as long as it can be. Then the same destination cut short,
+       longest first, and only one kind of cut can hold: what follows a cut has
+       to be whitespace before a title, and inside a destination the only
+       whitespace is a character that is whitespace to `\\s` and not an ASCII
+       control or space, a no-break space or an ideographic one. Every cut
+       inside one run of those reads the same title, so the longest is asked
+       and the run is asked once.
+    3. No destination at all: whitespace after the parenthesis, a title, the
+       closing parenthesis. `[a]( "a title")` is that.
+    """
+    opened = bracket + 2
+    first = occurrences.after_whitespace(opened)
+
+    if content[first : first + 1] == "<":
+        close = occurrences.closes_on_line(">", first + 1)
+        if close != -1:
+            end = _after_destination(content, close + 1, occurrences)
+            if end != -1:
+                return end, content[first : close + 1]
+
+    runs: list[tuple[int, int]] = []
+    at = first
+    while True:
+        run = _DESTINATION_RUN.match(content, at)
+        if run is not None:
+            runs.append(run.span())
+            at = run.end()
+            continue
+        group = _DESTINATION_GROUP.match(content, at)
+        if group is None:
+            break
+        at = group.end()
+    end = _after_destination(content, at, occurrences)
+    if end != -1:
+        return end, content[first:at]
+
+    for run_start, run_end in reversed(runs):
+        soft = [match.end() for match in _SOFT_SPACES.finditer(content, run_start, run_end)]
+        for soft_end in reversed(soft):
+            titled = _title_end(content, occurrences.after_whitespace(soft_end), occurrences)
+            if titled != -1:
+                end = _closing_parenthesis(content, titled, occurrences)
+                if end != -1:
+                    return end, content[first : soft_end - 1]
+
+    if first > opened:
+        titled = _title_end(content, first, occurrences)
+        if titled != -1:
+            end = _closing_parenthesis(content, titled, occurrences)
+            if end != -1:
+                return end, ""
+    return None
+
+
+def _label_start(content: str, bracket: int, previous: int, cursor: int) -> int:
+    """The leftmost `[` a label ending at ``bracket`` can open at, or -1.
+
+    A label is `[`, anything but `]` or a newline, `]`. So every `[` since the
+    last `]` or newline shares this closing bracket, and the pattern, which
+    reports the leftmost match, reported the first of them that lies at or
+    after ``cursor``, where the last construct ended. ``previous`` is a `]`
+    already known to stand before this one, which bounds both searches.
+    """
+    stop = max(
+        previous,
+        content.rfind("]", previous + 1, bracket),
+        content.rfind("\n", previous + 1, bracket),
+    )
+    return content.find("[", max(stop + 1, cursor), bracket)
+
+
+def _md_inline(content: str) -> list[tuple[tuple[int, int], bool, str]]:
+    """Every inline link or image: its span, whether a `!` opens it, its destination.
+
+    What `finditer` over the pattern in the comment on `_INLINE_OPENER`
+    reported, as `(match.span(), bool(match.group(1)), match.group(2))`.
+    """
+    found: list[tuple[tuple[int, int], bool, str]] = []
+    occurrences = _Occurrences(content)
+    cursor = 0
+    previous = -1
+    for opener in _INLINE_OPENER.finditer(content):
+        bracket = opener.start()
+        label = _label_start(content, bracket, previous, cursor)
+        previous = bracket
+        if label == -1:
+            continue
+        tail = _inline_tail(content, bracket, occurrences)
+        if tail is None:
+            continue
+        end, destination = tail
+        image = label > cursor and content[label - 1] == "!"
+        found.append(((label - 1 if image else label, end), image, destination))
+        cursor = end
+    return found
+
+
+def _md_image_labels(content: str) -> set[str]:
+    """The label of every reference-style IMAGE use, stripped and lower-cased.
+
+    What `finditer` over `(!?)\\[[^\\]\\n]*\\]\\[([^\\]\\n]*)\\]` collected from the
+    matches that opened with `!`. Uses that are links are still walked, because
+    a match consumes its text and the next one starts after it.
+    """
+    labels: set[str] = set()
+    cursor = 0
+    previous = -1
+    for opener in _REF_OPENER.finditer(content):
+        bracket = opener.start()
+        label = _label_start(content, bracket, previous, cursor)
+        previous = bracket
+        if label == -1:
+            continue
+        close = content.find("]", bracket + 2)
+        if close == -1:
+            break
+        if content.find("\n", bracket + 2, close) != -1:
+            continue
+        if label > cursor and content[label - 1] == "!":
+            labels.add(content[bracket + 2 : close].strip().lower())
+        cursor = close + 1
+    return labels
+
+
+def _bare_urls(content: str) -> list[tuple[int, int]]:
+    """The span of every bare URL, as `finditer` over the old pattern reported them.
+
+    A match of that pattern ran from its first character to the end of the run
+    of body characters around it, because everything a scheme is written in is
+    a body character too. So a run holds at most one URL, and it starts at the
+    leftmost place a scheme starts: the first letter of a run of scheme
+    characters that ends in `://`, or one of the five opaque schemes, whichever
+    comes first, provided something follows the scheme.
+
+    The starts are found by two passes and taken in order. One that lies
+    before the end of the last URL is inside it and is skipped, which is
+    `finditer` resuming where the last match ended.
+    """
+    starts: list[tuple[int, int]] = []
+    for run in _SCHEME_RUN.finditer(content):
+        letter = _SCHEME_LETTER.search(content, run.start(), run.end() - 3)
+        if letter is not None:
+            starts.append((letter.start(), run.end()))
+    opaque = [match.span() for match in _OPAQUE_SCHEME.finditer(content)]
+    if opaque:
+        starts = sorted(starts + opaque)
+
+    found: list[tuple[int, int]] = []
+    cursor = 0
+    for start, scheme_end in starts:
+        if start < cursor:
+            continue
+        body = _URL_BODY.match(content, scheme_end)
+        if body is None:
+            continue
+        cursor = body.end()
+        found.append((start, cursor))
+    return found
 
 
 def _html_attributes(
@@ -455,16 +798,13 @@ def _targets(content: str) -> list[_Target]:
     found: list[_Target] = []
     covered: list[tuple[int, int]] = []
 
-    image_labels: set[str] = set()
-    for match in _MD_REF_USE.finditer(content):
-        if match.group(1):
-            image_labels.add(match.group(2).strip().lower())
+    image_labels = _md_image_labels(content)
 
-    for match in _MD_INLINE.finditer(content):
-        url, _ = _strip_delimiters(match.group(2).strip())
+    for span, is_image, destination in _md_inline(content):
+        url, _ = _strip_delimiters(destination.strip())
         if url:
-            found.append(_Target(match.span(), url, image=bool(match.group(1)), markdown=True))
-        covered.append(match.span())
+            found.append(_Target(span, url, image=is_image, markdown=True))
+        covered.append(span)
 
     closes = [match.start() for match in _HTML_CLOSE.finditer(content)]
     for opener, attribute, is_image in (
@@ -516,12 +856,11 @@ def _targets(content: str) -> list[_Target]:
         reach = max(reach, high)
         furthest.append(reach)
 
-    for match in _BARE_URL.finditer(content):
-        start, end = match.span()
+    for start, end in _bare_urls(content):
         prefix = bisect_right(opens_at, start)
         if prefix and end <= furthest[prefix - 1]:
             continue
-        url = _trim_bare(match.group())
+        url = _trim_bare(content[start:end])
         if url:
             found.append(_Target((start, start + len(url)), url, image=False))
 

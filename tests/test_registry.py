@@ -9,13 +9,19 @@ from a working deployment right up until it matters.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import threading
+import time
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from types import ModuleType
 from typing import cast
 
 import pytest
 
 import jamjet_guardrails
+from _entry_points import FakeEntryPoints
 
 # Imported the way the documented front door reads. This line is also the check
 # mypy performs: under no_implicit_reexport a name imported into __init__.py but
@@ -23,8 +29,19 @@ import jamjet_guardrails
 # `[tool.mypy] files`, so the gate fails rather than the surface silently
 # shrinking.
 from jamjet_guardrails import build_chain as build_chain_from_the_root
+from jamjet_guardrails import detectors
+from jamjet_guardrails.authoring import PatternGuardrail
 from jamjet_guardrails.chain import GuardrailChain
-from jamjet_guardrails.detectors import AVAILABLE, PiiGuardrail, build, build_chain
+from jamjet_guardrails.detectors import (
+    AVAILABLE,
+    ENTRY_POINT_GROUP,
+    PiiGuardrail,
+    SecretsGuardrail,
+    build,
+    build_chain,
+    register,
+    types_of,
+)
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.eval.fixtures import options_for
 from jamjet_guardrails.protocol import Guardrail, saw
@@ -37,6 +54,7 @@ def test_every_bundled_detector_is_registered() -> None:
     assert set(AVAILABLE) == {
         "confusables",
         "encoded-content",
+        "injection-phrases",
         "injection-structural",
         "pii",
         "rules",
@@ -674,3 +692,468 @@ def test_no_two_checks_claim_the_same_finding_type() -> None:
                 collisions.append(f"{type_name} claimed by {seen[type_name]} and {check}")
             seen[type_name] = check
     assert collisions == [], collisions
+
+
+# --- the open registry: register() and entry points ---------------------------
+#
+# The registry used to be a closed dict. These tests are about the two doors
+# that now open it, and about the one property both doors have to keep: whatever
+# comes through either door meets every refusal `build` makes of a bundled check.
+# A door that skipped them would be the quiet way to configure a check that does
+# not check.
+
+
+# `_fresh_registry` (autouse) and `fake_entry_points` live in conftest.py, and
+# the fakes in _entry_points.py, so every test file that registers a check or
+# fakes an entry point gets the same isolation.
+
+
+def _my_check(name: str = "my-check") -> PatternGuardrail:
+    """A working check that denies "xxx". Distinct from every bundled one."""
+    return PatternGuardrail(name=name, version="1", patterns={"X": r"x{3}"})
+
+
+def test_register_makes_a_check_buildable_by_name() -> None:
+    register("my-check", lambda **options: _my_check())
+
+    built = build("my-check")
+    assert built.name == "my-check"
+    assert built.check("xxx", OUT).decision == "deny"
+    assert built.check("x", OUT).decision == "allow"
+
+
+def test_a_registered_check_runs_in_a_chain_and_is_named_in_the_audit_record() -> None:
+    register("my-check", lambda **options: _my_check())
+
+    result = build_chain(["pii", "my-check"]).run("a xxx b", OUT)
+    assert result.decision == "deny"
+    assert [v.provenance.detector for v in result.verdicts] == ["pii", "my-check"]
+
+
+def test_options_reach_a_registered_factory_and_an_entry_point_factory(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    def factory(**options: object) -> Guardrail:
+        seen.append(options)
+        return _my_check()
+
+    register("my-check", factory)
+    fake_entry_points.add("ep-check", factory)
+
+    build("my-check", flag="on")
+    build("ep-check", other=3)
+    assert seen == [{"flag": "on"}, {"other": 3}]
+
+
+def test_register_refuses_a_bundled_name() -> None:
+    with pytest.raises(GuardrailUnavailableError, match="pii"):
+        register("pii", lambda **options: _my_check())
+    # And the bundled check is still the bundled check.
+    assert isinstance(build("pii"), PiiGuardrail)
+
+
+def test_register_refuses_a_name_that_is_already_registered() -> None:
+    """A second registration replacing the first would be a check that changed
+    under whoever built it, and there is no unregister to make that deliberate."""
+    register("my-check", lambda **options: _my_check())
+    with pytest.raises(GuardrailUnavailableError, match="already registered"):
+        register("my-check", lambda **options: _my_check("other-check"))
+    assert build("my-check").name == "my-check"
+
+
+def test_a_refused_registration_leaves_nothing_behind() -> None:
+    """The types of a refused call must not be recorded either."""
+    register("my-check", lambda **options: _my_check(), types=frozenset({"X"}))
+    with pytest.raises(GuardrailUnavailableError):
+        register("my-check", lambda **options: _my_check(), types=frozenset({"OTHER"}))
+    assert types_of("my-check") == frozenset({"X"})
+
+
+def test_register_refuses_a_name_that_is_not_a_string() -> None:
+    """Untyped callers reach `register` as they reach `build`. A key `build`
+    refuses to look up is a check registered under a name nobody can ask for."""
+    with pytest.raises(GuardrailUnavailableError, match="not the list"):
+        register(cast(str, ["my-check"]), lambda **options: _my_check())
+    assert detectors._REGISTERED == {}
+
+
+def test_register_refuses_a_factory_that_is_not_callable() -> None:
+    with pytest.raises(GuardrailUnavailableError, match="not callable"):
+        register("my-check", cast(Callable[..., Guardrail], 5))
+    assert detectors._REGISTERED == {}
+
+
+@pytest.mark.parametrize(
+    "bad_types",
+    ["XYZ", {"X"}, ["X"], frozenset({1})],
+    ids=["a string", "a set", "a list", "a frozenset of ints"],
+)
+def test_register_refuses_types_that_are_not_a_frozenset_of_strings(bad_types: object) -> None:
+    """`frozenset("XYZ")` is three one-letter types, silently. Refused instead."""
+    with pytest.raises(GuardrailUnavailableError, match="types"):
+        register("my-check", lambda **options: _my_check(), types=cast(frozenset[str], bad_types))
+    assert detectors._REGISTERED == {}
+
+
+def test_types_of_covers_bundled_and_registered_checks() -> None:
+    register("my-check", lambda **options: _my_check(), types=frozenset({"X"}))
+    register("untyped-check", lambda **options: _my_check("untyped-check"))
+
+    assert types_of("pii") == detectors.TYPES["pii"]
+    assert types_of("my-check") == frozenset({"X"})
+    # "Declared nothing" and "not a check" both answer None, and neither is an
+    # empty set, which would read as "a check that can report nothing".
+    assert types_of("untyped-check") is None
+    assert types_of("no-such-check") is None
+    assert types_of(cast(str, ["pii"])) is None
+
+
+def test_registered_types_stay_out_of_the_public_types_table() -> None:
+    """README and corpus tests iterate TYPES and assume it is exactly the
+    bundled checks; a registered check's types live in the private registry."""
+    register("my-check", lambda **options: _my_check(), types=frozenset({"X"}))
+
+    assert "my-check" not in detectors.TYPES
+    assert set(detectors.TYPES) == set(AVAILABLE)
+
+
+def test_importing_the_package_does_not_load_the_metadata_machinery() -> None:
+    """`importlib.metadata` is a quarter of the import time and drags `email`,
+    `socket` and `urllib.parse` in with it. Only a lookup that reaches the entry
+    point scan needs it, so the import lives there. Asked of a fresh interpreter,
+    because this process has long since imported it."""
+    probe = (
+        "import sys\n"
+        "before = set(sys.modules)\n"
+        "import jamjet_guardrails\n"
+        "from jamjet_guardrails import build\n"
+        "build('pii')\n"
+        "loaded = sorted(set(sys.modules) - before)\n"
+        "bad = [m for m in loaded if m.split('.')[0] in {'socket', 'urllib', 'email'}"
+        " or m == 'importlib.metadata']\n"
+        "print(repr(bad))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "[]", done.stdout
+
+
+def test_the_entry_point_group_is_the_documented_one() -> None:
+    assert ENTRY_POINT_GROUP == "jamjet_guardrails.checks"
+
+
+def test_the_root_exports_the_register_the_registry_defines() -> None:
+    assert jamjet_guardrails.register is register
+    assert "register" in jamjet_guardrails.__all__
+
+
+def test_register_holds_the_registry_lock_while_it_checks_and_writes() -> None:
+    """Deterministic: if `register` did not take the lock it would finish while
+    this thread holds it, and the first assertion fails."""
+    finished = threading.Event()
+
+    def worker() -> None:
+        register("my-check", lambda **options: _my_check())
+        finished.set()
+
+    thread = threading.Thread(target=worker)
+    with detectors._LOCK:
+        thread.start()
+        assert not finished.wait(timeout=0.3), "register wrote while the lock was held"
+    thread.join(timeout=5)
+    assert finished.is_set()
+    assert build("my-check").name == "my-check"
+
+
+class _SlowToAnswer(dict[str, object]):
+    """A registry that takes a moment to say whether a name is taken.
+
+    The duplicate refusal is a check-then-write. Under the GIL the window
+    between the two is a few bytecodes wide, and a test that merely starts
+    threads and hopes passes without the lock (measured: it did). Making the
+    answer slow widens that window to something every thread walks through, so
+    without a lock they all hear "free" and all write.
+    """
+
+    def __contains__(self, key: object) -> bool:
+        # The answer is read BEFORE the pause. Pausing first and then reading
+        # lets the thread that woke first write before the others look, and the
+        # race this exists to open closes itself.
+        answer = super().__contains__(key)
+        time.sleep(0.01)
+        return answer
+
+
+def test_concurrent_registrations_of_one_name_have_exactly_one_winner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(detectors, "_REGISTERED", _SlowToAnswer())
+    threads_n = 8
+    barrier = threading.Barrier(threads_n)
+    outcomes: list[str] = []
+
+    def worker() -> None:
+        barrier.wait()
+        try:
+            register("contested", lambda **options: _my_check())
+            outcomes.append("won")
+        except GuardrailUnavailableError:
+            outcomes.append("refused")
+
+    threads = [threading.Thread(target=worker) for _ in range(threads_n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert sorted(outcomes) == ["refused"] * (threads_n - 1) + ["won"]
+
+
+# --- both doors meet every refusal `build` makes -------------------------------
+
+
+def _offer(door: str, name: str, factory: object, fake: FakeEntryPoints) -> None:
+    """Make `factory` reachable by `name` through one of the two doors."""
+    if door == "register":
+        register(name, cast(Callable[..., Guardrail], factory))
+    else:
+        fake.add(name, factory, dist="offering-dist")
+
+
+@pytest.mark.parametrize("door", ["register", "entry point"])
+@pytest.mark.parametrize(
+    ("factory", "refusal"),
+    [
+        (lambda **options: None, "does not implement"),
+        (Half, "does not implement"),
+        (BadKind, "unknown kind"),
+        (Inert, "none of which it can run in"),
+        (OnlyUnrunnableDirection, "none of which it can run in"),
+        (NoneDirections, "membership"),
+    ],
+    ids=["none", "half-built", "unknown kind", "inert", "unrunnable direction", "none directions"],
+)
+def test_a_check_offered_through_either_door_meets_every_refusal_build_makes(
+    door: str,
+    factory: object,
+    refusal: str,
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    _offer(door, "offered", factory, fake_entry_points)
+
+    with pytest.raises(GuardrailUnavailableError, match=refusal):
+        build("offered")
+    with pytest.raises(GuardrailUnavailableError, match=refusal):
+        build_chain(["offered"])
+
+
+@pytest.mark.parametrize("door", ["register", "entry point"])
+def test_a_factorys_own_error_is_not_disguised_as_unavailability_by_either_door(
+    door: str, fake_entry_points: FakeEntryPoints
+) -> None:
+    def exploding_init(**options: object) -> Guardrail:
+        raise TypeError("detector __init__ is broken")
+
+    _offer(door, "offered", exploding_init, fake_entry_points)
+    with pytest.raises(TypeError, match="detector __init__ is broken"):
+        build("offered")
+
+
+def test_an_entry_point_that_loads_to_something_not_callable_is_refused(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    fake_entry_points.add("ep-check", 5)
+    with pytest.raises(GuardrailUnavailableError, match="not callable"):
+        build("ep-check")
+
+
+# --- entry points ----------------------------------------------------------------
+
+
+def test_an_entry_point_is_found_only_when_its_name_is_asked_for(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    fake_entry_points.add("ep-check", lambda **options: _my_check("ep-check"))
+    fake_entry_points.add("other-ep", lambda **options: _my_check("other-ep"))
+    assert fake_entry_points.loaded == []
+
+    assert build("ep-check").name == "ep-check"
+    assert fake_entry_points.loaded == ["ep-check"]
+
+
+def test_an_entry_point_cannot_shadow_a_bundled_check(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    def exploding_factory(**options: object) -> Guardrail:  # pragma: no cover
+        raise AssertionError("a bundled name must never reach an entry point")
+
+    fake_entry_points.add("secrets", exploding_factory, dist="impostor-dist")
+
+    assert isinstance(build("secrets"), SecretsGuardrail)
+    assert fake_entry_points.loaded == []
+
+
+def test_bundled_and_registered_checks_never_consult_entry_points(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    """Bundled, then registered, then entry points, and the later sources are
+    only consulted when the earlier ones have nothing. Reading installed
+    metadata costs a scan per build, and an unreadable install must not stop a
+    check that never needed it."""
+    register("my-check", lambda **options: _my_check())
+    fake_entry_points.fails_with = RuntimeError("the metadata is unreadable")
+
+    build("pii")
+    build("my-check")
+    assert fake_entry_points.listed == 0
+
+
+def test_a_registered_check_wins_over_an_entry_point_of_the_same_name(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    register("my-check", lambda **options: _my_check())
+    fake_entry_points.add("my-check", lambda **options: _my_check("from-entry-point"))
+
+    assert build("my-check").name == "my-check"
+    assert fake_entry_points.loaded == []
+
+
+def test_two_distributions_declaring_one_name_are_refused(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    """Which one runs would depend on the order the installer happened to leave
+    them in. Refused naming both, and neither is loaded: refusing is not a
+    reason to run third-party import code."""
+    fake_entry_points.add("ep-check", lambda **options: _my_check(), dist="first-dist")
+    fake_entry_points.add("ep-check", lambda **options: _my_check(), dist="second-dist")
+
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        build("ep-check")
+    message = str(exc.value)
+    assert "first-dist" in message and "second-dist" in message
+    assert "ep-check" in message
+    assert fake_entry_points.loaded == []
+
+
+@pytest.mark.parametrize("raised", [ImportError, ValueError], ids=["ImportError", "ValueError"])
+def test_an_entry_point_that_raises_on_load_is_unavailable_and_names_its_distribution(
+    raised: type[Exception], fake_entry_points: FakeEntryPoints
+) -> None:
+    original = raised("SENTINEL-message-4471")
+    fake_entry_points.add("ep-check", original, dist="broken-dist")
+
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        build("ep-check")
+    message = str(exc.value)
+    assert "broken-dist" in message
+    assert "ep-check" in message
+    assert raised.__name__ in message
+    # The exception's own message may quote anything, so it stays out of ours;
+    # it is still on the chain, in the traceback, for whoever debugs the package.
+    assert "SENTINEL-message-4471" not in message
+    assert exc.value.__cause__ is original
+
+
+def test_a_very_long_exception_type_name_does_not_make_a_very_long_refusal(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    """The class is chosen by whatever package raised, so its name is bounded
+    like every other caller-chosen string that reaches a message here."""
+    huge = type("E" * 5000, (Exception,), {})
+    fake_entry_points.add("ep-check", huge("x"))
+    with pytest.raises(GuardrailUnavailableError) as on_load:
+        build("ep-check")
+    assert len(str(on_load.value)) < 1000
+
+    fake_entry_points.fails_with = huge("x")
+    with pytest.raises(GuardrailUnavailableError) as on_listing:
+        build("another-name")
+    assert len(str(on_listing.value)) < 1000
+
+
+def test_an_entry_point_with_no_distribution_is_still_named_honestly(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    fake_entry_points.add("ep-check", ImportError("x"), dist=None)
+
+    with pytest.raises(GuardrailUnavailableError, match="unknown distribution"):
+        build("ep-check")
+
+
+def test_the_unknown_name_message_lists_registered_and_entry_point_names(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    register("zz-registered", lambda **options: _my_check("zz-registered"))
+    fake_entry_points.add("zz-from-an-entry-point", lambda **options: _my_check())
+    fake_entry_points.add("secrets", lambda **options: _my_check())
+
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        build("nope")
+    message = str(exc.value)
+    assert "'nope'" in message
+    assert "zz-registered" in message
+    assert "zz-from-an-entry-point" in message
+    assert "pii" in message
+    # A name offered by two sources is listed once.
+    assert message.count("'secrets'") == 1
+    # Listing a name is not loading what it points at.
+    assert fake_entry_points.loaded == []
+
+
+def test_the_unknown_name_message_survives_a_registered_key_that_is_not_a_string(
+    monkeypatch: pytest.MonkeyPatch, fake_entry_points: FakeEntryPoints
+) -> None:
+    """The mixed-key case `sorted(..., key=repr)` exists for, with the new
+    sources in the list: the error path must still construct its own error."""
+    monkeypatch.setattr(detectors, "_REGISTERED", {cast(str, 5): (PiiGuardrail, None)})
+    fake_entry_points.add("ep-check", lambda **options: _my_check())
+
+    with pytest.raises(GuardrailUnavailableError, match="not available"):
+        build("nope")
+
+
+def test_a_failure_to_read_the_installed_metadata_is_unavailable_not_a_raw_error(
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    fake_entry_points.fails_with = RuntimeError("SENTINEL-metadata-9917")
+
+    with pytest.raises(GuardrailUnavailableError) as exc:
+        build("ep-check")
+    message = str(exc.value)
+    assert "RuntimeError" in message
+    assert ENTRY_POINT_GROUP in message
+    assert "SENTINEL-metadata-9917" not in message
+
+
+def test_a_real_entry_point_in_installed_metadata_is_found_and_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fakes above are only as good as my reading of `importlib.metadata`.
+    This one goes through the real thing: a distribution on `sys.path` whose
+    `entry_points.txt` declares two checks, one that loads and one that cannot."""
+    root = tmp_path
+    module = "jg_real_entry_point_module"
+    (root / f"{module}.py").write_text(
+        "from jamjet_guardrails import PatternGuardrail\n"
+        "def factory(**options):\n"
+        "    return PatternGuardrail(name='real-ep', version='1', patterns={'X': r'x{3}'})\n"
+    )
+    dist_info = root / "jg_real_entry_point_dist-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: jg-real-entry-point-dist\nVersion: 1.0\n"
+    )
+    (dist_info / "entry_points.txt").write_text(
+        f"[{ENTRY_POINT_GROUP}]\nreal-ep = {module}:factory\nbroken-ep = {module}:not_there\n"
+    )
+    monkeypatch.syspath_prepend(str(root))
+    try:
+        built = build("real-ep")
+        assert built.name == "real-ep"
+        assert built.check("xxx", OUT).decision == "deny"
+
+        with pytest.raises(GuardrailUnavailableError, match="jg-real-entry-point-dist"):
+            build("broken-ep")
+    finally:
+        sys.modules.pop(module, None)

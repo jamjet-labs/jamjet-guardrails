@@ -409,14 +409,19 @@ def test_finding_the_urls_is_linear_in_the_content_and_was_not() -> None:
       content from every tag opener that never reached one. 100 KB of `<img `
       took 9.4 seconds and a megabyte took 37.3.
 
-    They take 0.215 and 0.011 seconds now, and both curves are 4.0x per 4x. The
+    They took 0.215 and 0.011 seconds after that fix. `docs/performance.md` has
+    the figures since: on 2026-11-29, checked as input as here, the first takes
+    about 0.53 seconds, because the check now does more with each URL, and a
+    megabyte of tags takes 0.09, about 0.01 for this test's tenth of one. Both
+    curves are 4.0x per 4x. The
     second payload is 100 KB rather than a megabyte only so that the mutation
     below finishes: the quadratic form needs a quarter of an hour on a megabyte
     of tags, and a guard nobody can afford to watch fail is a guard nobody
     watched fail.
 
-    Each budget is over 20x the measured time and under a fifth of what the
-    quadratic form needed at the same size, following the same reasoning as
+    The first budget is about ten times the measured time and the second far
+    more, and each is about a fifth or less of what the quadratic form needed
+    at the same size, following the same reasoning as
     `tests/test_pii.py::test_the_email_pattern_does_not_degrade_quadratically`:
     loose enough not to flake on a loaded runner, and nowhere near loose enough
     to let either shape back in. It is not a performance gate. `docs/performance.md`

@@ -163,7 +163,36 @@ def test_our_section_comes_first() -> None:
 
 @pytest.mark.parametrize("tool", ["jamjet-guardrails", "naive-cf-cc"])
 def test_the_rows_ci_recomputes_are_marked_as_this_checkout(tool: str) -> None:
-    assert _measurements()["versions"][tool].split(" at ")[0] in {"run.py", _version()}
+    """By version alone. A label that named a branch commit named one a squash
+    merge removes, so the label carries no commit at all."""
+    expected = {"jamjet-guardrails": _version(), "naive-cf-cc": "run.py"}
+    assert _measurements()["versions"][tool] == expected[tool]
+
+
+def test_a_rerun_of_our_rows_has_its_own_date_and_matches_the_earlier_decisions() -> None:
+    """The page dates our two rows apart from the four it did not re-run, and says
+    their decisions match the earlier run. The earlier decisions are kept as a
+    digest, so "identical" is recomputed here rather than written down."""
+    import hashlib
+
+    data = _measurements()
+    results = (BENCH / "RESULTS.md").read_text(encoding="utf-8")
+    # Required, not optional: a page that silently lost its rerun record would
+    # date our two rows with the four it did not re-run. A full run of `run.py`
+    # writes one date for every row and no rerun record; whoever commits one
+    # changes this test with it.
+    assert "rerun" in data, "measurements.json has no rerun record for our two rows"
+    rerun = data["rerun"]
+    assert rerun["tools"] == ["jamjet-guardrails", "naive-cf-cc"]
+    assert rerun["earlier"] == data["measured"] and rerun["measured"] > data["measured"]
+    for tool in rerun["tools"]:
+        now = json.dumps(data["decisions"][tool], sort_keys=True).encode("utf-8")
+        assert hashlib.sha256(now).hexdigest() == rerun["earlier_decisions_sha256"][tool], tool
+    assert f"The third-party rows were measured on **{data['measured']}**" in results
+    assert (
+        f"rows were run again on **{rerun['measured']}**, with decisions identical to the "
+        f"{rerun['earlier']} run." in results
+    )
 
 
 def _version() -> str:

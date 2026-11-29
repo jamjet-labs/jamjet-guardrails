@@ -105,15 +105,25 @@ def test_the_workflow_installs_a_version_that_has_scan() -> None:
     argument: scan".
     """
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     workflow = _text().split("## In GitHub Actions", 1)[1].split("\n## ", 1)[0]
     from_git = "pip install git+https://github.com/jamjet-labs/jamjet-guardrails" in workflow
     from_pypi = "pip install jamjet-guardrails\n" in workflow
-    if "`jamjet-guardrails scan`" in unreleased:
+    # The release that added `scan` is the oldest section that names it. It
+    # read the version section named by `__version__` until 0.6.0 was cut, and
+    # `scan` shipped in 0.5.0, so that reading asked the wrong section. An
+    # unreleased section is `## [Unreleased]` or a version cut but not dated,
+    # `## [0.6.0] - Unreleased`.
+    headings = list(re.finditer(r"^## \[.*$", changelog, re.MULTILINE))
+    assert headings, "CHANGELOG.md has no version heading"
+    naming = [
+        heading.group(0)
+        for heading, after in zip(headings, [*headings[1:], None])
+        if "`jamjet-guardrails scan`"
+        in changelog[heading.end() : after.start() if after else len(changelog)]
+    ]
+    assert naming, "no CHANGELOG section names `jamjet-guardrails scan`"
+    added_in = naming[-1]
+    if added_in == "## [Unreleased]" or added_in.endswith(" - Unreleased"):
         assert from_git and not from_pypi
     else:
-        from jamjet_guardrails import __version__
-
-        released = changelog.split(f"## [{__version__}]", 1)[1].split("\n## [", 1)[0]
-        assert "`jamjet-guardrails scan`" in released
         assert from_pypi and not from_git

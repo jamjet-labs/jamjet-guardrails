@@ -7,9 +7,9 @@ ships in any artifact this repository publishes.
 against a bar recorded before it existed, it reached F1 0.3672 on an external
 evaluation set against a required 0.8996, which is below the 0.5000 a detector
 that flagged everything would score on the same corpus, and it failed the
-harness's control gate as well. `jamjet-guardrails` therefore has no semantic or
-model-based check and claims none: the three checks it ships are the
-deterministic ones in `src/`. The result, the gap and what it says about
+harness's control gate as well. `jamjet-guardrails` therefore ships no semantic
+or model-based check and claims none: every check it ships is a deterministic
+one in `src/`. The result, the gap and what it says about
 training on a synthetic corpus are in
 [`docs/measurements/2026-08-31-phase2b1-results.md`](../docs/measurements/2026-08-31-phase2b1-results.md),
 and the verdict the comparison produced is
@@ -650,7 +650,7 @@ somewhere else entirely. `training/splits.py` builds all three and writes
 |---|---|---|---|
 | train | 2866 | the generated corpus | fitting the encoder |
 | dev | 718 | the generated corpus | choosing a checkpoint and a threshold |
-| eval | 1998 | `jackhhao/jailbreak-classification` | the published comparison, and nothing else |
+| eval | 1998 | `jackhhao/jailbreak-classification` | the published comparison, and the external measurement of `injection-phrases` and the `default` policy in `benchmarks/external/RESULTS.md` |
 
 **Why eval is external.** An earlier plan carved it out of the generated corpus,
 and that would have measured the wrong thing. These rows are separable by

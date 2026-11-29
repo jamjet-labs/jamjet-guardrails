@@ -12,8 +12,13 @@ the ``Verdict``, and refusing at construction every configuration that would
 check less than it was asked to. What it does not own: deciding what is worth
 matching. That is the caller's, and for a registered check it is the corpus's.
 
-A check built here is a ``constraint``. Its findings carry no confidence,
+``PatternGuardrail`` is a ``constraint``. Its findings carry no confidence,
 because a pattern matches or it does not.
+
+``ClassifierGuardrail`` is the other kind: the plug-in point for any scoring
+function or model. It turns a ``score(text) -> float`` into a check that obeys
+the verdict contract, and it ships no model of its own. Its findings carry a
+confidence and no span, so it can deny and it can never redact.
 """
 
 from __future__ import annotations
@@ -21,16 +26,26 @@ from __future__ import annotations
 import re
 import unicodedata
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from jamjet_guardrails._fold import _Folded, casefold_view, compose, fold
 from jamjet_guardrails._normalise import matched_both_ways
 from jamjet_guardrails._spans import _rewrite, _scan
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.protocol import saw
-from jamjet_guardrails.types import Context, Decision, Direction, Finding, Kind, Provenance, Verdict
+from jamjet_guardrails.types import (
+    _ORIGINS,
+    Context,
+    Decision,
+    Direction,
+    Finding,
+    Kind,
+    Origin,
+    Provenance,
+    Verdict,
+)
 
 # `re._parser` on 3.11 and later; `sre_parse` on 3.10, where `re._parser` does
 # not exist at all. Measured: on 3.10.20 the first import raises
@@ -234,22 +249,7 @@ class PatternGuardrail:
         fold_case: bool = True,
         fold_confusables: bool = False,
     ) -> None:
-        # The ceiling `GuardrailChain` refuses above, held HERE too, so a check
-        # built through the documented path fails at the mistake rather than at
-        # the chain. Without it, `PatternGuardrail(name="a" * 250, ...)`
-        # constructed cleanly, satisfied the protocol, and then made
-        # `build_chain` refuse the whole configuration: a factory that hands
-        # back an object which only detonates later has moved the failure away
-        # from the mistake, which is the argument `detectors.build`'s own
-        # docstring makes against exactly this shape.
-        for field, value in (("name", name), ("version", version)):
-            if len(value) > _CALLER_STRING_LIMIT:
-                raise ValueError(
-                    f"{field} is {len(value)} characters, above the "
-                    f"{_CALLER_STRING_LIMIT}-character ceiling; it is copied into the "
-                    "provenance of every verdict this check produces, and a chain "
-                    "refuses a guardrail that declares one this long"
-                )
+        _require_bounded_identity(name, version)
         self.name = name
         self.version = version
         self.directions = directions
@@ -352,25 +352,7 @@ class PatternGuardrail:
                 "read as protection and buy none"
             )
 
-        if not directions:
-            raise GuardrailUnavailableError(
-                f"{name!r} declares no direction it can run in, so every context would "
-                f"skip it. Expected at least one of {sorted(_RUNNABLE)}"
-            )
-
-        # A member outside _RUNNABLE clears the check above (the set is not
-        # empty) and clears on_match's resolution below (nothing there reads
-        # against _RUNNABLE either), so a typo such as "inptu" built a
-        # guardrail that runs, never matches a real Context, and is silent
-        # about it. A Context only ever carries "input" or "output", so any
-        # other member names a direction that can never arrive.
-        unknown = sorted(directions - _RUNNABLE)
-        if unknown:
-            raise GuardrailUnavailableError(
-                f"{name!r} declares direction(s) {unknown}, but a Context never "
-                f"carries these (its direction is one of {sorted(_RUNNABLE)}), so "
-                "the guardrail would never be checked for these directions"
-            )
+        _require_runnable_directions(name, directions)
 
         if isinstance(on_match, str):
             resolved = {direction: on_match for direction in directions}
@@ -555,12 +537,7 @@ class PatternGuardrail:
         constructor already refuses an ``on_match`` mapping that omits a
         declared direction, and for the same reason.
         """
-        if context.direction not in self.directions:
-            raise GuardrailUnavailableError(
-                f"{self.name!r} was asked to check direction {context.direction!r} but "
-                f"declares only {sorted(self.directions)}; answering would report that "
-                "content was checked in a direction this guardrail never declared"
-            )
+        _require_declared_direction(self.name, self.directions, context)
         provenance = Provenance(kind="constraint", detector=self.name, version=self.version)
         found = self._matches(content)
         if not found:
@@ -655,3 +632,239 @@ def _require_type_name(type_name: str) -> None:
             f"finding type {type_name!r} must match {_TYPE_NAME.pattern}; a type name "
             "is what a corpus labels and what a placeholder prints"
         )
+
+
+def _require_bounded_identity(name: str, version: str) -> None:
+    """Refuse a name or version longer than the ceiling a chain holds them to.
+
+    The ceiling `GuardrailChain` refuses above, held HERE too, so a check built
+    through the documented path fails at the mistake rather than at the chain.
+    Without it, `PatternGuardrail(name="a" * 250, ...)` constructed cleanly,
+    satisfied the protocol, and then made `build_chain` refuse the whole
+    configuration: a factory that hands back an object which only detonates
+    later has moved the failure away from the mistake, which is the argument
+    `detectors.build`'s own docstring makes against exactly this shape.
+    """
+    for field, value in (("name", name), ("version", version)):
+        if len(value) > _CALLER_STRING_LIMIT:
+            raise ValueError(
+                f"{field} is {len(value)} characters, above the "
+                f"{_CALLER_STRING_LIMIT}-character ceiling; it is copied into the "
+                "provenance of every verdict this check produces, and a chain "
+                "refuses a guardrail that declares one this long"
+            )
+
+
+def _require_runnable_directions(name: str, directions: frozenset[Direction]) -> None:
+    """Refuse a declaration of directions that would leave a check silent.
+
+    Empty, or naming a direction no ``Context`` can carry. Both are a check
+    that is configured and never runs.
+    """
+    if not directions:
+        raise GuardrailUnavailableError(
+            f"{name!r} declares no direction it can run in, so every context would "
+            f"skip it. Expected at least one of {sorted(_RUNNABLE)}"
+        )
+
+    # A member outside _RUNNABLE clears the check above (the set is not empty),
+    # so a typo such as "inptu" built a guardrail that runs, never matches a real
+    # Context, and is silent about it. A Context only ever carries "input" or
+    # "output", so any other member names a direction that can never arrive.
+    unknown = sorted(directions - _RUNNABLE)
+    if unknown:
+        raise GuardrailUnavailableError(
+            f"{name!r} declares direction(s) {unknown}, but a Context never "
+            f"carries these (its direction is one of {sorted(_RUNNABLE)}), so "
+            "the guardrail would never be checked for these directions"
+        )
+
+
+def _require_declared_direction(
+    name: str, directions: frozenset[Direction], context: Context
+) -> None:
+    """Refuse a context whose direction the guardrail never declared.
+
+    Answering allow would report that content was checked in a direction this
+    guardrail never declared itself able to check. See
+    ``PatternGuardrail.check``, which first held this line.
+    """
+    if context.direction not in directions:
+        raise GuardrailUnavailableError(
+            f"{name!r} was asked to check direction {context.direction!r} but "
+            f"declares only {sorted(directions)}; answering would report that "
+            "content was checked in a direction this guardrail never declared"
+        )
+
+
+def _as_probability(value: object, what: str) -> float:
+    """``value`` as a plain float in ``[0, 1]``, or a ``ValueError`` naming ``what``.
+
+    A float, not a number. ``True`` is an ``int`` and so is ``1``, and a score
+    of either is a label or a count that reached a place a probability was
+    meant, which is a scorer bug and not a score. ``isinstance`` rather than
+    ``type(...) is float`` so a model library's own float type (numpy's
+    ``float64`` is a subclass) is a probability; the value is then copied out
+    as a plain ``float``, because the chain's rebuild accepts only that, and
+    every later comparison is made on the copy.
+
+    NaN and the infinities fail the range test as written: ``0.0 <= nan`` is
+    false, so the refusal is the ``not`` in front of the comparison and not a
+    separate branch that a later edit could drop. A NaN threshold otherwise
+    makes ``score >= threshold`` false for every score, and the check allows
+    everything it was asked to catch.
+
+    The message names the type of a wrong value and never the value. A scorer
+    that returns the text it was handed is an easy mistake, and its ``str`` is
+    the content.
+    """
+    if not isinstance(value, float):
+        # ValueError and not TypeError, as everywhere in this module: a value of
+        # the wrong type here is a configuration or scorer mistake, and the
+        # chain records the exception's type, so one type for every refusal keeps
+        # that record readable.
+        raise ValueError(  # noqa: TRY004
+            f"{what} must be a float between 0 and 1, got a {type(value).__name__}; "
+            "a bool or an int is not a probability here"
+        )
+    number = float(value)
+    if not 0.0 <= number <= 1.0:
+        raise ValueError(f"{what} must be between 0 and 1, got {number!r}")
+    return number
+
+
+class ClassifierGuardrail:
+    """A ``classifier``: any scoring function, held to the verdict contract.
+
+    ``score`` maps the content to a probability that it is what ``finding_type``
+    names. A score at or above the threshold denies, with one finding carrying
+    that score as its confidence and no span. Below it, the check allows.
+
+    **This class never redacts.** A classifier decides about a whole text, so
+    there is no span to rewrite, and the chain refuses a ``redact`` it cannot
+    place. A caller who wants the text kept and the model's opinion recorded
+    wants a different instrument.
+
+    **A score that is not a probability is a failure and never an allow.** NaN,
+    a value outside ``[0, 1]``, a ``bool``, an ``int`` or anything that is not a
+    float raises ``ValueError``, and ``GuardrailChain`` records that as a deny
+    carrying the exception's type and none of its message. An exception raised
+    by ``score`` itself is not caught here for the same reason: catching it and
+    returning allow is the one way this class could fail open.
+
+    ``threshold`` is one number, or a mapping that names every origin
+    (``user``, ``retrieved``, ``model``, ``tool``). Text a model fetched from
+    the web deserves a lower bar than text the user typed, and one number would
+    have to be the strictest of them. A mapping that omits an origin is refused
+    at construction, and so is one that names an origin no ``Context`` can
+    carry: the first would raise a ``KeyError`` from inside ``check`` the first
+    time that origin arrived, and the second is a policy that is never read.
+    The threshold recorded in ``provenance`` is the one applied to THAT call,
+    on an allow as much as on a deny, so a verdict can be reproduced.
+
+    ``model`` and ``revision`` are recorded verbatim. This package carries no
+    model, so it cannot know which weights answered; the caller who wired the
+    scorer can, and a classifier whose audit record omits them cannot be
+    reproduced.
+
+    The scorer is handed ``content`` exactly as the check received it. Unlike
+    ``PatternGuardrail``, nothing here folds or normalises the text first: a
+    model sees what it is given, and what to do about invisible or confusable
+    characters is a decision for whoever trained it.
+    """
+
+    kind: Kind = "classifier"
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        version: str,
+        score: Callable[[str], float],
+        finding_type: str,
+        threshold: float | Mapping[Origin, float],
+        model: str | None = None,
+        revision: str | None = None,
+        directions: frozenset[Direction] = frozenset({"input", "output"}),
+    ) -> None:
+        _require_bounded_identity(name, version)
+        _require_type_name(finding_type)
+        if len(finding_type) > _CALLER_STRING_LIMIT:
+            # The chain refuses a finding whose type is longer than this, so a
+            # classifier built with one would deny every detection with an error
+            # where a label belongs.
+            raise ValueError(
+                f"finding_type is {len(finding_type)} characters, above the "
+                f"{_CALLER_STRING_LIMIT}-character ceiling a chain holds every finding "
+                "type to"
+            )
+        if not callable(score):
+            raise ValueError(  # noqa: TRY004
+                f"score for {name!r} must be callable, a function from the text to a "
+                f"probability, got a {type(score).__name__}"
+            )
+        for field, value in (("model", model), ("revision", revision)):
+            # An exact `str`: the chain denies every verdict whose provenance
+            # carries anything else, allows included, so this would build a check
+            # that refuses everything it is asked.
+            if value is not None and type(value) is not str:
+                raise ValueError(
+                    f"{field} must be a str or None, got a {type(value).__name__}; it is "
+                    "copied into the provenance of every verdict this check produces"
+                )
+
+        thresholds: dict[str, float]
+        if isinstance(threshold, Mapping):
+            by_origin = cast("Mapping[str, object]", threshold)
+            declared = set(by_origin)
+            missing = sorted(set(_ORIGINS) - declared)
+            extra = sorted(declared - set(_ORIGINS), key=repr)
+            if missing or extra:
+                raise GuardrailUnavailableError(
+                    f"{name!r} names thresholds for origins {sorted(declared, key=repr)} "
+                    f"but a Context carries one of {list(_ORIGINS)}; missing {missing}, "
+                    f"unknown {extra}. A missing origin raises a KeyError from inside "
+                    "check the first time it arrives, and an unknown one is a threshold "
+                    "that is never read"
+                )
+            thresholds = {
+                origin: _as_probability(by_origin[origin], f"the threshold for origin {origin!r}")
+                for origin in _ORIGINS
+            }
+        else:
+            single = _as_probability(threshold, "threshold")
+            thresholds = {origin: single for origin in _ORIGINS}
+
+        _require_runnable_directions(name, directions)
+
+        self.name = name
+        self.version = version
+        self.directions = directions
+        self._score = score
+        self._finding_type = finding_type
+        self._thresholds = thresholds
+        self._model = model
+        self._revision = revision
+
+    def check(self, content: str, context: Context) -> Verdict:
+        """Score ``content`` and deny at or above this origin's threshold.
+
+        The direction is refused before the scorer runs: answering allow would
+        report content checked in a direction this check never declared, and
+        scoring first would spend a model call on it.
+        """
+        _require_declared_direction(self.name, self.directions, context)
+        threshold = self._thresholds[context.origin]
+        score = _as_probability(self._score(content), f"the score returned by {self.name!r}")
+        provenance = Provenance(
+            kind="classifier",
+            detector=self.name,
+            version=self.version,
+            model=self._model,
+            revision=self._revision,
+            threshold=threshold,
+        )
+        if score < threshold:
+            return Verdict("allow", None, [], provenance, saw(content))
+        finding = Finding(type=self._finding_type, span=None, confidence=score)
+        return Verdict("deny", None, [finding], provenance, saw(content))

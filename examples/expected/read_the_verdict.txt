@@ -1,6 +1,7 @@
 decision: redact
-injection-structural 0.3.0 allow
-pii 0.2.0 redact
-  EMAIL (11, 28)
 secrets 0.2.0 redact
-  OPENAI_KEY (37, 72)
+  OPENAI_KEY [37, 72]
+pii 0.2.0 redact
+  EMAIL [11, 28]
+url-exfiltration 0.3.0 allow
+injection-structural 0.3.0 allow

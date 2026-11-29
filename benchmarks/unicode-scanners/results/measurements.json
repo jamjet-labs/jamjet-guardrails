@@ -342,13 +342,25 @@
   "node": "v26.10.0",
   "platform": "Darwin arm64",
   "python": "3.12.4",
+  "rerun": {
+    "earlier": "2026-10-10",
+    "earlier_decisions_sha256": {
+      "jamjet-guardrails": "21358d11f470ed70e6aaa706416eb3a9b01439a48776b6fcb1161f2d600f853d",
+      "naive-cf-cc": "469adf56451931f548975d6bd7d9f4019fb4d44510c36f39aa3391c0f13ef2d6"
+    },
+    "measured": "2026-11-29",
+    "tools": [
+      "jamjet-guardrails",
+      "naive-cf-cc"
+    ]
+  },
   "unicode": "15.0.0",
   "versions": {
     "anti-trojan-source": "1.13.0",
     "ghostchars": "0.1.5",
     "hidden-content-scan": "1.0.0",
-    "jamjet-guardrails": "0.5.0 at 6894a352d1ce",
-    "naive-cf-cc": "run.py at 6894a352d1ce",
+    "jamjet-guardrails": "0.6.0",
+    "naive-cf-cc": "run.py",
     "unicode-smuggling-guard": "1.2.0"
   }
 }
