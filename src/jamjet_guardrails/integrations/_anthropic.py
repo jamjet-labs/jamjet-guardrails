@@ -4,15 +4,14 @@ In: ``messages``, after the top-level ``system`` (a string or a list of text
 blocks), which goes in front as a system message; and every string in
 ``extra_body``, as user input. Not read: tool definitions, ``tool_choice``,
 ``metadata``, ``stop_sequences``, ``container``, ``output_config``,
-``extra_query`` and ``extra_headers``. File ids and image URLs point at content
+``extra_query`` and ``extra_headers``, and inline media payloads in messages
+(base64 image and document data). File ids and image URLs point at content
 this call does not carry and this proxy does not read. Every parameter not
 named as checked is sent unread.
 
-Out: the ``content`` blocks of every type are walked as the assistant message
-they are (a ``tool_use`` runs the ``tool_call`` list), a value of a type the
-walk does not expect read flat and put back; everything else in the reply is
-read flat (``_proxy.Flat``), with the never-read labels left out. A
-``redacted_thinking`` block holds no readable text and is listed as skipped.
+Out: every string of the reply is read by ``_proxy.Reader``, as for OpenAI:
+a ``tool_use`` block, whatever the reply's role, takes the ``tool_call`` list,
+and a reply field this call sent, echoed back exactly, is not read.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from jamjet_guardrails._messages import type_name
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Guard
 from jamjet_guardrails.integrations import _proxy
-from jamjet_guardrails.integrations._proxy import Api, Flat, Part
+from jamjet_guardrails.integrations._proxy import Api
 
 LABEL = "Guard.anthropic"
 #: The public methods each pass-through resource keeps, as the pinned SDK names them.
@@ -56,15 +55,7 @@ def _request(given: dict[str, object]) -> tuple[list[Any], _proxy.Put]:
     return [*front, *messages], put
 
 
-def _reply(copy: dict[str, Any], sent: dict[str, Any]) -> tuple[list[Part], Flat]:
-    # The content as an assistant message, so its blocks keep their types (a
-    # tool use runs the tool_call list); everything else read flat.
-    flat = Flat(reply=True)
-    flat.fields(copy, frozenset({"role", "content"}), table=True, echoes=sent)
-    return [Part(copy, tuple(k for k in ("role", "content") if k in copy))], flat
-
-
-MESSAGES = Api("messages.create", frozenset({"messages", "system", "stream"}), _request, _reply)
+MESSAGES = Api("messages.create", frozenset({"messages", "system", "stream"}), _request)
 
 
 def guard_client(guard: Guard, client: Any, *, allow_streaming: bool) -> Any:

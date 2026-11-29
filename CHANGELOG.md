@@ -94,18 +94,18 @@ a number that changes quietly is a number nobody can rely on.
   string in `extra_body` read as user text, and the request carries the
   checked copies, rewritten on redact. `instructions` and the top-level
   `system` are system text: checked only with `check_system=True`, under the
-  policy's `system` list. Coming out, the whole reply is read, whatever fields
-  a provider or gateway adds: the messages and items the proxy knows are
-  walked, so tool calls run the `tool_call` list, and everything else is read
-  as plain text. One record each way. Ids, type names, timestamps, the model
-  name, the fingerprint, the service tier, token counts, finish and stop
-  reasons, choice index and status are left unread only while they hold
-  labels (letters, digits, `_`, `.` and `-`); anything else there, a URL or an
-  email included, is read. In a reply, a value of an unexpected type inside
-  the known content, such as a list of strings under `citations`, is read as
-  text rather than refused; a request with one is still refused before it is
-  sent. A Responses field the call sent, echoed back
-  exactly as sent, is the caller's own and is not read. On deny the call
+  policy's `system` list. Coming out, every string of the reply is read,
+  whatever fields a provider or gateway adds and whatever a part's role says:
+  text runs the output list and tool-call text, of any type, the `tool_call`
+  list. One record each way. Nothing is opaque in a reply. A value under a
+  label key (ids, type names, roles, statuses, timestamps, the model name, the
+  fingerprint, the service tier, token counts, finish and stop reasons, choice
+  index) is left unread only while it holds labels (letters, digits, `_`, `.`
+  and `-`), and so is a mapping key; anything else there, a URL or an email
+  included, is read. A reply field the call sent, echoed back exactly as
+  sent, is the caller's own and is not read. A request with a value of an
+  unexpected type in a message is still refused before it is sent. On deny
+  the call
   raises `Blocked`, and on redact the caller gets a rewritten copy while the
   SDK's object is left as it was. A redaction that cannot reach the reply's
   logprobs or audio, and a reply that is not an SDK object, raise
@@ -121,7 +121,8 @@ a number that changes quietly is a number nobody can rely on.
   `tool_choice`, response and text format schemas, `prediction`,
   `web_search_options`, `include`, `metadata`, `user`, `stop`,
   `stop_sequences`, Anthropic `container` and `output_config`, `extra_query`
-  and `extra_headers`. File ids, image URLs, item references,
+  and `extra_headers`, and inline media payloads in messages (`file_data`,
+  base64 image data). File ids, image URLs, item references,
   `previous_response_id` and `conversation` point at content the call does not
   carry. Every parameter not named as checked is sent unread. No SDK is
   imported; two new CI jobs run the tests against the pinned `openai` 3.60.0

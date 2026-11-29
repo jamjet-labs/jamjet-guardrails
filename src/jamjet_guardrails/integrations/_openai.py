@@ -9,17 +9,15 @@ read: tool and function definitions, ``tool_choice``, ``response_format`` and
 ``metadata``, ``user``, ``stop``, ``extra_query`` and ``extra_headers``. File
 ids, image URLs, item references, ``previous_response_id`` and
 ``conversation`` point at content this call does not carry and this proxy does
-not read. Every parameter not named as checked is sent unread.
+not read, and inline media payloads in messages (``file_data``, base64 image
+data) are not read, as in ``check_messages``. Every parameter not named as
+checked is sent unread.
 
-Out: each chat choice's message fields in ``_MESSAGE`` are walked as an
-assistant message, so its tool calls run the ``tool_call`` list, and each
-Responses ``output`` item is walked as an item; a value in them of a type the
-walk does not expect is read flat and put back (``_proxy.Part``). Everything
-else in the reply is read flat (``_proxy.Flat``), with the never-read labels
-left out.
+Out: every string of the reply is read by ``_proxy.Reader``, the same way for
+every API, whatever its shape and whatever a part's role says.
 
-A Responses field this call sent, echoed back with exactly the value it sent,
-is the caller's own and is not read. An echo the call did not send, or one that
+A reply field this call sent, echoed back with exactly the value it sent, is
+the caller's own and is not read. An echo the call did not send, or one that
 differs in any way, is read as model output.
 """
 
@@ -31,7 +29,7 @@ from jamjet_guardrails._messages import type_name
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Guard
 from jamjet_guardrails.integrations import _proxy
-from jamjet_guardrails.integrations._proxy import Api, Flat, Part
+from jamjet_guardrails.integrations._proxy import Api
 
 LABEL = "Guard.openai"
 #: The public methods each pass-through resource keeps.
@@ -101,55 +99,11 @@ def _responses_request(given: dict[str, object]) -> tuple[list[Any], _proxy.Put]
     return [*front, *items], put
 
 
-# --- out ------------------------------------------------------------------------
-
-
-# The fields of a chat message the walk reads as a message, the way a request
-# message is read; every other field of it is read flat.
-_MESSAGE = frozenset(
-    {"role", "content", "refusal", "tool_calls", "function_call", "reasoning_content"}
-)
-
-
-def _chat_reply(copy: dict[str, Any], sent: dict[str, Any]) -> tuple[list[Part], Flat]:
-    parts: list[Part] = []
-    flat = Flat(reply=True)
-    choices: Any = copy.get("choices")
-    known = type(choices) is list
-    if known:
-        for number, choice in enumerate(choices):
-            if type(choice) is dict and type(choice.get("message")) is dict:
-                message = choice["message"]
-                parts.append(Part(message, tuple(k for k in message if k in _MESSAGE)))
-                flat.fields(message, _MESSAGE)
-                flat.fields(choice, frozenset({"message"}), table=True)
-            else:
-                flat.value(choices, number)
-    flat.fields(copy, frozenset({"choices"} if known else ()), table=True, echoes=sent)
-    return parts, flat
-
-
-def _responses_reply(copy: dict[str, Any], sent: dict[str, Any]) -> tuple[list[Part], Flat]:
-    parts: list[Part] = []
-    flat = Flat(reply=True)
-    output: Any = copy.get("output")
-    known = type(output) is list
-    if known:
-        for number, item in enumerate(output):
-            if type(item) is dict:
-                parts.append(Part(item, tuple(item), message=False))
-            else:
-                flat.value(output, number)
-    flat.fields(copy, frozenset({"output"} if known else ()), table=True, echoes=sent)
-    return parts, flat
-
-
-CHAT = Api("chat.completions.create", frozenset({"messages", "stream"}), _chat_request, _chat_reply)
+CHAT = Api("chat.completions.create", frozenset({"messages", "stream"}), _chat_request)
 RESPONSES = Api(
     "responses.create",
     frozenset({"input", "instructions", "prompt", "stream"}),
     _responses_request,
-    _responses_reply,
 )
 
 

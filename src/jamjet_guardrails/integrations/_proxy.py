@@ -27,10 +27,13 @@ A guarded ``create`` runs one ``Api``:
    client) as one list of messages, with system text in front as a system
    message and every other string of ``extra_body`` behind as user text, and
    send the checked copies, never the caller's objects.
-5. Read the whole reply through ``Guard._check_reply``, in a worker thread for
-   an async client: the content the proxy knows (chat messages, Responses
-   output items, Anthropic content) walked as messages, everything else read
-   flat as leaf strings. On redact the caller gets a rebuilt copy.
+5. Read every string of the reply (``Reader``), whatever its shape and role,
+   as model output, except labels under label keys; tool-call text takes the
+   ``tool_call`` list. The reply is copied and its strings located on the
+   calling thread, which for an async client is the event loop and costs time
+   linear in the reply's size; the checks run in ``Guard._check_reply``, in a
+   worker thread for an async client. On redact the caller gets a rebuilt
+   copy.
 
 Each direction writes one record through the guard's own sink, a reply that
 cannot be read included.
@@ -44,10 +47,10 @@ from __future__ import annotations
 import inspect
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from jamjet_guardrails._messages import _Copy, fresh, is_identifier, type_name, walk
+from jamjet_guardrails._messages import LABEL_KEYS, LABEL_TREES, _Copy, fresh, type_name
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Blocked, Guard, GuardResult
 
@@ -58,9 +61,10 @@ _DEPTH = 80
 # Attributes the SDKs set on the reply object itself, which a rebuilt copy keeps.
 _KEPT = ("_request_id", "_workspace_id")
 
-#: Reply metadata keys, at the top of a reply and of a chat choice, whose value
-#: is left unread when it is only labels (see ``labels_only``); any other value
-#: under them is read. ``type`` follows the same rule at every depth.
+#: Reply metadata keys whose value is left unread when it is only labels (see
+#: ``labels_only``); any other value under them is read. With the walker's own
+#: label keys they make ``REPLY_LABELS``, held to that one rule everywhere in a
+#: reply.
 NEVER_READ: Mapping[str, str] = {
     "id": "an identifier the provider assigns",
     "object": "the name of the object's type",
@@ -83,6 +87,24 @@ NEVER_READ: Mapping[str, str] = {
 # a value costs nothing when it is an identifier, and skipping one is the
 # dangerous side: with `@` an email would be unread, with `:` and `/` a URL.
 _LABEL = re.compile(r"[A-Za-z0-9_.-]{0,128}")
+
+#: Every key under which a reply's value is left unread while it holds only
+#: labels, at any depth: the never-read metadata, the keys the walker treats as
+#: labels (``id``, ``type``, ``status``, ``call_id``, ``tool_use_id`` and the
+#: rest), its settings trees, and ``name``, which it reads only when it is not
+#: an identifier. One rule for all of them, ``labels_only``; a mapping key is
+#: held to it too.
+REPLY_LABELS = frozenset(NEVER_READ) | LABEL_KEYS | LABEL_TREES | frozenset({"name"})
+
+# Where a reply carries tool calls. Under a carrier every string is tool-call
+# text and takes the tool_call list, whatever its type: chat `tool_calls` and
+# `function_call`, and a Responses or Anthropic part of a call type.
+_CALL_FIELDS = frozenset({"tool_calls", "function_call"})
+_CALL_TYPES = frozenset({"function_call", "custom_tool_call", "tool_use"})
+# A server tool (`web_search_call`, `mcp_call`, `server_tool_use`): its name and
+# arguments are tool-call text; what it found or returned is model output.
+_TOOL_SUFFIXES = ("_call", "_tool_use")
+_ARGUMENTS = frozenset({"arguments", "input"})
 
 _LOGPROBS = "a redaction cannot reach the logprobs, which repeat the reply's tokens"
 _AUDIO = "a redaction cannot reach the audio the reply carries"
@@ -265,21 +287,15 @@ def message_list(path: str, value: object) -> list[Any]:
 Put = Callable[[list[dict[str, Any]]], dict[str, object]]
 #: The given parameters (absent ones left out) to the messages to check and a ``Put``.
 Request = Callable[[dict[str, object]], tuple[list[Any], Put]]
-#: Writes one walked message's checked copy back into the reply's copy.
-Write = Callable[[dict[str, Any]], None]
-#: The reply's copy, and what the call sent (for echoes), to the content the
-#: proxy knows and the flat read of everything else.
-Reply = Callable[[dict[str, Any], dict[str, Any]], "tuple[list[Part], Flat]"]
 
 
 @dataclass(frozen=True, slots=True)
 class Api:
-    """One guarded method: its path, the parameters it checks or refuses, its shapes."""
+    """One guarded method: its path, the parameters it checks or refuses, its request."""
 
     path: str
     guarded: frozenset[str]
     request: Request
-    reply: Reply
 
 
 @dataclass(slots=True)
@@ -335,7 +351,7 @@ def _prepare(
         if name not in parameters:
             return False
         value = bound.arguments.get(name)
-        return value is not None and value is not parameters[name].default
+        return not _not_given(value, parameters[name].default)
 
     rest: dict[str, object] | None = None
     if "extra_body" in parameters and is_given("extra_body"):
@@ -355,6 +371,20 @@ def _prepare(
     return _Call(bound, streaming, messages, put)
 
 
+def _not_given(value: object, default: object) -> bool:
+    """True for None, the parameter's default, or either of the SDK's not-given sentinels.
+
+    The SDKs have two, ``NOT_GIVEN`` and ``omit``; a signature defaults to one.
+    The other is known by its class name in the same package as the default's,
+    so no SDK is imported.
+    """
+    if value is None or value is default:
+        return True
+    kind = type(value)
+    package = type(default).__module__.split(".")[0]
+    return kind.__name__ in ("NotGiven", "Omit") and kind.__module__.split(".")[0] == package
+
+
 def _with_extra_body(rest: object, put: Put) -> tuple[dict[str, Any], Put]:
     """The rest of ``extra_body`` as one user message of its leaf strings, read flat.
 
@@ -372,9 +402,10 @@ def _with_extra_body(rest: object, put: Put) -> tuple[dict[str, Any], Put]:
             return put(checked[:-1])
 
         return {"role": "user", "extra_body": rest}, unread
-    flat = Flat(reply=False)
-    flat.fields(body)
-    message, write = flat.message("user")
+    reader = Reader(reply=False)
+    reader.read(body)
+    message = reader.message("user")
+    write = reader.write
 
     def filled(checked: list[dict[str, Any]]) -> dict[str, object]:
         values = put(checked[:-1])
@@ -452,235 +483,109 @@ def same(left: object, right: object) -> bool:
     return left == right
 
 
-class Flat:
-    """The leaf strings of everything outside the content the proxy knows.
+class Reader:
+    """Every string of a reply, or of ``extra_body``, located for one check and written back.
 
-    Read as plain text parts of one message, so a key named like a message
-    part (``citations``, ``content``, ``text``) is never read as one, and the
-    rewrites go back to the place each string came from. A mapping key that is
-    not a plain identifier is read too; a redaction of one cannot be written
-    back and is refused. For a reply (``reply=True``), a never-read key at the
-    level ``fields`` is told to apply the table at, and ``type`` at every
-    depth, is left unread when it holds only labels.
+    In a reply nothing is opaque and nothing depends on a part's type or a
+    message's role: every string is the model's and is read, except a value
+    under a ``REPLY_LABELS`` key that holds only labels, and an exact echo of
+    what the call sent at the top. A mapping key that is not a label is read
+    too, and a rewrite renames it. Strings under a tool-call carrier are read
+    as tool-call text, arguments and inputs as arguments (decoded, and
+    rewritten in their form); everything else as model output. The strings go
+    to the walk as one message of plain parts, so no field is mistaken for a
+    part of another kind. In ``extra_body`` (``reply=False``) every string is
+    read as user input.
     """
 
     def __init__(self, *, reply: bool) -> None:
         self.reply = reply
-        self.leaves: list[tuple[Any, Any]] = []
-        self.keys: list[str] = []
+        # (holder, key): holder[key] is a string, or arguments (a string or mapping).
+        self.texts: list[tuple[Any, Any]] = []
+        self.calls: list[tuple[Any, Any]] = []
+        # (mapping, key): keys read as text, renamed on a rewrite.
+        self.text_keys: list[tuple[dict[str, Any], str]] = []
+        self.call_keys: list[tuple[dict[str, Any], str]] = []
 
-    def fields(
+    def read(self, root: dict[str, Any], echoes: Mapping[str, Any] | None = None) -> None:
+        """Every string in ``root``; a top-level field in ``echoes`` with that value is skipped."""
+        pending: list[tuple[Any, Any, str]] = []
+        self._fields(root, "", echoes, pending)
+        while pending:
+            holder, key, mode = pending.pop()
+            value = holder[key]
+            if type(value) is str:
+                (self.calls if mode == "call" else self.texts).append((holder, key))
+            elif type(value) is dict:
+                self._fields(value, mode, None, pending)
+            elif type(value) is list:
+                pending.extend((value, number, mode) for number in range(len(value)))
+
+    def _fields(
         self,
         container: dict[str, Any],
-        exclude: frozenset[str] = frozenset(),
-        *,
-        table: bool = False,
-        echoes: Mapping[str, Any] | None = None,
+        mode: str,
+        echoes: Mapping[str, Any] | None,
+        pending: list[tuple[Any, Any, str]],
     ) -> None:
-        """Every field of ``container`` not in ``exclude``, read unless the rules skip it.
-
-        ``echoes`` is what the call sent: a field it sent under the same name,
-        echoed back with exactly the value sent, is the caller's own and is
-        not read.
-        """
+        # "call": everything is tool-call text; "tool": a server tool, whose
+        # name and arguments are; "": model output.
+        if self.reply and mode != "call":
+            kind = container.get("type")
+            if type(kind) is str and kind in _CALL_TYPES:
+                mode = "call"
+            elif type(kind) is str and kind.endswith(_TOOL_SUFFIXES):
+                mode = "tool"
         for name, value in container.items():
-            if name in exclude:
-                continue
             if echoes is not None and name in echoes and same(echoes[name], value):
                 continue
-            self._key(name)
-            if self._skipped(name, value, table):
+            calls = mode == "call" or (mode == "tool" and name in _ARGUMENTS | {"name"})
+            if type(name) is str and not _LABEL.fullmatch(name):
+                (self.call_keys if mode == "call" else self.text_keys).append((container, name))
+            if self.reply and name in REPLY_LABELS and labels_only(value):
                 continue
-            self.value(container, name)
+            if calls and name in _ARGUMENTS and type(value) in (str, dict):
+                self.calls.append((container, name))
+                continue
+            inner = "call" if calls or (self.reply and name in _CALL_FIELDS) else mode
+            pending.append((container, name, "" if inner == "tool" else inner))
 
-    def value(self, holder: Any, key: Any) -> None:
-        """``holder[key]`` and everything under it."""
-        pending = [(holder, key)]
-        while pending:
-            place, at = pending.pop()
-            current = place[at]
-            if type(current) is str:
-                self.leaves.append((place, at))
-            elif type(current) is dict:
-                for name, item in current.items():
-                    self._key(name)
-                    if not self._skipped(name, item, False):
-                        pending.append((current, name))
-            elif type(current) is list:
-                pending.extend((current, number) for number in range(len(current)))
-
-    def _key(self, name: object) -> None:
-        if type(name) is str and not is_identifier(name):
-            self.keys.append(name)
-
-    def _skipped(self, name: object, value: object, table: bool) -> bool:
-        if not self.reply:
-            return False
-        named = name == "type" or (table and name in NEVER_READ)
-        return named and labels_only(value)
-
-    def message(self, role: str) -> tuple[dict[str, Any], Write]:
-        texts = [place[at] for place, at in self.leaves]
-        message: dict[str, Any] = {"role": role, "content": texts}
-        if self.keys:
-            message["keys"] = dict.fromkeys(self.keys)
-
-        def write(checked: dict[str, Any]) -> None:
-            for (place, at), text in zip(self.leaves, checked["content"], strict=True):
-                place[at] = text
-
-        return message, write
-
-
-# A path the walk names in a refusal: keys and `?<n>` ordinals, joined by `.`,
-# and list indices in brackets.
-_SEGMENT = re.compile(r"(?:^|\.)([A-Za-z_][A-Za-z0-9_-]{0,63}|\?[0-9]+)|\[([0-9]+)\]")
-# What a value the walk refuses is replaced by in the walked copy, tried in
-# turn: absent, a text, a mapping, a list. The value itself is read flat.
-_STAND_INS: tuple[object, ...] = (None, "", {}, [])
-# Passes of the walk while settling one reply; each pass removes what it refused.
-_PASSES = 32
-
-
-def _path(where: str) -> list[str | int] | None:
-    steps: list[str | int] = []
-    at = 0
-    while at < len(where):
-        found = _SEGMENT.match(where, at)
-        if found is None or found.end() == at:
-            return None
-        name, number = found.groups()
-        steps.append(int(number) if number is not None else name)
-        at = found.end()
-    return steps or None
-
-
-def _step(holder: Any, step: str | int) -> Any:
-    """The key ``step`` names in ``holder``: itself, or a `?<n>` ordinal resolved."""
-    if type(step) is str and step.startswith("?") and type(holder) is dict:
-        keys = list(holder)
-        number = int(step[1:])
-        return keys[number] if number < len(keys) else None
-    return step
-
-
-def _parent(root: Any, steps: list[str | int]) -> tuple[Any, Any] | None:
-    """The container that holds the value at ``steps``, and its key there; or None."""
-    holder = root
-    for number, step in enumerate(steps):
-        key = _step(holder, step)
-        last = number == len(steps) - 1
-        if type(holder) is dict and type(key) is str:
-            if last:
-                return holder, key
-            if key not in holder:
-                return None
-        elif type(holder) is list and type(key) is int and key < len(holder):
-            if last:
-                return holder, key
-        else:
-            return None
-        holder = holder[key]
-    return None
-
-
-@dataclass(slots=True)
-class Part:
-    """Content the proxy knows: fields of ``target`` walked as one assistant message.
-
-    ``view`` is a copy of those fields. When the walk refuses a value in it
-    for its type (a list of strings under ``citations``, a string where a
-    mapping belongs), ``settle`` puts a stand-in in the view and reads the
-    value flat, and ``write`` puts the value, rewritten, back in its place:
-    on the reply side a refusal there would lose a paid call, and reading is
-    the safe side. If a place cannot be settled, the whole part is read flat.
-    """
-
-    target: dict[str, Any]
-    keys: tuple[str, ...]
-    # A message, walked with a role (given ``assistant`` when it has none), or
-    # a role-less item, walked by its type.
-    message: bool = True
-    view: dict[str, Any] = field(init=False)
-    # The role the walk reads was given here, not by the reply: never written back.
-    injected: bool = field(init=False)
-    whole: bool = False
-    # (steps, original holder, key, whether the key was absent), and the stand-in tried.
-    kept: list[tuple[list[str | int], Any, Any, bool]] = field(default_factory=list)
-    tried: dict[str, int] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        view: dict[str, Any] = _Copy()({key: self.target[key] for key in self.keys})
-        self.injected = self.message and view.get("role") is None
-        if self.injected:
-            view["role"] = "assistant"
-        self.view = view
-
-    def settle(self, where: str | None, flat: Flat) -> None:
-        """Read flat what the walk refused at ``where``, with a stand-in in its place."""
-        if self.whole:
-            return
-        steps = _path(where) if where else None
-        place = _parent(self.view, steps) if steps else None
-        if steps is None or place is None or where is None:
-            self.read_whole(flat)
-            return
-        holder, key = place
-        attempt = self.tried.get(where, -1) + 1
-        if attempt >= len(_STAND_INS):
-            self.read_whole(flat)
-            return
-        if attempt == 0:
-            original = _parent(self.target, steps)
-            if original is None:
-                self.read_whole(flat)
-                return
-            source, at = original
-            absent = type(source) is dict and at not in source
-            if not absent:
-                flat.value(source, at)
-            self.kept.append((steps, source, at, absent))
-        self.tried[where] = attempt
-        holder[key] = _Copy()(_STAND_INS[attempt])
-
-    def read_whole(self, flat: Flat) -> None:
-        self.whole = True
-        self.view = {"role": "assistant"}
-        for key in self.keys:
-            if not (self.injected and key == "role"):
-                flat.value(self.target, key)
+    def message(self, role: str) -> dict[str, Any]:
+        """The strings as one message: plain text parts, and tool calls of arguments."""
+        texts = [holder[key] for holder, key in self.texts]
+        message: dict[str, Any] = {"role": role, "content": texts + [k for _, k in self.text_keys]}
+        arguments = [holder[key] for holder, key in self.calls] + [k for _, k in self.call_keys]
+        if arguments:
+            message["tool_calls"] = [{"function": {"arguments": a}} for a in arguments]
+        return message
 
     def write(self, checked: dict[str, Any]) -> None:
-        """The checked copy's fields into ``target``, each settled value back in its place."""
-        if self.whole:
-            return
-        # Taken before the fields are replaced: a settled field of ``target``
-        # itself holds its rewritten value only until then.
-        settled = [None if absent else source[at] for _, source, at, absent in self.kept]
-        for key in self.keys:
-            if not (self.injected and key == "role"):
-                self.target[key] = checked[key]
-        for (steps, _source, _at, absent), value in zip(self.kept, settled, strict=True):
-            place = _parent(self.target, steps)
-            if place is None:
-                continue
-            holder, key = place
-            if absent:
-                if type(holder) is dict:
-                    holder.pop(key, None)
-            else:
-                holder[key] = value
+        """Each checked string back to its place; then each key renamed to its rewrite."""
+        content = checked["content"]
+        calls = [call["function"]["arguments"] for call in checked.get("tool_calls", [])]
+        texts, keys = content[: len(self.texts)], content[len(self.texts) :]
+        values, call_keys = calls[: len(self.calls)], calls[len(self.calls) :]
+        for (holder, key), text in zip(self.texts, texts, strict=True):
+            holder[key] = text
+        for (holder, key), value in zip(self.calls, values, strict=True):
+            holder[key] = value
+        for (mapping, old), new in [
+            *zip(self.text_keys, keys, strict=True),
+            *zip(self.call_keys, call_keys, strict=True),
+        ]:
+            _rename(mapping, old, new)
 
 
-def settle(parts: list[Part], flat: Flat) -> None:
-    """Walk the parts until the walk refuses nothing in them, reading flat what it did."""
-    for _ in range(_PASSES):
-        refused = walk([part.view for part in parts], check_system=True).refused
-        if not refused:
-            return
-        for index, _part, _role, _reason, where in refused:
-            if index is not None and 0 <= index < len(parts):
-                parts[index].settle(where, flat)
+def _rename(mapping: dict[str, Any], old: str, new: object) -> None:
+    if type(new) is not str or new == old or old not in mapping:
+        return
+    if new in mapping:
+        raise GuardrailUnavailableError(
+            "a redacted key of the reply would replace another key; it is not returned"
+        )
+    renamed = [(new if key == old else key, value) for key, value in mapping.items()]
+    mapping.clear()
+    mapping.update(renamed)
 
 
 class UnreadableReply:
@@ -722,8 +627,7 @@ def _unappliable(copy: object) -> str | None:
 class _Read:
     copy: dict[str, Any] | None
     messages: list[Any]
-    parts: list[Part]
-    flat: Write | None
+    reader: Reader | None
     unappliable: str | None
     refusal: str | None
 
@@ -747,12 +651,10 @@ def _read(api: Api, reply: object, sent: dict[str, Any]) -> _Read:
             refusal = f"reply is {a_type(copy)}"
     if refusal is not None or type(copy) is not dict:
         # The walk refuses this stand-in, so the record says the reply was refused.
-        return _Read(None, [UnreadableReply()], [], None, None, refusal)
-    parts, flat = api.reply(copy, sent)
-    settle(parts, flat)
-    message, write = flat.message("assistant")
-    messages = [part.view for part in parts] + [message]
-    return _Read(copy, messages, parts, write, _unappliable(copy), None)
+        return _Read(None, [UnreadableReply()], None, None, refusal)
+    reader = Reader(reply=True)
+    reader.read(copy, sent)
+    return _Read(copy, [reader.message("assistant")], reader, _unappliable(copy), None)
 
 
 def _finish(api: Api, reply: Any, read: _Read, result: GuardResult) -> Any:
@@ -768,12 +670,8 @@ def _finish(api: Api, reply: Any, read: _Read, result: GuardResult) -> Any:
         raise Blocked(result)
     if result.decision == "allow":
         return reply
-    assert read.copy is not None and read.flat is not None
-    checked = fresh(result.messages)
-    # The flat read first: a settled value is written back from where it was read.
-    read.flat(checked[-1])
-    for part, copied in zip(read.parts, checked[:-1], strict=True):
-        part.write(copied)
+    assert read.copy is not None and read.reader is not None
+    read.reader.write(fresh(result.messages)[0])
     try:
         rebuilt = type(reply).model_construct(**read.copy)
     except Exception:  # noqa: BLE001 - a redacted reply that cannot be rebuilt is not returned

@@ -875,38 +875,36 @@ class Guard:
         model unread. NOT read: tool and function definitions,
         ``tool_choice``, ``response_format`` and ``text`` format schemas,
         ``prediction``, ``web_search_options``, ``include``, ``metadata``,
-        ``user``, ``stop``, ``extra_query`` and ``extra_headers``. File ids,
-        image URLs, item references, ``previous_response_id`` and
-        ``conversation`` point at content this call does not carry and this
-        proxy does not read. Every parameter not named here as checked is sent
-        unread.
+        ``user``, ``stop``, ``extra_query`` and ``extra_headers``, and inline
+        media payloads in messages (``file_data``, base64 image data), as in
+        ``check_messages``. File ids, image URLs, item references,
+        ``previous_response_id`` and ``conversation`` point at content this
+        call does not carry and this proxy does not read. Every parameter not
+        named here as checked is sent unread.
 
-        **Out.** The whole reply is read, with origin ``model``, in one record.
-        The content the proxy knows is walked as ``check_messages`` walks it:
-        each choice message's ``content``, ``refusal``, ``reasoning_content``
-        and tool calls (which run the ``tool_call`` list), and each Responses
-        ``output`` item. Everything else (filter results, provider fields,
-        ``error``, the wire ``output_text``, an ``output`` that is not a list)
-        is read flat, as its leaf strings, so no field is mistaken for a
-        message part. Inside the known content too, a value of a type the walk
-        does not expect (a list of strings under ``citations``, a string where
-        a mapping belongs) is read flat and written back, not refused; a
-        request with one is still refused, before anything is sent. Ids,
-        ``object`` and ``type``, timestamps, the model name,
-        ``system_fingerprint``, ``service_tier``, ``usage``, finish and stop
-        reasons, choice ``index`` and ``status`` are left unread only while
-        they hold labels (no whitespace, at most 128 ASCII letters, digits and
-        ``_ . -``); anything else there, a URL or an email included, is read.
-        Encrypted reasoning is not
-        read, as in ``check_messages``. A Responses field this call sent,
-        echoed back with exactly the value it sent, is the caller's own and is
-        not read. An echo the call did not send, or one that differs in any
-        way, is read as model output. On deny, ``Blocked``; on redact, a
-        rebuilt copy, the SDK's object unchanged, so ``output_text`` reads the
-        rewrite. A redaction that cannot reach everything the reply carries
-        (it has logprobs, which repeat its tokens, or audio) raises
-        ``GuardrailUnavailableError``, as does a reply that is not an SDK
-        object; both are recorded as denied.
+        **Out.** Every string of the reply is read, whatever its shape and
+        whatever a part's ``role`` says: a reply is the model's, so its text
+        runs the output list, with origin ``model``, and its tool-call text
+        (everything under chat ``tool_calls`` and ``function_call``, a Responses
+        ``function_call`` or ``custom_tool_call`` item, and a server tool's
+        name and arguments) runs the ``tool_call`` list, arguments decoded as
+        ``check_tool_call`` decodes them, whatever their type. One record.
+        Nothing is opaque on this side, encrypted reasoning and signatures
+        included. A value under a label key (ids, ``object``, ``type``,
+        ``role``, ``status``, ``call_id``, ``name``, timestamps, the model
+        name, ``system_fingerprint``, ``service_tier``, ``usage``, finish and
+        stop reasons, ``index`` and the rest of ``REPLY_LABELS``) is left
+        unread only while it holds labels (no whitespace, at most 128 ASCII
+        letters, digits and ``_ . -``), and a mapping key that is a label is
+        not read; anything else there, a URL or an email included, is read. A
+        reply field this call sent, echoed back with exactly the value it
+        sent, is the caller's own and is not read. An echo the call did not
+        send, or one that differs in any way, is read as model output. On
+        deny, ``Blocked``; on redact, a rebuilt copy, the SDK's object
+        unchanged, so ``output_text`` reads the rewrite. A redaction that
+        cannot reach everything the reply carries (it has logprobs, which
+        repeat its tokens, or audio) raises ``GuardrailUnavailableError``, as
+        does a reply that is not an SDK object; both are recorded as denied.
 
         **Streams.** ``stream=True`` raises ``GuardrailUnavailableError``
         before any request unless ``allow_streaming=True``; then the request is
@@ -914,7 +912,9 @@ class Guard:
         streams come in 0.7.0.
 
         The async client gives coroutine functions that await the async twins
-        and the SDK. No SDK is imported: the client is read by duck typing.
+        and the SDK. The reply is copied and its strings located on the event
+        loop, in time linear in its size; its checks run in a worker thread.
+        No SDK is imported: the client is read by duck typing.
         """
         from jamjet_guardrails.integrations import _openai
 
@@ -940,20 +940,19 @@ class Guard:
         pass it; ``messages`` there is always a ``TypeError``. NOT read: tool
         definitions, ``tool_choice``, ``metadata``, ``stop_sequences``,
         ``container``, ``output_config``, ``extra_query`` and
-        ``extra_headers``. File ids and image URLs point at content this call
-        does not carry and this proxy does not read. Every parameter not named
-        here as checked is sent unread.
+        ``extra_headers``, and inline media payloads in messages (base64
+        image and document data). File ids and image URLs point at content
+        this call does not carry and this proxy does not read. Every parameter
+        not named here as checked is sent unread.
 
-        **Out.** The whole reply is read: its ``content`` blocks of every type
-        (text and citations, thinking, ``tool_use`` under ``tool_call``, server
-        tools and their results) walked as an assistant message, and the rest
-        (``stop_sequence``, ``stop_details``, ``container``,
-        ``context_management``, any new field) read flat, as its leaf strings.
-        The metadata ``Guard.openai`` lists is left unread only while it holds
-        labels. A ``redacted_thinking`` block holds no readable text and is
-        listed as skipped. A redacted ``thinking`` block keeps its old
-        ``signature``, which then no longer matches. Streams, refusals and the
-        async client behave as in ``Guard.openai``.
+        **Out.** As in ``Guard.openai``: every string of the reply is read,
+        whatever its shape or ``role``; a ``tool_use`` block, and a server
+        tool's name and input, take the ``tool_call`` list; ``thinking``,
+        ``redacted_thinking`` and signatures are read like any other text; the
+        one label rule decides what is left unread. A redacted ``thinking``
+        block keeps its old ``signature``, which then no longer matches.
+        Streams, refusals, echoes and the async client behave as in
+        ``Guard.openai``.
         """
         from jamjet_guardrails.integrations import _anthropic
 

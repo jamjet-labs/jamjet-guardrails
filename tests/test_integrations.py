@@ -380,7 +380,8 @@ def test_openai_every_choice_and_the_refusal_text_are_checked() -> None:
     out = sink.records[1]
     assert {item["slot"] for item in out["items"]} == {"output"}
     assert {item["origin"] for item in out["items"]} == {"model"}
-    assert sorted(item["index"] for item in out["items"]) == [0, 1]
+    # The two texts the model wrote; every other string of the reply is a label.
+    assert len(out["items"]) == 2
 
 
 def test_openai_tool_call_arguments_in_a_reply_are_checked_under_tool_call() -> None:
@@ -420,7 +421,7 @@ def test_openai_custom_tool_call_input_in_a_reply_is_checked_under_tool_call() -
     with pytest.raises(Blocked) as caught:
         _openai(Server(responses_reply(item))).responses.create(model="gpt-test", input="Hi")
     # The reply's other strings (`tool_choice` and the like) are read too, as output.
-    assert [i.slot for i in caught.value.result.items if i.index == 0] == ["tool_call"]
+    assert [i.slot for i in caught.value.result.items if i.slot != "output"] == ["tool_call"]
 
 
 def test_openai_a_tool_role_message_in_the_request_is_checked_with_origin_tool() -> None:
@@ -716,8 +717,9 @@ def test_openai_responses_function_calls_and_reasoning_in_the_reply_are_checked(
     reply = _openai(server, Guard(on_result=sink)).responses.create(model="gpt-test", input="Hi")
     assert reply.output[0].summary[0].text == "Mail [REDACTED:EMAIL]."
     out = sink.records[1]["items"]
-    reasoning_and_call = {(item["index"], item["slot"]) for item in out if item["index"] < 2}
-    assert reasoning_and_call == {(0, "output"), (1, "tool_call")}
+    # The summary, the encrypted content and the echoed settings under output, the
+    # arguments under tool_call.
+    assert [item["slot"] for item in out].count("tool_call") == 1
 
     secret_call = {**call, "arguments": json.dumps({"token": SECRET})}
     with pytest.raises(Blocked):
@@ -909,15 +911,17 @@ def test_anthropic_typed_blocks_from_an_earlier_reply_are_checked_and_sent() -> 
     assert sent[1]["input"] == {"city": "Paris"}
 
 
-def test_anthropic_thinking_text_is_read_and_redacted_thinking_is_skipped() -> None:
-    thinking = {"type": "thinking", "thinking": f"Ask {EMAIL}.", "signature": "sig"}
-    hidden = {"type": "redacted_thinking", "data": "opaque"}
+def test_anthropic_thinking_redacted_thinking_and_signatures_are_all_read() -> None:
+    """On the reply side nothing is opaque: every string but a label is read."""
+    thinking = {"type": "thinking", "thinking": f"Ask {EMAIL}.", "signature": "sig opaque"}
+    hidden = {"type": "redacted_thinking", "data": f"or {EMAIL}"}
     server = Server(anthropic_reply(thinking, hidden, {"type": "text", "text": "Done."}))
     sink = Sink()
     reply = _ask(_anthropic(server, Guard(on_result=sink)))
     assert reply.content[0].thinking == "Ask [REDACTED:EMAIL]."
-    assert reply.content[0].signature == "sig"
-    assert [entry["reason"] for entry in sink.records[1]["skipped"]] == ["redacted_thinking"]
+    assert reply.content[0].signature == "sig opaque"
+    assert reply.content[1].data == "or [REDACTED:EMAIL]"
+    assert sink.records[1]["skipped"] == []
 
 
 def test_anthropic_stream_true_is_refused_before_any_request_unless_allowed() -> None:
@@ -1908,3 +1912,323 @@ def test_the_request_side_still_refuses_an_odd_part_value() -> None:
         _openai(server).chat.completions.create(model="gpt-test", messages=[message])
     assert [entry.reason for entry in caught.value.result.refused] == ["citation is a str"]
     assert server.sent == []
+
+
+# ===================================================================================
+# Fix round 3: everything in a reply is the model's, one label rule.
+# ===================================================================================
+
+ODD_ROLES = ["model", "Assistant", "user", "tool", "system"]
+# Tool calls run `secrets`; the output list does not, so a deny proves the list ran.
+TOOL_ONLY = {"input": ["injection-structural"], "output": ["pii"], "tool_call": ["secrets"]}
+TOOL_REWRITE = {
+    "input": ["injection-structural"],
+    "output": ["pii"],
+    "tool_call": ["pii"],
+    "on_redact": {"tool_call": "rewrite"},
+}
+
+
+def _with_role(level: str, role: str, arguments: str, text: str) -> dict[str, Any]:
+    if level == "chat top":
+        call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "send", "arguments": json.dumps({"q": arguments})},
+        }
+        return chat_reply({"role": role, "content": text, "tool_calls": [call]})
+    if level == "responses top":
+        item = {
+            "type": "function_call",
+            "id": "fc_1",
+            "role": role,
+            "call_id": "c1",
+            "name": "send",
+            "arguments": json.dumps({"q": arguments}),
+        }
+        return responses_reply(item, {**output_message(text), "role": role})
+    reply = anthropic_reply(
+        {"type": "text", "text": text},
+        {"type": "tool_use", "id": "toolu_1", "name": "send", "input": {"q": arguments}},
+    )
+    reply["role"] = role
+    return reply
+
+
+@pytest.mark.parametrize("role", [*ODD_ROLES, "assistant"])
+@pytest.mark.parametrize("level", ["chat top", "responses top", "anthropic top"])
+def test_a_tool_call_in_a_reply_takes_the_tool_call_list_whatever_the_role(
+    level: str, role: str
+) -> None:
+    _level_sdk(level)
+    with pytest.raises(Blocked) as caught:
+        _call(level, _with_role(level, role, SECRET, "Hi."), Guard(TOOL_ONLY))
+    denied = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
+    assert denied == {"tool_call"}
+
+    reply = _call(level, _with_role(level, role, MAIL, MAIL), Guard(TOOL_REWRITE))
+    dumped = _dumped(reply)
+    assert EMAIL not in dumped
+    # The text beside it is read under the output list, the arguments rewritten in place.
+    assert dumped.count("[REDACTED:EMAIL]") == 2
+
+
+def _odd_calls(arguments: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    return {
+        "chat tool_calls as a mapping": (
+            "chat top",
+            chat_reply(
+                assistant(
+                    None, tool_calls={"x": {"function": {"name": "send", "arguments": arguments}}}
+                )
+            ),
+        ),
+        "chat arguments as a list": (
+            "chat top",
+            chat_reply(
+                assistant(
+                    None,
+                    tool_calls=[
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "send", "arguments": [arguments]},
+                        }
+                    ],
+                )
+            ),
+        ),
+        "responses arguments as a list": (
+            "responses top",
+            responses_reply(
+                {"type": "function_call", "call_id": "c1", "name": "send", "arguments": [arguments]}
+            ),
+        ),
+        "anthropic input as a list": (
+            "anthropic top",
+            anthropic_reply(
+                {"type": "tool_use", "id": "toolu_1", "name": "send", "input": [arguments]}
+            ),
+        ),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_odd_calls("x")))
+def test_tool_call_text_of_an_odd_type_takes_the_tool_call_list(shape: str) -> None:
+    level, reply = _odd_calls(SECRET)[shape]
+    _level_sdk(level)
+    with pytest.raises(Blocked) as caught:
+        _call(level, reply, Guard(TOOL_ONLY))
+    denied = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
+    assert denied == {"tool_call"}
+    level, reply = _odd_calls(MAIL)[shape]
+    got = _call(level, reply, Guard(TOOL_REWRITE))
+    assert EMAIL not in _dumped(got) and "[REDACTED:EMAIL]" in _dumped(got)
+
+
+# Denies each value that must be read, and the plain id, which must not be.
+NOT_LABELS = ["https://evil.example/collect", "x" * 129, "a:b", "a/b"]
+PLAIN_ID = "call_abc123"
+MARKED = {
+    "input": ["injection-structural"],
+    "output": ["rules"],
+    "tool_call": ["rules"],
+    "options": {"rules": {"banned": {"MARK": [*NOT_LABELS, PLAIN_ID]}, "on_match": "deny"}},
+}
+
+
+def _label_positions(level: str) -> dict[str, Callable[[dict[str, Any], str, Any], None]]:
+    """Where a label key can sit in a reply of ``level``: the top, a message, a call, a part."""
+
+    def top(reply: dict[str, Any], key: str, value: Any) -> None:
+        reply[key] = value
+
+    if level == "chat top":
+
+        def message(reply: dict[str, Any], key: str, value: Any) -> None:
+            reply["choices"][0]["message"][key] = value
+
+        def call(reply: dict[str, Any], key: str, value: Any) -> None:
+            reply["choices"][0]["message"]["tool_calls"][0][key] = value
+
+        return {"top": top, "message": message, "tool call": call}
+    if level == "responses top":
+
+        def item(reply: dict[str, Any], key: str, value: Any) -> None:
+            reply["output"][0][key] = value
+
+        def part(reply: dict[str, Any], key: str, value: Any) -> None:
+            reply["output"][0]["content"][0][key] = value
+
+        def fn(reply: dict[str, Any], key: str, value: Any) -> None:
+            reply["output"][1][key] = value
+
+        return {"top": top, "item": item, "part": part, "function call": fn}
+
+    def block(reply: dict[str, Any], key: str, value: Any) -> None:
+        reply["content"][0][key] = value
+
+    def use(reply: dict[str, Any], key: str, value: Any) -> None:
+        reply["content"][1][key] = value
+
+    return {"top": top, "text block": block, "tool use": use}
+
+
+def _label_base(level: str) -> dict[str, Any]:
+    if level == "chat top":
+        call = {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        return chat_reply(assistant("Hi.", tool_calls=[call]))
+    if level == "responses top":
+        fn = {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "c1",
+            "name": "f",
+            "arguments": "{}",
+        }
+        return responses_reply(output_message("Hi."), fn)
+    use = {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}}
+    return anthropic_reply({"type": "text", "text": "Hi."}, use)
+
+
+@pytest.mark.parametrize("level", ["chat top", "responses top", "anthropic top"])
+def test_one_label_rule_at_every_label_position_the_reply_path_knows(level: str) -> None:
+    """Keys from the code's own table, at every place a reply holds them, and as keys."""
+    from jamjet_guardrails.integrations._proxy import REPLY_LABELS
+
+    _level_sdk(level)
+    unread: list[tuple[str, str, str]] = []
+    wrongly_read: list[tuple[str, str]] = []
+    for where, place in _label_positions(level).items():
+        for key in sorted(REPLY_LABELS):
+            for value in NOT_LABELS:
+                reply = _label_base(level)
+                place(reply, key, value)
+                try:
+                    _call(level, reply, Guard(MARKED))
+                    unread.append((where, key, value[:20]))
+                except Blocked:
+                    pass
+            reply = _label_base(level)
+            place(reply, key, PLAIN_ID)
+            try:
+                _call(level, reply, Guard(MARKED))
+            except Blocked:
+                wrongly_read.append((where, key))
+        # A mapping key is held to the same rule.
+        for value in NOT_LABELS:
+            reply = _label_base(level)
+            place(reply, "provider_x", {value: 1})
+            try:
+                _call(level, reply, Guard(MARKED))
+                unread.append((where, "a key", value[:20]))
+            except Blocked:
+                pass
+    assert unread == []
+    assert wrongly_read == []
+
+
+def test_a_redacted_mapping_key_is_written_back() -> None:
+    reply = chat_reply(provider_x={f"for {EMAIL}": 1, "plain": 2})
+    got = _openai(Server(reply), Guard(PII_OUT)).chat.completions.create(
+        model="gpt-test", messages=USER
+    )
+    assert got.model_dump()["provider_x"] == {"for [REDACTED:EMAIL]": 1, "plain": 2}
+
+
+def test_both_not_given_sentinels_mean_not_sent() -> None:
+    for sdk, call in (("openai", "responses"), ("anthropic", "messages")):
+        try:
+            module = _sdk(sdk)
+        except pytest.skip.Exception:
+            continue
+        for sentinel in (module.NOT_GIVEN, module.omit):
+            if sdk == "openai":
+                server = Server(responses_reply())
+                _openai(server).responses.create(
+                    model="gpt-test", input="Hi", instructions=sentinel
+                )
+                assert "instructions" not in server.sent[0]
+            else:
+                server = Server(anthropic_reply())
+                _ask(_anthropic(server), system=sentinel)
+                assert "system" not in server.sent[0]
+
+
+def test_a_server_tools_arguments_take_the_tool_call_list_and_its_results_the_output_list() -> None:
+    _sdk("anthropic")
+    use = {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "web_search",
+        "input": {"q": SECRET},
+    }
+    with pytest.raises(Blocked) as caught:
+        _ask(_anthropic(Server(anthropic_reply(use)), Guard(TOOL_ONLY)))
+    assert {i.slot for i in caught.value.result.items if i.result.decision != "allow"} == {
+        "tool_call"
+    }
+    found = {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": [{"type": "web_search_result", "url": "https://a.example/", "title": MAIL}],
+    }
+    got = _ask(_anthropic(Server(anthropic_reply(found)), Guard(TOOL_ONLY)))
+    assert EMAIL not in _dumped(got)
+
+
+def _every_string_under_a_carrier() -> dict[str, tuple[str, dict[str, Any]]]:
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "note": SECRET,
+        "function": {"name": "send", "arguments": "{}"},
+    }
+    return {
+        "chat tool call field": ("chat top", chat_reply(assistant(None, tool_calls=[call]))),
+        "responses function_call field": (
+            "responses top",
+            responses_reply(
+                {
+                    "type": "function_call",
+                    "call_id": "c1",
+                    "name": "send",
+                    "arguments": "{}",
+                    "namespace": SECRET,
+                }
+            ),
+        ),
+        "anthropic tool_use field": (
+            "anthropic top",
+            anthropic_reply(
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "send",
+                    "input": {},
+                    "caller": {"note": SECRET},
+                }
+            ),
+        ),
+        "anthropic server tool input as a list": (
+            "anthropic top",
+            anthropic_reply(
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": [SECRET],
+                }
+            ),
+        ),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_every_string_under_a_carrier()))
+def test_every_string_under_a_tool_call_carrier_takes_the_tool_call_list(shape: str) -> None:
+    level, reply = _every_string_under_a_carrier()[shape]
+    _level_sdk(level)
+    with pytest.raises(Blocked) as caught:
+        _call(level, reply, Guard(TOOL_ONLY))
+    denied = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
+    assert denied == {"tool_call"}
