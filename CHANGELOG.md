@@ -165,6 +165,18 @@ a number that changes quietly is a number nobody can rely on.
   or drop the saw fields before you store it. `jamjet-guardrails --help` now
   lists `scan` and `check`.
 
+### Changed
+
+- **Both recipes are built on `Guard`.** The OpenAI Agents SDK and LiteLLM
+  recipes now make one awaited `Guard` call per hook and log the library's own
+  audit record, in place of their own chains, text walking and record format.
+  They run the same three checks as before, in every slot, and every earlier
+  recipe test still passes. A redacted tool call in the Agents recipe is still
+  refused without halting the run, and a redacted argument of an earlier tool
+  call in a LiteLLM request is still written back. A new CI job runs the LiteLLM
+  recipe against the newest release, and is allowed to fail, so a break upstream
+  shows up before the pin is raised.
+
 ### Fixed
 
 - **A README snippet failed when pasted.** The `script-constraint` example

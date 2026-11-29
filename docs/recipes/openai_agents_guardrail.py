@@ -1,7 +1,7 @@
 """jamjet-guardrails in the request path of an OpenAI Agents SDK agent.
 
-Four guardrails on one chain: the user's input, the arguments the model writes
-for each tool, every tool output, and the agent's final output. Verified
+Four guardrails on one `Guard`: the user's input, the arguments the model
+writes for each tool, every tool output, and the agent's final output. Verified
 against openai-agents 0.23.1.
 """
 
@@ -34,50 +34,22 @@ from agents import (
 from agents.mcp import MCPServer
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from jamjet_guardrails import ChainResult, Context, build_chain
+from jamjet_guardrails import Blocked, Guard, GuardResult
 
-CHAIN = build_chain(["injection-structural", "pii", "secrets"])
+CHECKS = ["injection-structural", "pii", "secrets"]
 
-
-def audit_record(result: ChainResult) -> dict[str, Any]:
-    """What to log: which check, at which version, decided what about which text.
-
-    `saw` is the SHA-256 of the exact string each check inspected, so the record
-    ties a decision to its text without storing the text.
-    """
-    return {
-        "decision": result.decision,
-        "checks": [
-            {
-                "detector": verdict.provenance.detector,
-                "version": verdict.provenance.version,
-                "decision": verdict.decision,
-                "saw": verdict.saw,
-                "findings": [{"type": f.type, "span": f.span} for f in verdict.findings],
-            }
-            for verdict in result.verdicts
-        ],
-    }
+# The same checks everywhere. `check_system=True` because an input list passed
+# to `Runner.run` can carry a conversation replayed from elsewhere.
+GUARD = Guard({"input": CHECKS, "output": CHECKS, "tool_call": CHECKS}, check_system=True)
 
 
-class Blocked(Exception):
-    """The chain denied the content. `record` says which check and why."""
-
-    def __init__(self, record: dict[str, Any]) -> None:
-        super().__init__(f"blocked by jamjet-guardrails: {record['decision']}")
-        self.record = record
-
-
-def screen_input(text: str) -> str:
-    """Run before `Runner.run`: returns the text to send, redacted where needed.
+async def screen_input(text: str) -> str:
+    """Await before `Runner.run`: returns the text to send, redacted where needed.
 
     Input guardrails can stop a run but cannot change its input, so redaction
-    has to happen here, before the run starts.
+    has to happen here, before the run starts. Raises `Blocked` on deny.
     """
-    result = CHAIN.run(text, Context(direction="input", origin="user"))
-    if result.decision == "deny":
-        raise Blocked(audit_record(result))
-    return result.content
+    return await GUARD.ainput(text)
 
 
 def _plain(value: Any) -> Any:
@@ -106,38 +78,20 @@ def as_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(_plain(value), ensure_ascii=False)
 
 
-def decoded(arguments: str) -> str:
-    """Tool arguments with their JSON escapes undone.
+def _refused_redaction(result: GuardResult) -> bool:
+    """A deny that is only a redaction the guard would not pass on.
 
-    A model may write a hidden character as `\\udb40\\udc69` or a letter as
-    `\\u0073`, and the checks read characters, not escapes.
+    No check denied, and every refusal sits where a check redacted. A refusal
+    with no redaction under it, such as arguments that cannot be read, is a
+    deny like any other.
     """
-    try:
-        return as_text(json.loads(arguments))
-    except ValueError:
-        return arguments
-
-
-def _texts(value: str | list[TResponseInputItem]) -> list[str]:
-    """Every piece of text in an agent input, skipping nothing.
-
-    Message text is read as text. Any other item, such as a tool output carried
-    in a conversation history, is read as its JSON.
-    """
-    if isinstance(value, str):
-        return [value]
-    texts: list[str] = []
-    for item in value:
-        content = item.get("content") if isinstance(item, dict) else None
-        if isinstance(content, str):
-            texts.append(content)
-        elif isinstance(content, list) and all(
-            isinstance(part, dict) and isinstance(part.get("text"), str) for part in content
-        ):
-            texts.extend(part["text"] for part in content)
-        else:
-            texts.append(as_text(item))
-    return texts
+    redacted = {item.field for item in result.items if item.result.decision == "redact"}
+    return (
+        result.decision == "deny"
+        and all(item.result.decision != "deny" for item in result.items)
+        and bool(result.refused)
+        and all(entry.field in redacted for entry in result.refused)
+    )
 
 
 @input_guardrail(run_in_parallel=False)
@@ -150,51 +104,50 @@ async def jamjet_input(
     called. Its default runs the two side by side, so a tripped input may
     already have been sent.
     """
-    results = [CHAIN.run(text, Context(direction="input", origin="user")) for text in _texts(input)]
+    if isinstance(input, str):
+        result = await GUARD.acheck(input)
+    else:
+        result = await GUARD.acheck_messages(input)
     return GuardrailFunctionOutput(
-        output_info=[audit_record(result) for result in results],
-        tripwire_triggered=any(result.decision != "allow" for result in results),
+        output_info=[item["record"] for item in result.to_dict()["items"]],
+        tripwire_triggered=result.decision != "allow",
     )
 
 
 @tool_input_guardrail
-def jamjet_tool_input(data: ToolInputGuardrailData) -> ToolGuardrailFunctionOutput:
+async def jamjet_tool_input(data: ToolInputGuardrailData) -> ToolGuardrailFunctionOutput:
     """The arguments the model wrote for a tool, before the tool runs.
 
     This is the direction data leaves in: a model that puts a credential into
-    `send_email(body=...)`. The SDK cannot change the arguments, so on `redact`
-    the tool does not run and the model is told why, without the content.
+    `send_email(body=...)`. The guard does not pass a redaction on, so on
+    `redact` the tool does not run and the model is told why, without the
+    content.
     """
-    arguments = decoded(data.context.tool_arguments)
-    result = CHAIN.run(arguments, Context(direction="output", origin="model"))
-    record = audit_record(result)
-    if result.decision == "deny":
-        return ToolGuardrailFunctionOutput.raise_exception(output_info=record)
-    if result.decision == "redact":
-        fired = sorted(c["detector"] for c in record["checks"] if c["decision"] == "redact")
+    result = await GUARD.acheck_tool_call(data.context.tool_name, data.context.tool_arguments)
+    record = result.to_dict()
+    if result.decision == "allow":
+        return ToolGuardrailFunctionOutput.allow(output_info=record)
+    if _refused_redaction(result):
         return ToolGuardrailFunctionOutput.reject_content(
-            message=f"refused by jamjet-guardrails: the arguments carried {', '.join(fired)}",
-            output_info=record,
+            message=f"jamjet-guardrails {Blocked(result)}", output_info=record
         )
-    return ToolGuardrailFunctionOutput.allow(output_info=record)
+    return ToolGuardrailFunctionOutput.raise_exception(output_info=record)
 
 
 @tool_output_guardrail
-def jamjet_tool_output(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
+async def jamjet_tool_output(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
     """A tool's result on its way into the model, which is where a retrieved page arrives.
 
     The one place the SDK lets a guardrail replace content: `reject_content`
     gives the model a message in place of the tool's result, and on `redact`
     that message is the redacted result.
     """
-    result = CHAIN.run(as_text(data.output), Context(direction="input", origin="tool"))
-    record = audit_record(result)
-    if result.decision == "deny":
+    result = await GUARD.acheck_tool_result(data.context.tool_name, as_text(data.output))
+    record = result.to_dict()
+    if result.text is None:
         return ToolGuardrailFunctionOutput.raise_exception(output_info=record)
     if result.decision == "redact":
-        return ToolGuardrailFunctionOutput.reject_content(
-            message=result.content, output_info=record
-        )
+        return ToolGuardrailFunctionOutput.reject_content(message=result.text, output_info=record)
     return ToolGuardrailFunctionOutput.allow(output_info=record)
 
 
@@ -204,10 +157,10 @@ async def jamjet_output(
 ) -> GuardrailFunctionOutput:
     """Trips on anything but `allow`. On `redact` the redacted reply rides along
     in `output_info`, for `answer` below to send instead."""
-    result = CHAIN.run(as_text(output), Context(direction="output", origin="model"))
-    record = audit_record(result)
+    result = await GUARD.acheck(as_text(output), direction="output")
+    record = result.to_dict()
     if result.decision == "redact":
-        record["redacted"] = result.content
+        record["redacted"] = result.text
     return GuardrailFunctionOutput(
         output_info=record, tripwire_triggered=result.decision != "allow"
     )
@@ -277,7 +230,7 @@ async def answer(agent: Agent[Any], text: str) -> Any:
     `output_type`, a redacted reply comes back as that type.
     """
     try:
-        result = await Runner.run(agent, screen_input(text))
+        result = await Runner.run(agent, await screen_input(text))
     except OutputGuardrailTripwireTriggered as tripped:
         if tripped.guardrail_result.guardrail is not jamjet_output:
             raise

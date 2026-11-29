@@ -186,6 +186,24 @@ jobs:
       - run: mypy docs/recipes/litellm_guardrail.py
       - run: pytest -q tests/test_recipes.py
 
+  # Tells us when a new litellm release breaks the recipe, before the pin above is raised.
+  recipe-litellm-latest:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      JAMJET_RECIPE_FRAMEWORK: litellm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" "litellm[proxy]"
+      - run: mypy docs/recipes/litellm_guardrail.py
+      # The pin test fails on any release but the pinned one, by design.
+      - run: >-
+          pytest -q tests/test_recipes.py
+          --deselect "tests/test_recipes.py::test_the_installed_framework_is_the_version_ci_pins[litellm]"
+
   # `Guard.openai` and `Guard.anthropic`, run against the SDKs' own client
   # classes. Separate jobs for the same reason as the recipes: `check` installs
   # neither SDK, so there every SDK test in tests/test_integrations.py skips and

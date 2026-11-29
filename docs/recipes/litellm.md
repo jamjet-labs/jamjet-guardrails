@@ -1,6 +1,6 @@
 # LiteLLM proxy
 
-This recipe runs a jamjet-guardrails chain inside a LiteLLM proxy, on requests
+This recipe runs a jamjet-guardrails `Guard` inside a LiteLLM proxy, on requests
 to the chat completions, `/v1/messages` and `/v1/responses` endpoints before the
 model sees them, and on their non-streamed replies before the client does. A
 tag-smuggled instruction is refused with a 400, and a credential or an email
@@ -25,8 +25,23 @@ of a request or a reply, passes it in as `inputs["texts"]`, and maps whatever
 comes back onto the original request or reply. On a request it also passes
 `inputs["structured_messages"]`, the conversation as chat messages, and that is
 the only place some content appears: on `/v1/responses`, tool outputs
-(`function_call_output`) and `instructions` are not in `texts`. So the recipe
-checks both, and writes redactions back through `structured_messages`.
+(`function_call_output`) and `instructions` are not in `texts`. So on a request
+the recipe makes one `check_messages` call over both, the texts first as user
+messages, and writes redactions back into `texts` and through
+`structured_messages`. On a reply it checks each text with `check`, in the
+output direction.
+
+The guard is built from the recipe's own policy: the checks named in
+`jamjet_checks` run in every slot, on input from every origin, on output and on
+tool calls. The guard is built with `check_system=True`, because at a gateway
+the callers write their own system messages, and the policy has no `system`
+list, so system and developer text runs the same checks as user text. The
+library also ships named policies, `default` and `strict`, with other lists;
+this recipe does not use them, because it pins its own list.
+
+Every check is awaited through `Guard`'s async methods (`acheck_messages` on a
+request, `acheck` on a reply), which run the check in a worker thread, so the
+proxy's event loop is not blocked while a check runs.
 
 <!-- file: docs/recipes/litellm_guardrail.py -->
 ```python
@@ -39,7 +54,6 @@ client does. Verified against litellm 1.104.2.
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
@@ -48,7 +62,7 @@ from litellm.exceptions import GuardrailRaisedException
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.types.utils import GenericGuardrailAPIInputs
 
-from jamjet_guardrails import ChainResult, Context, build_chain
+from jamjet_guardrails import Guard, GuardrailUnavailableError, GuardResult
 
 if TYPE_CHECKING:
     from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
@@ -58,38 +72,15 @@ AUDIT_LOG = logging.getLogger("jamjet_guardrails.litellm")
 DEFAULT_CHECKS = ("injection-structural", "pii", "secrets")
 
 
-def audit_record(result: ChainResult) -> dict[str, Any]:
-    """Which check, at which version, decided what about which text.
+def log_records(record: dict[str, Any]) -> None:
+    """One line per distinct text in a call: the library's audit record, which holds no content.
 
-    `saw` is the SHA-256 of the exact string each check inspected, so the record
-    ties a decision to its text without storing the text.
+    LiteLLM passes most request text twice, in `texts` and in
+    `structured_messages`. The two records of one text are equal, because
+    `saw` is the hash of the text, so the second is not logged again.
     """
-    return {
-        "decision": result.decision,
-        "checks": [
-            {
-                "detector": verdict.provenance.detector,
-                "version": verdict.provenance.version,
-                "decision": verdict.decision,
-                "saw": verdict.saw,
-                "findings": [{"type": f.type, "span": f.span} for f in verdict.findings],
-            }
-            for verdict in result.verdicts
-        ],
-    }
-
-
-def decoded(arguments: str) -> str:
-    """Tool call arguments with their JSON escapes undone.
-
-    A model may write a hidden character as `\\udb40\\udc69` or a letter as
-    `\\u0073`, and the checks read characters, not escapes.
-    """
-    try:
-        value = json.loads(arguments)
-    except ValueError:
-        return arguments
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    for line in dict.fromkeys(json.dumps(item["record"]) for item in record["items"]):
+        AUDIT_LOG.info(line)
 
 
 class JamjetGuardrail(CustomGuardrail):
@@ -98,15 +89,25 @@ class JamjetGuardrail(CustomGuardrail):
     ) -> None:
         # litellm 1.104.2 catches ValueError and TypeError from a guardrail's
         # constructor, logs them, and starts the proxy WITHOUT that guardrail.
-        # A typo in config.yaml must stop the proxy instead, so both are
-        # re-raised as an error it does not catch.
+        # A typo in config.yaml must stop the proxy instead, so every error is
+        # re-raised as one it does not catch.
         try:
             if isinstance(jamjet_checks, str) or not jamjet_checks:
                 raise ValueError(f"jamjet_checks must be a non-empty list, got {jamjet_checks!r}")
             if not isinstance(allow_streaming, bool):
                 raise TypeError(f"allow_streaming must be true or false, got {allow_streaming!r}")
-            self.chain = build_chain(list(jamjet_checks))
-        except (ValueError, TypeError) as error:
+            checks = list(jamjet_checks)
+            policy = {
+                "input": checks,
+                "output": checks,
+                "tool_call": checks,
+                # Tool calls in a request already ran, so a redaction there is
+                # written back rather than refusing the conversation.
+                "on_redact": {"tool_call": "rewrite"},
+            }
+            # A gateway's callers write their own system messages, so they are checked.
+            self.guard = Guard(policy, check_system=True, on_result=log_records)
+        except (ValueError, TypeError, GuardrailUnavailableError) as error:
             raise RuntimeError(f"jamjet-guardrails is misconfigured: {error}") from error
         self.allow_streaming = allow_streaming
         super().__init__(**kwargs)
@@ -124,6 +125,26 @@ class JamjetGuardrail(CustomGuardrail):
                 "it and call super().apply_guardrail(...)."
             )
 
+    def _refuse(self, results: list[GuardResult]) -> None:
+        """Raise the proxy's block on a deny, naming what fired and never the content."""
+        denied = [result for result in results if result.decision == "deny"]
+        if not denied:
+            return
+        fired = {
+            verdict.provenance.detector
+            for result in denied
+            for item in result.items
+            for verdict in item.result.verdicts
+            if verdict.decision == "deny"
+        }
+        fired |= {entry.reason for result in denied for entry in result.refused}
+        raise GuardrailRaisedException(
+            guardrail_name=self.guardrail_name,
+            message=f"denied by jamjet-guardrails ({', '.join(sorted(fired))})",
+            status_code=400,
+            blocked_content=True,
+        )
+
     async def apply_guardrail(
         self,
         inputs: GenericGuardrailAPIInputs,
@@ -131,70 +152,39 @@ class JamjetGuardrail(CustomGuardrail):
         input_type: Literal["request", "response"],
         logging_obj: LiteLLMLoggingObj | None = None,
     ) -> GenericGuardrailAPIInputs:
-        if input_type == "request":
-            if request_data.get("stream") and not self.allow_streaming:
-                raise GuardrailRaisedException(
-                    guardrail_name=self.guardrail_name,
-                    message=(
-                        "jamjet-guardrails refuses stream: true, because reply checks cannot "
-                        "rewrite or stop a streamed reply; send the request without streaming"
-                    ),
-                    status_code=400,
-                    blocked_content=True,
-                )
-            context = Context(direction="input", origin="user")
-        else:
-            context = Context(direction="output", origin="model")
-        results: dict[str, ChainResult] = {}
-
-        def check(text: str) -> str:
-            # The same text can arrive twice, as a text and inside a structured
-            # message, so each distinct text is checked and logged once.
-            if text not in results:
-                results[text] = self.chain.run(text, context)
-                AUDIT_LOG.info(json.dumps(audit_record(results[text])))
-            return results[text].content
-
-        texts = [check(text) for text in inputs.get("texts", [])]
-        # Responses API tool outputs (`function_call_output`) and `instructions`
-        # reach the model through `structured_messages` only, never `texts`.
-        original = inputs.get("structured_messages")
-        messages: list[Any] | None = copy.deepcopy(list(original)) if original else None
-        changed = False
-        for message in messages or []:
-            fields: list[tuple[Any, Any]] = []
-            content = message.get("content")
-            if isinstance(content, str):
-                fields.append((message, "content"))
-            elif isinstance(content, list):
-                fields += [(p, "text") for p in content if isinstance(p, dict)]
-            for call in message.get("tool_calls") or []:
-                if isinstance(call, dict) and isinstance(call.get("function"), dict):
-                    fields.append((call["function"], "arguments"))
-            for holder, key in fields:
-                if isinstance(holder.get(key), str):
-                    text = decoded(holder[key]) if key == "arguments" else holder[key]
-                    checked = check(text)
-                    if checked != text:
-                        holder[key] = checked
-                        changed = True
-        denied = [audit_record(r) for r in results.values() if r.decision == "deny"]
-        if denied:
-            # Names what fired, never the content: the content is what was denied.
-            fired = sorted(
-                {c["detector"] for r in denied for c in r["checks"] if c["decision"] == "deny"}
-            )
+        texts = list(inputs.get("texts", []))
+        if input_type == "response":
+            # Each distinct text is checked, and logged, once.
+            replies = {
+                text: await self.guard.acheck(text, direction="output")
+                for text in dict.fromkeys(texts)
+            }
+            self._refuse(list(replies.values()))
+            inputs["texts"] = [str(replies[text].text) for text in texts]
+            return inputs
+        if request_data.get("stream") and not self.allow_streaming:
             raise GuardrailRaisedException(
                 guardrail_name=self.guardrail_name,
-                message=f"denied by jamjet-guardrails ({', '.join(fired)})",
+                message=(
+                    "jamjet-guardrails refuses stream: true, because reply checks cannot "
+                    "rewrite or stop a streamed reply; send the request without streaming"
+                ),
                 status_code=400,
                 blocked_content=True,
             )
-        inputs["texts"] = texts
-        if changed and messages is not None:
-            # A new list tells LiteLLM to write these messages back; the same
-            # object tells it nothing changed.
-            inputs["structured_messages"] = messages
+        # Responses API tool outputs (`function_call_output`) and `instructions`
+        # reach the model through `structured_messages` only, never `texts`, so
+        # both go through one check: the texts first, as user messages.
+        original = list(inputs.get("structured_messages") or [])
+        asked = [{"role": "user", "content": text} for text in texts] + original
+        result = await self.guard.acheck_messages(asked)
+        self._refuse([result])
+        checked: list[Any] = list(result.messages or [])
+        inputs["texts"] = [message["content"] for message in checked[: len(texts)]]
+        if checked[len(texts) :] != original:
+            # A new list tells LiteLLM to write these messages back; leaving
+            # the key alone tells it nothing changed.
+            inputs["structured_messages"] = checked[len(texts) :]
         return inputs
 ```
 
@@ -238,15 +228,23 @@ failure. Its message names the checks that denied and never quotes the content,
 because the content is what was denied.
 
 Each text is checked on its own, and the texts of a chat request include the
-system prompt and every earlier turn. So an earlier message the chain would
+system prompt and every earlier turn. So an earlier message the guard would
 deny is denied again on every later request in that conversation.
+
+The tool calls in an earlier assistant turn have already run, so the policy sets
+`on_redact: {"tool_call": "rewrite"}`: a redaction in their arguments is written
+back and the request goes on, rather than every later request in that
+conversation being refused.
+`test_litellm_redacts_the_arguments_of_an_earlier_tool_call_and_lets_the_request_on`
+holds that.
 
 **A misconfigured guardrail must stop the proxy.** LiteLLM 1.104.2 catches a
 `ValueError` or a `TypeError` raised while it builds a guardrail from the
 config, logs it, and starts the proxy without that guardrail.
 `test_litellm_starts_without_a_guardrail_whose_constructor_raises_value_error`
-recomputes that against the pinned release. So the constructor turns both into
-a `RuntimeError`, which LiteLLM does not catch, and a typo in `jamjet_checks`
+recomputes that against the pinned release. So the constructor turns both,
+and the `GuardrailUnavailableError` a `Guard` raises for a check it cannot run,
+into a `RuntimeError`, which LiteLLM does not catch, and a typo in `jamjet_checks`
 is a proxy that fails to start rather than one running with no guardrail. The
 option is called `jamjet_checks` and not `checks` because `checks` is already a
 LiteLLM guardrail option with its own type, and a list there fails LiteLLM's
@@ -275,11 +273,15 @@ not to rewrite.
 
 ## What the provenance gives you
 
-Every text the guardrail checks produces one JSON line on the
-`jamjet_guardrails.litellm` logger at INFO: the combined decision, and for each
-check its name, its version, its own decision, the spans it matched, and `saw`,
-the SHA-256 of the exact text it inspected. The record holds no content, so it
-can go to an ordinary log. Send that logger wherever your proxy's logs go and
+Every distinct text in a request or a reply produces one JSON line on the
+`jamjet_guardrails.litellm` logger at INFO, written by the guard's result sink,
+`log_records`. LiteLLM passes most request text twice, in `texts` and in
+`structured_messages`, and it is still one line
+(`test_litellm_logs_each_text_once_though_litellm_passes_it_twice`). The line is the library's own `audit_record` for that text, and
+`test_litellm_the_logged_records_are_the_librarys` holds it there: the combined
+decision, and for each check its name, its version, its own decision, the spans
+it matched, and `saw`, the SHA-256 of the exact text it inspected. The record
+holds no content, so it can go to an ordinary log. Send that logger wherever your proxy's logs go and
 you can say afterwards which check at which version made a decision about which
 text.
 

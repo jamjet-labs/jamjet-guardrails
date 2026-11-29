@@ -203,17 +203,15 @@ def _recipe_checks() -> dict[str, tuple[str, ...]]:
     LiteLLM config, and a list written three times drifts in one of them.
     """
     found: dict[str, tuple[str, ...]] = {}
-    agents_tree = ast.parse((RECIPES / "openai_agents_guardrail.py").read_text(encoding="utf-8"))
-    for node in ast.walk(agents_tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "build_chain":
-            found["openai_agents_guardrail.py"] = _literal_strings(node.args[0])
-    litellm_tree = ast.parse((RECIPES / "litellm_guardrail.py").read_text(encoding="utf-8"))
-    for node in ast.walk(litellm_tree):
-        if (
-            isinstance(node, ast.Assign)
-            and getattr(node.targets[0], "id", None) == "DEFAULT_CHECKS"
-        ):
-            found["litellm_guardrail.py"] = _literal_strings(node.value)
+    # Each file names its list once, as a module constant its `Guard` policy is built from.
+    for file, constant in (
+        ("openai_agents_guardrail.py", "CHECKS"),
+        ("litellm_guardrail.py", "DEFAULT_CHECKS"),
+    ):
+        tree = ast.parse((RECIPES / file).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == constant:
+                found[file] = _literal_strings(node.value)
     config = yaml.safe_load((RECIPES / "litellm_config.yaml").read_text(encoding="utf-8"))
     (entry,) = config["guardrails"]
     found["litellm_config.yaml"] = tuple(entry["litellm_params"]["jamjet_checks"])
@@ -262,7 +260,8 @@ def _scripted_model(agents: ModuleType, turns: list[Any]) -> Any:
     """A model that replays `turns` in order and records every input it was sent.
 
     Each turn is a string (a final text reply) or a `(tool_name, arguments)`
-    pair (a function call). Built on the SDK's own `Model` interface so the real
+    pair (a function call), its arguments a value written as JSON or a string
+    sent as it is. Built on the SDK's own `Model` interface so the real
     `Runner` drives it, including every guardrail, with no network.
     """
     ModelResponse = _from("agents.items", "ModelResponse")
@@ -291,7 +290,7 @@ def _scripted_model(agents: ModuleType, turns: list[Any]) -> Any:
             else:
                 name, arguments = turn
                 item = ResponseFunctionToolCall(
-                    arguments=json.dumps(arguments),
+                    arguments=arguments if isinstance(arguments, str) else json.dumps(arguments),
                     call_id=f"call-{len(self.inputs)}",
                     name=name,
                     type="function_call",
@@ -352,16 +351,50 @@ def test_agents_input_guardrail_reads_text_parts_of_a_message(
     assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is True
 
 
+@pytest.mark.parametrize("role", ["system", "developer"])
+def test_agents_input_guardrail_reads_system_and_developer_messages(
+    agents: ModuleType, recipe: ModuleType, role: str
+) -> None:
+    """An input list can be a conversation replayed from elsewhere, so its
+    system and developer messages are checked like the rest of it."""
+    history = [
+        {"role": role, "content": SMUGGLED},
+        {"role": "user", "content": "hello"},
+    ]
+    assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is True
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "input_image", "image_url": "data:image/png;base64,AAAA" + SMUGGLED},
+        {"type": "input_file", "file_data": SMUGGLED, "filename": "page.txt"},
+    ],
+    ids=["input_image", "input_file"],
+)
+def test_agents_input_guardrail_does_not_read_media_payloads(
+    agents: ModuleType, recipe: ModuleType, part: dict[str, str]
+) -> None:
+    """Published gap: `check_messages` never reads a media payload, so an image
+    URL or file data in an input list is passed unread, smuggled text included.
+    The page says so. A text field of the same part is read."""
+    history = [{"role": "user", "content": [{"type": "input_text", "text": "look"}, part]}]
+    assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is False
+    labelled = {**part, "detail": SMUGGLED}
+    history = [{"role": "user", "content": [{"type": "input_text", "text": "look"}, labelled]}]
+    assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is True
+
+
 def test_agents_input_guardrail_runs_before_the_model(
     agents: ModuleType, recipe: ModuleType
 ) -> None:
     """The setting itself, because the race it prevents is not observable here.
 
-    The chain makes no await, so under the SDK's parallel default it finishes
-    before the model task gets a turn and the end-to-end test below passes
-    either way; a mutation check found that. A check that awaits anything, or a
-    model call that starts sooner, would expose the race, so the setting is
-    pinned rather than inferred from one schedule.
+    Under the SDK's parallel default the end-to-end tests below still pass on
+    this schedule, the guard's await on its worker thread included; a mutation
+    check found that, before the recipe moved to `Guard` and again after. A
+    slower check or a model call that starts sooner would expose the race, so
+    the setting is pinned rather than inferred from one schedule.
     """
     assert recipe.jamjet_input.run_in_parallel is False
 
@@ -386,10 +419,10 @@ def test_agents_screen_input_redacts_what_the_input_guardrail_cannot(
     agents: ModuleType, recipe: ModuleType
 ) -> None:
     """Input guardrails cannot rewrite, so redaction happens before the run."""
-    assert recipe.screen_input(f"mail {EMAIL} please") == "mail [REDACTED:EMAIL] please"
+    assert _run(recipe.screen_input(f"mail {EMAIL} please")) == "mail [REDACTED:EMAIL] please"
     with pytest.raises(recipe.Blocked) as blocked:
-        recipe.screen_input(SMUGGLED)
-    assert blocked.value.record["decision"] == "deny"
+        _run(recipe.screen_input(SMUGGLED))
+    assert blocked.value.result.decision == "deny"
 
 
 def test_agents_answer_sends_the_model_redacted_input_and_returns_its_reply(
@@ -462,13 +495,66 @@ def test_agents_audit_record_names_the_check_its_version_and_the_hash(
 ) -> None:
     from jamjet_guardrails import saw
 
-    record = recipe.audit_record(
-        recipe.CHAIN.run(SMUGGLED, recipe.Context(direction="input", origin="user"))
-    )
+    (item,) = recipe.GUARD.check(SMUGGLED).to_dict()["items"]
+    record = item["record"]
     check = next(c for c in record["checks"] if c["detector"] == "injection-structural")
     assert check["version"]
     assert check["saw"] == saw(SMUGGLED)
     json.dumps(record)
+
+
+def test_agents_the_records_in_output_info_are_the_librarys(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """The recipe formats no record of its own. The input guardrail's record for
+    a text, and the record inside the output guardrail's call record, are what
+    the library's `audit_record` writes for the same text under the same checks."""
+    from jamjet_guardrails import Context, audit_record, build_chain
+
+    (checks,) = set(_recipe_checks().values())
+    chain = build_chain(list(checks))
+    output = _input_guardrail_output(agents, recipe, SMUGGLED)
+    assert output.output_info == [
+        audit_record(chain.run(SMUGGLED, Context(direction="input", origin="user")))
+    ]
+
+    reply = f"Use {OPENAI_KEY} for that."
+    context = agents.RunContextWrapper(context=None)
+    tripped = _run(
+        recipe.jamjet_output.guardrail_function(context, agents.Agent(name="probe"), reply)
+    )
+    (item,) = tripped.output_info["items"]
+    assert item["record"] == audit_record(
+        chain.run(reply, Context(direction="output", origin="model"))
+    )
+
+    # The tool guardrails carry the guard's call record for the same call.
+    arguments = {"body": SMUGGLED}
+    model = _scripted_model(agents, [("send_note", arguments), "unused"])
+    agent = recipe.guarded_agent("probe", "Be brief.", tools=[_send_note([])], model=model)
+    with pytest.raises(agents.ToolInputGuardrailTripwireTriggered) as tool_input:
+        _run(recipe.answer(agent, "Send it."))
+    assert tool_input.value.output.output_info == (
+        recipe.GUARD.check_tool_call("send_note", json.dumps(arguments)).to_dict()
+    )
+    model = _scripted_model(agents, [("fetch_page", {"url": "https://example.com"}), "unused"])
+    agent = recipe.guarded_agent("probe", "Be brief.", tools=[_fetch(SMUGGLED)], model=model)
+    with pytest.raises(agents.ToolOutputGuardrailTripwireTriggered) as tool_output:
+        _run(recipe.answer(agent, "Fetch it."))
+    record = tool_output.value.output.output_info
+    assert record == recipe.GUARD.check_tool_result("fetch_page", SMUGGLED).to_dict()
+    assert record["items"][0]["record"] == audit_record(
+        chain.run(SMUGGLED, Context(direction="input", origin="tool"))
+    )
+
+
+def _send_note(sent: list[str]) -> Callable[[str], str]:
+    def send_note(body: str) -> str:
+        """Send a note."""
+        sent.append(body)
+        return "sent"
+
+    return send_note
 
 
 def _no_trace(agents: ModuleType) -> Any:
@@ -700,6 +786,27 @@ def test_agents_pii_refuses_a_tool_whose_arguments_carry_an_email_address(
     assert sent == []
 
 
+def test_agents_tool_arguments_that_cannot_be_read_halt_the_run(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """Only a refused redaction lets the run go on. Arguments the guard refuses
+    to read, here JSON that names one key twice, have no redaction under the
+    refusal, so they halt the run like a check's deny."""
+    sent: list[str] = []
+
+    def send_note(body: str) -> str:
+        """Send a note."""
+        sent.append(body)
+        return "sent"
+
+    arguments = '{"body": "hello", "body": "there"}'
+    model = _scripted_model(agents, [("send_note", arguments), "unused"])
+    agent = recipe.guarded_agent("probe", "Be brief.", tools=[send_note], model=model)
+    with pytest.raises(agents.ToolInputGuardrailTripwireTriggered):
+        _run(recipe.answer(agent, "Send it."))
+    assert sent == []
+
+
 def test_agents_guarded_agent_accepts_an_already_decorated_tool(
     agents: ModuleType, recipe: ModuleType
 ) -> None:
@@ -910,6 +1017,52 @@ def test_litellm_logs_an_audit_record_for_every_text(
     assert EMAIL not in json.dumps(records)
 
 
+def test_litellm_logs_each_text_once_though_litellm_passes_it_twice(
+    litellm: ModuleType, guard: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Through the proxy, a chat request's text arrives in `texts` and again in
+    `structured_messages`. Each distinct text is one log line."""
+    from jamjet_guardrails import saw
+
+    data = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "hello"},
+        ],
+    }
+    with caplog.at_level(logging.INFO, logger="jamjet_guardrails.litellm"):
+        _pre_call(guard, data)
+    records = [
+        json.loads(r.getMessage()) for r in caplog.records if r.name == "jamjet_guardrails.litellm"
+    ]
+    assert [r["checks"][0]["saw"] for r in records] == [saw("Be brief."), saw("hello")]
+
+
+def test_litellm_the_logged_records_are_the_librarys(
+    litellm: ModuleType, guard: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The recipe formats no record of its own: each line it logs is what the
+    library's `audit_record` writes for the same text under the same checks, on
+    a request and on a reply."""
+    from jamjet_guardrails import Context, audit_record, build_chain
+
+    (checks,) = set(_recipe_checks().values())
+    chain = build_chain(list(checks))
+    request = ["hello", f"I am {EMAIL}"]
+    reply = [f"Use {OPENAI_KEY} here."]
+    with caplog.at_level(logging.INFO, logger="jamjet_guardrails.litellm"):
+        _run(guard.apply_guardrail({"texts": request}, {}, "request"))
+        _run(guard.apply_guardrail({"texts": reply}, {}, "response"))
+    records = [
+        json.loads(r.getMessage()) for r in caplog.records if r.name == "jamjet_guardrails.litellm"
+    ]
+    assert records == [
+        *(audit_record(chain.run(t, Context(direction="input", origin="user"))) for t in request),
+        *(audit_record(chain.run(t, Context(direction="output", origin="model"))) for t in reply),
+    ]
+
+
 def _init_from_config(config: Path, guardrails: list[dict[str, Any]]) -> list[Any]:
     litellm = importlib.import_module("litellm")
     init_guardrails_v2 = _from("litellm.proxy.guardrails.init_guardrails", "init_guardrails_v2")
@@ -1065,6 +1218,29 @@ def test_litellm_checks_the_arguments_of_earlier_tool_calls(
         arguments = json.dumps({"q": SMUGGLED}, ensure_ascii=ascii_only)
         with pytest.raises(GuardrailRaisedException):
             _pre_call(guard, _responses(*_tool_turn("ok", arguments=arguments)), "aresponses")
+
+
+def test_litellm_redacts_the_arguments_of_an_earlier_tool_call_and_lets_the_request_on(
+    litellm: ModuleType, guard: Any
+) -> None:
+    """A tool call in the history has already run, so a redaction there is
+    written back and the request goes on, rather than refusing every later
+    request in that conversation."""
+    arguments = json.dumps({"to": EMAIL})
+    call = {"id": "c1", "type": "function", "function": {"name": "send", "arguments": arguments}}
+    data = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "user", "content": "mail it"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "sent"},
+            {"role": "user", "content": "thanks"},
+        ],
+    }
+    sent = _pre_call(guard, data)
+    written = sent["messages"][1]["tool_calls"][0]["function"]["arguments"]
+    assert EMAIL not in written
+    assert json.loads(written) == {"to": "[REDACTED:EMAIL]"}
 
 
 def test_litellm_never_calls_the_guardrail_for_a_request_of_only_tool_outputs(
