@@ -1,12 +1,15 @@
 """Pick a named policy, write one of your own, and see a policy refused.
 
-`Guard("strict")` runs `secrets` and `confusables` on input as well as what
-`default` runs, so a prompt `default` allows can come back redacted or denied
-under it. A policy of your own is a dict: here one list for input from every
-origin and one for output. The same dict in a JSON file loads with
-`Guard.from_file`. A policy that would check less than it says, such as one
-with an empty output list, is refused when the `Guard` is built, and the error
-names what is wrong.
+`Guard("strict")` runs every check `default` runs, and adds `confusables` and
+`secrets` to every input list, `url-exfiltration` to the `user`, `model` and
+`system` input lists, and `encoded-content` to the output and tool-call lists.
+So a prompt `default` allows can come back redacted or denied under `strict`.
+Each prompt is printed with `!a`, which writes the Cyrillic letter as `\u0430`,
+so you can see which one it is. A policy of your own is a dict: here one list
+for input from every origin and one for output. The same dict in a JSON file
+loads with `Guard.from_file`. A policy that would check less than it says, such
+as one with an empty output list, is refused when the `Guard` is built, and the
+error names what is wrong.
 
 Run it with `python examples/choose_a_policy.py`.
 """
@@ -25,7 +28,7 @@ for name in ("default", "strict"):
     guard = Guard(name)
     for prompt in prompts:
         try:
-            print(f"{name}: {guard.input(prompt)}")
+            print(f"{name}: {guard.input(prompt)!a}")
         except Blocked as blocked:
             print(f"{name}: {blocked}")
 

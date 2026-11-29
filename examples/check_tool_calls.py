@@ -18,7 +18,7 @@ from jamjet_guardrails import Blocked, Guard
 
 guard = Guard()  # the default policy
 
-# The arguments two tool calls from a model, as the API hands them over: JSON text.
+# The arguments of two tool calls from a model, as the API hands them over: JSON text.
 calls = [
     ("search", '{"city": "Paris", "seats": 2}'),
     ("upload", '{"bucket": "menus", "access_key": "AKIAIOSFODNN7EXAMPLE"}'),

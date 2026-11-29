@@ -117,7 +117,7 @@ that gets one more decision wrong than the committed baseline.
 
 ## Where to go next
 
-- [Using it, task by task: a conversation, tool calls, a client, a policy, the `check` command](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/usage.md), with [examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/), which has twelve short scripts CI runs.
+- [Using it, task by task: a conversation, tool calls, a client, a policy, the `check` command](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/usage.md), with [examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/), which has thirteen short scripts CI runs.
 - [Every check, what it lets through, and every place a `Guard` runs: `Guard.openai`, `Guard.anthropic`, `wrap`](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/checks.md)
 - [The contract a port matches, with the policy schema and the audit record](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/conformance.md)
 - Recipes run in CI; each runs its own three-check policy, not `default`:

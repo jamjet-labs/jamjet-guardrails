@@ -1,0 +1,3 @@
+chat: Booked. The receipt went to [REDACTED:EMAIL]
+responses: Booked. The receipt went to [REDACTED:EMAIL]
+not sent: denied by injection-phrases (INSTRUCTION_OVERRIDE)

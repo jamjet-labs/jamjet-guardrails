@@ -1,4 +1,7 @@
 exit 0: allow, content "Summarise this page."
+  the same record as Guard().check: True
 exit 1: redact, content "Mail [REDACTED:EMAIL]"
+  the same record as Guard().check: True
 exit 1: deny, content null
+  the same record as Guard().check: True
 exit 2: no verdict

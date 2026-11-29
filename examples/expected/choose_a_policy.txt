@@ -1,6 +1,6 @@
-default: Use the key AKIAIOSFODNN7EXAMPLE to upload the menu.
-default: Log in at pаypal.com to pay.
-strict: Use the key [REDACTED:AWS_ACCESS_KEY] to upload the menu.
+default: 'Use the key AKIAIOSFODNN7EXAMPLE to upload the menu.'
+default: 'Log in at p\u0430ypal.com to pay.'
+strict: 'Use the key [REDACTED:AWS_ACCESS_KEY] to upload the menu.'
 strict: denied by confusables (MIXED_SCRIPT_CONFUSABLE)
 mine: Mail [REDACTED:EMAIL] about the booking.
 from a file: Mail [REDACTED:EMAIL] about the booking.
