@@ -29,15 +29,22 @@ A guarded ``create`` runs one ``Api``:
    send the checked copies, never the caller's objects.
 5. Read every string of the reply (``Reader``), whatever its shape and role,
    as model output, except labels under label keys and one base64 token
-   under an opaque key (``OPAQUE_KEYS``); a call's text takes the
-   ``tool_call`` list, and what the call returned (``RESULT_KEYS``) the
-   output list. On redact the caller gets a rebuilt copy.
+   under an opaque key (``OPAQUE_KEYS``, ``OPAQUE_PARTS``); a call's text
+   takes the ``tool_call`` list, all but a ``program`` item's ``fingerprint``
+   token (``OPAQUE_IN_CALL``), and what the call returned (``RESULT_KEYS``)
+   the output list. On redact the caller gets a rebuilt copy.
 
-For an async client the event loop binds the call, dumps and copies what it
-sends, and copies the reply and locates its strings, each in time linear in the
-size of what it handles. Every check runs in a worker thread, and so do the
-write-back of a redaction and the rebuild of the reply, inside
-``Guard._check_reply``.
+For an async client the event loop does this, each in time linear in the size
+of what it handles. Before the request (``_prepare``, ``_Call.send``): it binds
+the call, dumps and copies what it sends, locates the strings of
+``extra_body``, and after the check puts the checked copies in the call's
+arguments and writes the checked strings of ``extra_body`` back into its copy.
+After the request (``sent_body``, ``_read``): it copies the body that was sent
+again, dumps and copies the reply, compares its top-level fields with what was
+sent, locates its strings, and searches it for logprobs and audio. A worker
+thread runs every check, both ways, with the walk of the messages and their
+rewriting (``Guard.amessages``), and the write-back of a redaction into the
+reply and the rebuild of the reply (``Guard._check_reply``).
 
 Each direction writes one record through the guard's own sink, a reply that
 cannot be read included. A redaction that cannot be applied is refused inside
@@ -112,12 +119,13 @@ _LABEL = re.compile(r"[A-Za-z0-9_.-]{0,128}")
 REPLY_LABELS = frozenset(NEVER_READ) | LABEL_KEYS | LABEL_TREES | frozenset({"name"})
 
 # Where a reply carries a call: under chat `tool_calls` and `function_call`, and
-# in an item or block whose type is `tool_use` or ends in one of the suffixes
-# (`function_call`, `shell_call`, `server_tool_use`, `mcp_approval_request`).
-# Every string of a call is tool-call text and takes the tool_call list,
-# whatever key it sits under and whatever its type, except under a result key.
+# in an item or block whose type is `tool_use` or `program` (JavaScript a
+# hosted tool runs) or ends in one of the suffixes (`function_call`,
+# `shell_call`, `server_tool_use`, `mcp_approval_request`). Every string of a
+# call is tool-call text and takes the tool_call list, whatever key it sits
+# under and whatever its type, except under a result key.
 _CALL_FIELDS = frozenset({"tool_calls", "function_call"})
-_CALL_TYPE = "tool_use"
+_CALL_TYPES = frozenset({"tool_use", "program"})
 _CALL_SUFFIXES = ("_call", "_tool_use", "_approval_request")
 _ARGUMENTS = frozenset({"arguments", "input"})
 
@@ -132,11 +140,17 @@ RESULT_KEYS = frozenset({"output", "outputs", "result", "results", "error", "log
 
 #: Keys whose value a provider signs or encrypts and the caller must send back
 #: unchanged; the caller's program neither displays nor runs it. Left unread
-#: while the value is one base64 token (``_TOKEN``), read otherwise. Not in a
-#: call, where every string is the call's.
+#: while the value is one base64 token (``_TOKEN``), read otherwise. That holds
+#: in model output, what a call returned included. In what a call asks for,
+#: these keys are read like any other: every string there is the call's.
 OPAQUE_KEYS = frozenset({"encrypted_content", "signature", "encrypted_index"})
 #: The same for one key of one part type: a ``redacted_thinking`` block's ``data``.
 OPAQUE_PARTS: Mapping[str, str] = {"redacted_thinking": "data"}
+#: The one value of a call that is left unread, under the same token rule: a
+#: ``program`` item's own ``fingerprint``, which the SDK documents as opaque
+#: and to be sent back unchanged. A redaction in a call blocks the reply, so
+#: reading a token there would lose the call. Anything else under it is read.
+OPAQUE_IN_CALL: Mapping[str, str] = {"program": "fingerprint"}
 # One base64 or url-safe base64 token: ASCII letters, digits and `+ / - _`,
 # `=` padding at the end, no whitespace and nothing else. A redaction inside
 # one would hand the provider a blob it can no longer verify or decrypt.
@@ -536,12 +550,18 @@ def same(left: object, right: object) -> bool:
 
 
 def _is_call(kind: str) -> bool:
-    return kind == _CALL_TYPE or kind.endswith(_CALL_SUFFIXES)
+    return kind in _CALL_TYPES or kind.endswith(_CALL_SUFFIXES)
 
 
-def _opaque(kind: object, name: object, value: object) -> bool:
-    """True for one base64 token under an opaque key, in a part of type ``kind``."""
-    named = name in OPAQUE_KEYS or (type(kind) is str and OPAQUE_PARTS.get(kind) == name)
+def _opaque(kind: object, name: object, value: object, in_call: bool) -> bool:
+    """True for one base64 token under an opaque key, in a part of type ``kind``.
+
+    ``in_call`` says the key is a call's own, where only ``OPAQUE_IN_CALL`` holds.
+    """
+    if in_call:
+        named = type(kind) is str and OPAQUE_IN_CALL.get(kind) == name
+    else:
+        named = name in OPAQUE_KEYS or (type(kind) is str and OPAQUE_PARTS.get(kind) == name)
     return named and type(value) is str and _TOKEN.fullmatch(value) is not None
 
 
@@ -551,8 +571,9 @@ class Reader:
     In a reply nothing depends on a message's role: every string is the
     model's and is read, in the reply's own order, except a value under a
     ``REPLY_LABELS`` key that holds only labels, one base64 token under an
-    opaque key outside a call, and an exact echo of what the call sent at the
-    top. A mapping key that is not a label is read too, and a rewrite renames
+    opaque key (in model output, or as a ``program`` call's ``fingerprint``),
+    and an exact echo of what the call sent at the top. A mapping key that is
+    not a label is read too, and a rewrite renames
     it. Every string of a call is tool-call text, its ``arguments`` or
     ``input`` checked whole when a string or a mapping (decoded, and rewritten
     in their form), except what the call returned, under a ``RESULT_KEYS`` key
@@ -614,7 +635,7 @@ class Reader:
                 self._key(container, name, mode, at)
             if self.reply and name in REPLY_LABELS and labels_only(value):
                 continue
-            if self.reply and mode == _TEXT and _opaque(kind, name, value):
+            if self.reply and mode != _INSIDE and _opaque(kind, name, value, mode == _CALL):
                 continue
             if mode == _TEXT:
                 inner = _CALL if self.reply and name in _CALL_FIELDS else _TEXT

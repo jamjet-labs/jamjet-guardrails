@@ -15,7 +15,8 @@ a ``tool_use`` or server tool block, whatever the reply's role, takes the
 not read. Not read either: one base64 token under ``signature``,
 ``encrypted_content`` or ``encrypted_index``, or as the ``data`` of a
 ``redacted_thinking`` block, which the provider signs or encrypts and the
-caller must send back unchanged.
+caller must send back unchanged. That holds in model output and in what a
+tool returned; in a tool's input those keys are read like any other.
 """
 
 from __future__ import annotations

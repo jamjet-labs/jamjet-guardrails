@@ -921,23 +921,33 @@ class Guard:
         runs the output list, with origin ``model``. A call's text runs the
         ``tool_call`` list: every string under chat ``tool_calls`` and
         ``function_call``, and in an item or block whose type is ``tool_use``
-        or ends in ``_call``, ``_tool_use`` or ``_approval_request``
-        (``function_call``, ``shell_call``, ``computer_call``,
-        ``apply_patch_call``, ``mcp_approval_request``, a server tool),
-        whatever key it sits under and whatever its type, with ``arguments``
-        and ``input`` decoded as ``check_tool_call`` decodes them. What a
-        call returned runs the output list: strings under the call's own
-        ``output``, ``outputs``, ``result``, ``results``, ``error``, ``logs``
-        or ``content`` key. One record, in which each item's ``field`` is the
-        path of its string in the reply, such as
-        ``choices[1].message.content``. NOT read: the value under
+        or ``program``, or ends in ``_call``, ``_tool_use`` or
+        ``_approval_request`` (``function_call``, ``shell_call``,
+        ``computer_call``, ``apply_patch_call``, ``mcp_approval_request``, a
+        ``program`` and its code, a server tool), whatever key it sits under
+        and whatever its type, with ``arguments`` and ``input`` decoded as
+        ``check_tool_call`` decodes them. What a call returned runs the
+        output list: strings under the call's own ``output``, ``outputs``,
+        ``result``, ``results``, ``error``, ``logs`` or ``content`` key. The
+        ``default`` and ``strict`` policies have no ``pii`` in their
+        ``tool_call`` lists, so they do not redact an email address or a
+        phone number in a tool call's arguments, a shell command or a search
+        query. A policy that puts ``pii`` in ``tool_call`` refuses such a
+        call, unless its ``on_redact`` rewrites tool calls. One record, in
+        which each item's ``field`` is the path of its string in the reply,
+        such as ``choices[1].message.content``. NOT read: the value under
         ``encrypted_content``, ``signature`` or ``encrypted_index``, and
         ``data`` in a ``redacted_thinking`` block, while it is one base64
         token (ASCII letters, digits, ``+ / - _`` and ``=`` padding). The
         provider signs or encrypts these and the caller must send them back
         unchanged; the caller's program neither displays nor runs them.
-        Anything else under those keys is read, and inside a call they are
-        read like any other key. A value under a label key (ids, ``object``,
+        Anything else under those keys is read. Under a call's result keys
+        they are left unread as anywhere else in a result; in what the call
+        asks for they are read like any other key. One value of a call is
+        left unread, by the same token rule: a ``program`` item's own
+        ``fingerprint``, which the provider wants back unchanged. A
+        redaction in a call blocks the reply, so reading a token there would
+        lose the call. A value under a label key (ids, ``object``,
         ``type``, ``role``, ``status``, ``call_id``, ``name``, timestamps, the
         model name, ``system_fingerprint``, ``service_tier``, ``usage``,
         finish and stop reasons, ``index`` and the rest of ``REPLY_LABELS``)
@@ -961,11 +971,18 @@ class Guard:
         streams come in 0.7.0.
 
         The async client gives coroutine functions that await the async twins
-        and the SDK. On the event loop the call is bound, what it sends is
-        dumped and copied, and the reply is copied and its strings located,
-        each in time linear in the size of what it handles. Every check, the
-        write-back of a redaction and the rebuild of the reply run in a
-        worker thread. No SDK is imported: the client is read by duck typing.
+        and the SDK. On the event loop, each in time linear in the size of
+        what it handles: before the request, the call is bound, what it
+        sends is dumped and copied, the strings of ``extra_body`` are
+        located, and after the check the checked copies are put in the
+        call's arguments and the checked strings of ``extra_body`` written
+        back into its copy; after the request, the body that was sent is
+        copied again, the reply is dumped and copied, its top-level fields
+        are compared with what was sent, its strings are located, and it is
+        searched for logprobs and audio. In a worker thread: every check,
+        both ways, with the walk of the messages and their rewriting; the
+        write-back of a redaction into the reply; and the rebuild of the
+        reply. No SDK is imported: the client is read by duck typing.
         """
         from jamjet_guardrails.integrations import _openai
 
@@ -1000,10 +1017,16 @@ class Guard:
         whatever its shape or ``role``; every string of a ``tool_use``,
         ``server_tool_use`` or ``mcp_tool_use`` block takes the ``tool_call``
         list, and a tool result block the output list; ``thinking`` is read
-        like any other text. NOT read while it is one base64 token, for the
-        reason given there: a ``signature``, the ``data`` of a
-        ``redacted_thinking`` block, ``encrypted_content`` and
-        ``encrypted_index``. The one label rule decides what else is left
+        like any other text. As there, the ``default`` and ``strict``
+        policies have no ``pii`` in their ``tool_call`` lists, so they do not
+        redact an email address or a phone number in a tool's input or a
+        search query; a policy that puts ``pii`` in ``tool_call`` refuses
+        such a call, unless its ``on_redact`` rewrites tool calls. NOT read
+        while it is one base64 token, for the reason given there: a
+        ``signature``, the ``data`` of a ``redacted_thinking`` block,
+        ``encrypted_content`` and ``encrypted_index``, in model output and
+        in what a tool returned; in a tool's input they are read like any
+        other key. The one label rule decides what else is left
         unread. A redacted ``thinking`` block keeps its old ``signature``,
         which then no longer matches. Streams, refusals, echoes, the record
         and the async client behave as in ``Guard.openai``.

@@ -14,11 +14,12 @@ data) are not read, as in ``check_messages``. Every parameter not named as
 checked is sent unread.
 
 Out: every string of the reply is read by ``_proxy.Reader``, the same way for
-every API, whatever its shape and whatever a part's role says. A call's text
-takes the ``tool_call`` list, and what the call returned the output list. Not
-read: one base64 token under ``encrypted_content``, ``signature`` or
-``encrypted_index``, which the provider signs or encrypts and the caller must
-send back unchanged.
+every API, whatever its shape and whatever a part's role says. A call's text,
+a Responses ``program`` item's code included, takes the ``tool_call`` list,
+and what the call returned the output list. Not read: one base64 token under
+``encrypted_content``, ``signature`` or ``encrypted_index`` in model output,
+what a call returned included, and as a ``program`` item's ``fingerprint``,
+which the provider signs or encrypts and the caller must send back unchanged.
 
 A reply field this call sent, echoed back with exactly the value it sent, is
 the caller's own and is not read. An echo the call did not send, or one that

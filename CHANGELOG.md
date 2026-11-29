@@ -99,16 +99,25 @@ a number that changes quietly is a number nobody can rely on.
   whatever fields a provider or gateway adds and whatever a part's role says.
   Text runs the output list. Every string of a call (chat tool calls,
   `function_call`, `shell_call`, `computer_call`, `apply_patch_call`,
-  `mcp_approval_request`, `tool_use`, a server tool), under any key and of any
-  type, runs the `tool_call` list, and what a call returned (its own `output`,
-  `outputs`, `result`, `results`, `error`, `logs` or `content`), a server
-  tool's results included, runs the output list. One record each way; in the
-  reply's record each item's `field` is its path in the reply, such as
-  `choices[1].message.content`. Four values are not read, because the
-  provider signs or encrypts them and the caller must send them back
-  unchanged: `encrypted_content`, `signature`, `encrypted_index`, and `data`
-  in a `redacted_thinking` block, each while it is one base64 token and
-  outside a call. Anything else under those keys is read. A value under a
+  `mcp_approval_request`, `tool_use`, a Responses `program` and its code, a
+  server tool), under any key and of any type, runs the `tool_call` list, and
+  what a call returned (its own `output`, `outputs`, `result`, `results`,
+  `error`, `logs` or `content`), a server tool's results included, runs the
+  output list. The `default` and `strict` policies have no `pii` in their
+  `tool_call` lists, so they do not redact an email address or a phone number
+  in a tool call's arguments, a shell command or a search query; a policy
+  that puts `pii` in `tool_call` refuses such a call, unless its `on_redact`
+  rewrites tool calls. One record each way; in the reply's record each item's
+  `field` is its path in the reply, such as `choices[1].message.content`.
+  Four values are not read, because the provider signs or encrypts them and
+  the caller must send them back unchanged: `encrypted_content`, `signature`,
+  `encrypted_index`, and `data` in a `redacted_thinking` block, each while it
+  is one base64 token. Anything else under those keys is read. Under a call's
+  result keys they are left unread as anywhere else in a result; in what the
+  call asks for they are read like any other key. One value of a call is left
+  unread, by the same token rule: a `program` item's `fingerprint`, which the
+  provider wants back unchanged, because a redaction in a call blocks the
+  reply. A value under a
   label key (ids, type names, roles, statuses, timestamps, the model name, the
   fingerprint, the service tier, token counts, finish and stop reasons, choice
   index) is left unread only while it holds labels (letters, digits, `_`, `.`

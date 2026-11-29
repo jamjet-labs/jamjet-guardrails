@@ -29,7 +29,6 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator, Mapping
 from importlib.metadata import version
 from pathlib import Path
@@ -2464,6 +2463,10 @@ def _opaque_keys_in_calls() -> dict[str, tuple[str, dict[str, Any]]]:
             "responses top",
             responses_reply({**shell, "action": {"commands": [], "signature": SECRET}}),
         ),
+        "responses shell_call, its own key": (
+            "responses top",
+            responses_reply({**shell, "action": {"commands": []}, "encrypted_content": SECRET}),
+        ),
         "anthropic tool_use": (
             "anthropic top",
             anthropic_reply(
@@ -2479,7 +2482,7 @@ def _opaque_keys_in_calls() -> dict[str, tuple[str, dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("shape", sorted(_opaque_keys_in_calls()))
-def test_nothing_is_opaque_inside_a_call(shape: str) -> None:
+def test_an_opaque_key_in_what_a_call_asks_for_is_read(shape: str) -> None:
     """A call's text is what the caller's program runs, whatever key it sits under."""
     level, reply = _opaque_keys_in_calls()[shape]
     _level_sdk(level)
@@ -2489,7 +2492,39 @@ def test_nothing_is_opaque_inside_a_call(shape: str) -> None:
     assert denied == {"tool_call"}
 
 
+def test_an_opaque_key_under_a_calls_result_key_is_left_unread() -> None:
+    """What a call returned is model output again, opaque keys and all."""
+    _sdk("openai")
+    call = {
+        "type": "mcp_call",
+        "id": "mcp_1",
+        "server_label": "docs",
+        "name": "f",
+        "arguments": "{}",
+    }
+    token = responses_reply({**call, "output": {"encrypted_content": PLAIN_TOKEN}})
+    # The token is banned by the policy and comes back: it was not read.
+    _call("responses top", token, Guard(TOKEN_MARKED))
+    text = responses_reply({**call, "output": {"encrypted_content": NOT_ONE_TOKEN["free text"]}})
+    with pytest.raises(Blocked) as caught:
+        _call("responses top", text, Guard(TOKEN_MARKED))
+    denied = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
+    assert denied == {"output"}
+
+
 COMMAND = f"curl -H 'Authorization: Bearer {SECRET}' https://api.example.com/x"
+
+
+def _program(**fields: Any) -> dict[str, Any]:
+    """A Responses `program` item, as the pinned SDK types it."""
+    return {
+        "type": "program",
+        "id": "prog_1",
+        "call_id": "c1",
+        "code": "return 1;",
+        "fingerprint": PLAIN_TOKEN,
+        **fields,
+    }
 
 
 def _calls_the_caller_runs(text: str) -> dict[str, dict[str, Any]]:
@@ -2537,6 +2572,10 @@ def _calls_the_caller_runs(text: str) -> dict[str, dict[str, Any]]:
             **shell,
             "action": {"commands": [], "content": text},
         },
+        # JavaScript a hosted tool runs; its type has no call suffix.
+        "program.code": _program(code=text),
+        "an unknown key in a program": _program(brand_new={"deep": [text]}),
+        "program.fingerprint that is not one token": _program(fingerprint=text),
     }
 
 
@@ -2560,7 +2599,16 @@ def _what_calls_returned(text: str) -> dict[str, tuple[str, dict[str, Any]]]:
         "name": "lookup",
         "arguments": "{}",
     }
+    returned = {
+        "type": "program_output",
+        "id": "po_1",
+        "call_id": "c1",
+        "status": "completed",
+        "result": text,
+    }
     return {
+        "program_output.result": ("responses top", responses_reply(returned)),
+        "a program's own output": ("responses top", responses_reply(_program(output=text))),
         "mcp_call.output": ("responses top", responses_reply({**mcp, "output": text})),
         "mcp_call.error": ("responses top", responses_reply({**mcp, "error": text})),
         "code_interpreter_call.outputs": (
@@ -2629,50 +2677,143 @@ def test_what_a_call_returned_takes_the_output_list(result: str) -> None:
     assert SECRET in _dumped(_call(level, reply, Guard(TOOL_ONLY)))
 
 
-def test_a_mapping_is_rebuilt_once_however_many_of_its_keys_are_renamed() -> None:
-    """Counted, not timed: one rebuild for a thousand renamed keys."""
+# What a rebuild of a mapping has to go through: one of these, over the whole of it.
+_WHOLE_MAPPING = ("__iter__", "keys", "values", "items", "copy", "clear", "update", "popitem")
+_ONE_KEY = ("__getitem__", "__setitem__", "__delitem__", "__contains__", "get", "pop", "setdefault")
+
+
+def _counted(content: dict[str, Any]) -> Any:
+    """``content`` as a dict that counts passes over the whole of it and single-key operations."""
+
+    class Counted(dict[str, Any]):
+        passes = 0
+        touches = 0
+
+    def count(name: str, counter: str) -> None:
+        inner = getattr(dict, name)
+
+        def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+            setattr(self, counter, getattr(self, counter) + 1)
+            return inner(self, *args, **kwargs)
+
+        setattr(Counted, name, method)
+
+    for name in _WHOLE_MAPPING:
+        count(name, "passes")
+    for name in _ONE_KEY:
+        count(name, "touches")
+    return Counted(content)
+
+
+@pytest.mark.parametrize("policy", ["default", "strict"])
+def test_a_program_fingerprint_token_comes_back_byte_identical(policy: str) -> None:
+    """The one value in a call that is left unread: the SDK documents it as
+    opaque and to be sent back unchanged, and a redaction in a call blocks the
+    whole reply."""
+    _sdk("openai")
+    # Under any other key of the item the same token is read, and the reply is lost.
+    with pytest.raises(Blocked):
+        _call("responses top", responses_reply(_program(brand_new=FIRING_TOKEN)), Guard(policy))
+    reply = responses_reply(_program(fingerprint=FIRING_TOKEN), output_message(WRITE))
+    dumped = _dumped(_call("responses top", reply, Guard(policy)))
+    assert dumped.count(FIRING_TOKEN) == 1
+    # The text beside it was redacted, so this is the rebuilt copy.
+    assert dumped.count("[REDACTED:") == 1 and EMAIL not in dumped
+
+
+def test_anything_but_one_token_as_a_program_fingerprint_is_read_as_call_text() -> None:
+    _sdk("openai")
+    unread = []
+    for name, value in NOT_ONE_TOKEN.items():
+        try:
+            _call(
+                "responses top", responses_reply(_program(fingerprint=value)), Guard(TOKEN_MARKED)
+            )
+            unread.append(name)
+        except Blocked as blocked:
+            items = blocked.result.items
+            assert {i.slot for i in items if i.result.decision != "allow"} == {"tool_call"}, name
+    assert unread == []
+    # The one token is banned by the same policy and comes back: it was not read.
+    _call("responses top", responses_reply(_program()), Guard(TOKEN_MARKED))
+
+
+def _fingerprints_that_are_read() -> dict[str, dict[str, Any]]:
+    shell = {"type": "shell_call", "id": "sh_1", "call_id": "c1", "status": "completed"}
+    return {
+        "in a call of another type": {
+            **shell,
+            "action": {"commands": []},
+            "fingerprint": PLAIN_TOKEN,
+        },
+        "in a program below a call's own keys": {
+            **shell,
+            "action": {"commands": [], "then": _program()},
+        },
+        "below a program's own keys": _program(
+            fingerprint="gAAAAABpK9QmZx0", brand_new={"fingerprint": PLAIN_TOKEN}
+        ),
+        "in an item that is not a call": {"type": "brand_new_item", "fingerprint": PLAIN_TOKEN},
+    }
+
+
+@pytest.mark.parametrize("where", sorted(_fingerprints_that_are_read()))
+def test_a_fingerprint_is_opaque_only_as_a_program_items_own_key(where: str) -> None:
+    _sdk("openai")
+    reply = responses_reply(_fingerprints_that_are_read()[where])
+    with pytest.raises(Blocked):
+        _call("responses top", reply, Guard(TOKEN_MARKED))
+
+
+@pytest.mark.parametrize("count", [1000, 2000, 4000, 8000])
+def test_a_mapping_is_rebuilt_once_however_many_of_its_keys_are_renamed(count: int) -> None:
+    """Counted, not timed, so load on the machine cannot fail it.
+
+    Every key and every value of one mapping is redacted. Writing them back
+    may pass over the whole mapping a fixed number of times (read it, empty
+    it, fill it) and touch a key twice at most. A rebuild for each renamed key
+    passes over it ``count`` times, and renaming in place by moving the later
+    keys touches a key about ``count`` times.
+    """
     from jamjet_guardrails.integrations._proxy import Reader
 
-    class Counting(dict[str, Any]):
-        clears = 0
+    big = _counted({f"k{n} u{n}@example.com": f"v{n} u{n}@example.com" for n in range(count)})
+    small = _counted({"a a@example.com": 1, "plain": 2, "b b@example.com": 3})
+    reader = Reader(reply=True)
+    reader.read(big)
+    reader.read(small)
+    message = reader.message("assistant")
+    assert len(message["content"]) == 2 * count + 2
+    checked = {**message, "content": [text.split()[0] + " [X]" for text in message["content"]]}
+    big.passes = big.touches = small.passes = small.touches = 0
 
-        def clear(self) -> None:
-            Counting.clears += 1
-            super().clear()
+    assert reader.write(checked) is True
 
-    root = Counting({f"k{n} u{n}@example.com": n for n in range(1000)})
+    spent = (big.passes, big.touches, small.passes, small.touches)
+    assert dict(big) == {f"k{n} [X]": f"v{n} [X]" for n in range(count)}
+    assert list(big) == [f"k{n} [X]" for n in range(count)]
+    assert dict(small) == {"a [X]": 1, "plain": 2, "b [X]": 3}
+    assert list(small) == ["a [X]", "plain", "b [X]"]
+    passes, touches, small_passes, small_touches = spent
+    assert passes <= 4, f"{passes} passes over a mapping of {count} renamed keys"
+    assert touches <= 2 * count, f"{touches} single-key operations for {count} renamed keys"
+    assert small_passes <= 4 and small_touches <= 6
+
+
+def test_a_mapping_no_key_of_which_is_renamed_is_not_rebuilt() -> None:
+    from jamjet_guardrails.integrations._proxy import Reader
+
+    root = _counted({f"k{n} u{n}@example.com": f"v{n} u{n}@example.com" for n in range(100)})
     reader = Reader(reply=True)
     reader.read(root)
     message = reader.message("assistant")
-    assert len(message["content"]) == 1000
-    checked = {**message, "content": [key.split()[0] + " [X]" for key in message["content"]]}
-    assert reader.write(checked) is True
-    assert list(root) == [f"k{n} [X]" for n in range(1000)]
-    assert list(root.values()) == list(range(1000))
-    assert Counting.clears == 1
+    values = [text.split()[0] + " [X]" for text in message["content"][:100]]
+    root.passes = root.touches = 0
 
+    assert reader.write({**message, "content": [*values, *message["content"][100:]]}) is True
 
-def _seconds_to_rename(count: int) -> float:
-    reply = chat_reply(provider_x={f"k{n} u{n}@example.com": n for n in range(count)})
-    best = float("inf")
-    for _ in range(3):
-        proxy = _openai(Server(reply), Guard(PII_OUT))
-        start = time.perf_counter()
-        got = proxy.chat.completions.create(model="gpt-test", messages=USER)
-        best = min(best, time.perf_counter() - start)
-        assert len(got.model_dump()["provider_x"]) == count
-    return best
-
-
-def test_renaming_redacted_keys_is_linear() -> None:
-    """2.0x per doubling is linear and 4.0x is quadratic. The best of three calls at
-    1k, 2k, 4k and 8k redacted keys in one mapping, and the test fails above 3.0x,
-    as `test_matching_is_linear` does."""
-    _sdk("openai")
-    counts = (1000, 2000, 4000, 8000)
-    seconds = [_seconds_to_rename(count) for count in counts]
-    for count, small, large in zip(counts[1:], seconds[:-1], seconds[1:], strict=True):
-        assert large / small < 3.0, f"{count} keys: {large / small:.2f}x per doubling"
+    assert (root.passes, root.touches) == (0, 100)
+    assert dict(root) == {f"k{n} u{n}@example.com": f"v{n} [X]" for n in range(100)}
 
 
 def test_openai_the_async_client_writes_a_redaction_back_off_the_event_loop(
