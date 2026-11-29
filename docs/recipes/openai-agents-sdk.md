@@ -355,7 +355,8 @@ from elsewhere. A message whose role the library does not know, such as
 structure: it knows roles, decodes escaped tool arguments, and reads text, tool
 outputs, file names and any key or part type it does not know. In the media
 parts it does know, it skips the media: an image or file URL, a file id, file
-data, audio data and a video URL, and also signatures and encrypted reasoning.
+data, audio data and a video URL, and also signatures and encrypted reasoning
+when each is one string.
 It reads a label such as `detail` only when the label is not a plain
 identifier. So the recipe reads each item once more, whole, the way the recipe
 before `Guard` read it: the item's JSON as one text, with origin `user`. That

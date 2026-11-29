@@ -86,12 +86,16 @@ def _dump(value: object) -> str | Refusal:
 
 
 def _shares(value: object) -> bool:
-    """True if a non-empty container is reached twice, other than around a cycle.
+    """True if a container that holds a container is reached twice, other than around a cycle.
 
     JSON cannot say that two places hold one object, and writing it out
     repeats the object at every place, which doubles at every level of a
     DAG. An empty container holds nothing to repeat, and ``()`` is one object
-    in Python wherever it appears. A cycle is left for ``_dump`` to name.
+    in Python wherever it appears. A container that holds no containers, such
+    as one list of recipients under both ``to`` and ``cc``, is written out
+    once per place it is reached from and doubles nothing, so reaching it
+    again is not sharing; the walk goes no further into it. A cycle is left
+    for ``_dump`` to name.
     """
     seen: set[int] = set()
     open_: set[int] = set()
@@ -112,7 +116,9 @@ def _shares(value: object) -> bool:
         if id(node) in open_:
             return False
         if id(node) in seen:
-            return True
+            if any(isinstance(child, (Mapping, list, tuple)) for child in children):
+                return True
+            continue
         seen.add(id(node))
         open_.add(id(node))
         pending.append((node, True))

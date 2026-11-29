@@ -373,7 +373,7 @@ def test_the_output_only_set_the_policy_reads_is_the_one_the_check_enforces() ->
     from jamjet_guardrails import policy as policy_module
     from jamjet_guardrails.detectors import url_exfiltration
 
-    assert policy_module._URL_OUTPUT_ONLY is url_exfiltration._OUTPUT_ONLY
+    assert vars(policy_module)["_URL_OUTPUT_ONLY"] is url_exfiltration._OUTPUT_ONLY
     for type_name in url_exfiltration._OUTPUT_ONLY:
         with pytest.raises(GuardrailUnavailableError, match="fires on output only"):
             url_exfiltration.UrlExfiltrationGuardrail(

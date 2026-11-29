@@ -76,11 +76,19 @@ stated in the entry it belongs to.
   `Guard.messages` read OpenAI and Anthropic message lists and Responses
   items: roles map to origins, system and developer messages are skipped
   unless `check_system=True`, media parts are skipped and listed, and a value
-  the walk cannot read faithfully is refused, which denies the call.
+  the walk cannot read faithfully is refused, which denies the call. A value
+  under `signature` or `encrypted_content` is left unread only while it is one
+  string; a dict or a list there is read. Call text in a message the model
+  wrote takes the `tool_call` list, and call-shaped text inside a result there
+  takes the `tool` input list, because a tool wrote it.
   `Guard.check_tool_call` and `Guard.tool_call` check the arguments a model
   wrote, JSON escapes undone first, and a redaction there denies the call
-  unless the policy's `on_redact` rewrites tool calls. `Guard.check_tool_result`
-  and `Guard.tool_result` check what a tool returned, with origin `tool`.
+  unless the policy's `on_redact` rewrites tool calls. Arguments given as a
+  mapping may hold one list or dict in two places while it holds no list or
+  dict of its own; one that does is refused, because JSON cannot say that two
+  places hold one object and writing it out doubles at every level.
+  `Guard.check_tool_result` and `Guard.tool_result` check what a tool
+  returned, with origin `tool`.
 - **Async twins and `Guard.wrap`.** Every checking method has an async twin
   (`ainput` for `input`) that runs the whole sync method, sink included, in a
   worker thread. `Guard.wrap(fn)` checks a function's first argument going in

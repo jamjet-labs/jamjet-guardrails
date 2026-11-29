@@ -23,7 +23,8 @@ Every key of every mapping is one of three kinds, and there is no fourth:
    and ``reasoning`` items; Anthropic ``text``, ``thinking``, ``refusal``,
    ``tool_use``, ``tool_result`` and ``document`` parts, and citations.
 2. A key on the opaque table, in two tiers. Tier one is never read: a
-   signature, encrypted content, a media payload (``data``, ``url``,
+   signature or encrypted content that is one string (a dict or a list under
+   either key is read like case 3), a media payload (``data``, ``url``,
    ``file_id``, ``file_data``, ``file_url``) directly in a media part or one of
    its holders (``source``, ``image_url``, ``input_audio``, ``audio``,
    ``file``, ``video_url``), the string ``image_url`` of an ``input_image``,
@@ -38,7 +39,8 @@ Every key of every mapping is one of three kinds, and there is no fourth:
 
 Call text (the arguments, input and name of a tool call) runs in the
 ``tool_call`` slot only in a message the model wrote: an assistant message or
-a role-less call item. Anywhere else it runs in the input slot, with the origin
+a role-less call item, and not inside a result there, whose text a tool wrote.
+Anywhere else it runs in the input slot, with the origin
 its position has, so text a user wrote does not get the tool-call lists by
 looking like a call.
 
@@ -81,7 +83,9 @@ Note = tuple[int | None, int | None, str | None, str, str | None]
 # tests/test_guard_messages.py pins them all exactly.
 
 # Tier one: never read as text.
-#: Keys whose value is never text, wherever they sit.
+#: Keys whose value, when it is one string, is never text, wherever they sit. A
+#: signature or encrypted reasoning is one string; a dict or a list under one of
+#: these keys is not that, and is read like any other value.
 OPAQUE_KEYS = frozenset({"signature", "encrypted_content"})
 #: Media payload keys: never text directly in a media holder.
 MEDIA_KEYS = frozenset({"data", "url", "file_id", "file_data", "file_url"})
@@ -448,7 +452,8 @@ class _Ctx(NamedTuple):
     # where a tool_use or tool_result part is refused.
     inside: str | None
     # In a message the model wrote (assistant, or a role-less call item):
-    # call text runs in the tool_call slot. Anywhere else, in the input slot.
+    # call text runs in the tool_call slot. Anywhere else, in the input slot,
+    # and inside a result, whose text a tool wrote, wherever the result sits.
     by_model: bool
     # In an assistant message or a reasoning item, where encrypted thinking
     # (`OPAQUE_PARTS`) is opaque.
@@ -631,7 +636,9 @@ class _Walker:
             self._holders(part, where, value, ctx, kind)
             claimed, media = _HOLDERS, True
         elif kind == "tool_result":
-            inner = ctx._replace(origin="tool", inside=kind)
+            # What a tool returned is the tool's text, even in an assistant
+            # message: call-shaped text inside it is not the model's own call.
+            inner = ctx._replace(origin="tool", inside=kind, by_model=False)
             content = _join(where, "content")
             self._text_or_parts(part, content, value, "content", inner, "tool_result content")
             claimed = frozenset({"content"})
@@ -656,7 +663,7 @@ class _Walker:
             claimed = frozenset({"source", "title", "context"})
         elif kind is not None:
             if kind.endswith(_RESULT_SUFFIXES):
-                ctx = ctx._replace(origin="tool")
+                ctx = ctx._replace(origin="tool", by_model=False)
             if kind.endswith(_CALL_SUFFIXES):
                 ctx = ctx._replace(call=True)
         self._citations(part, where, value, ctx)
@@ -798,7 +805,7 @@ class _Walker:
                 continue
             at = _step(where, key, ordinal)
             if type(key) is str:
-                if key in OPAQUE_KEYS or (media and key in MEDIA_KEYS):
+                if (key in OPAQUE_KEYS and type(value) is str) or (media and key in MEDIA_KEYS):
                     continue
                 if not is_identifier(key):
                     self._text(part, f"{at}(key)", holder, key, ctx, "key")
