@@ -919,20 +919,34 @@ def test_agents_a_large_encoded_payload_is_quick(
     agents: ModuleType, recipe: ModuleType, where: str
 ) -> None:
     """2 MB of base64 in one token is blanked, so no check scans it. Read as
-    text it takes the checks seconds."""
+    text it takes the checks about a second.
+
+    What was read is the assertion: the whole-item record's `saw` is the hash
+    of the item with its token blanked, written out by hand here, not with
+    the recipe's own `blanked`. A clock alone could not fail, because without
+    the blanking the checks take about 0.9 s on this input, under the bound
+    this test used to hold them to; it stays only as a generous backstop.
+    """
     import base64
     import time
+
+    from jamjet_guardrails import saw
 
     blob = base64.b64encode(bytes(range(256)) * 6000).decode()
     assert len(blob) > 2_000_000
     if where == "image_url":
         part = {"type": "input_image", "image_url": f"data:image/png;base64,{blob}"}
+        read = {"type": "input_image", "image_url": "data:image/png;base64,"}
     else:
         part = {"type": "input_file", "file_data": blob, "filename": "a.pdf"}
+        read = {"type": "input_file", "file_data": "", "filename": "a.pdf"}
     started = time.perf_counter()
     output = _input_guardrail_output(agents, recipe, _user(part))
-    assert time.perf_counter() - started < 1.0
+    elapsed = time.perf_counter() - started
     assert output.tripwire_triggered is False
+    (whole,) = _user(read)
+    assert output.output_info[-1]["checks"][0]["saw"] == saw(json.dumps(whole, ensure_ascii=False))
+    assert elapsed < 30.0
 
 
 def test_agents_input_guardrail_refuses_a_role_the_library_does_not_know(

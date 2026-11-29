@@ -371,16 +371,17 @@ stated in the entry it belongs to.
 
   **No result changes.** The old code and the new were run from their two trees,
   in separate processes, over the 1,733 corpus rows and 20,000 generated
-  strings, each through 43 calls: each of the ten registered checks alone as
-  retrieved content and as output, five of them set to redact as well,
+  strings, each through all of these calls: each of the ten registered checks
+  alone as retrieved content and as output, five of them set to redact as well,
   `template-integrity` with `exempt_code_fences` both reporting and redacting,
   `url-exfiltration` once more as a tool result, and the `default` and `strict`
   policies as a user message, as retrieved content, as output and as a tool
   call. The decision, every finding with its type and span, and the rewritten
   text were equal on all 21,733. The generated strings are built from the corpus
-  rows that fire, so 57.5% of them are denied or redacted by some check on the
-  old code and 36.4% by one of the three that changed. `benchmarks.json` and
-  `BENCHMARKS.md` are byte for byte what they were.
+  rows that fire, so on the old code a third or more of them are denied or
+  redacted by one of the three checks that changed, and at least a tenth by
+  each of the three. `benchmarks.json` and `BENCHMARKS.md` are byte for byte
+  what they were.
 
   `tests/test_linear_time.py` keeps each replaced scan as an oracle and holds
   the new one to it, holds complete verdicts equal with the oracles put back,

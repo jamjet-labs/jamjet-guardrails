@@ -177,11 +177,11 @@ def test_a_rerun_of_our_rows_has_its_own_date_and_matches_the_earlier_decisions(
 
     data = _measurements()
     results = (BENCH / "RESULTS.md").read_text(encoding="utf-8")
-    if "rerun" not in data:
-        # A full run of `run.py` writes one date for every row, and no rerun record.
-        assert f"Measured on **{data['measured']}**" in results
-        assert "run again on" not in results
-        return
+    # Required, not optional: a page that silently lost its rerun record would
+    # date our two rows with the four it did not re-run. A full run of `run.py`
+    # writes one date for every row and no rerun record; whoever commits one
+    # changes this test with it.
+    assert "rerun" in data, "measurements.json has no rerun record for our two rows"
     rerun = data["rerun"]
     assert rerun["tools"] == ["jamjet-guardrails", "naive-cf-cc"]
     assert rerun["earlier"] == data["measured"] and rerun["measured"] > data["measured"]

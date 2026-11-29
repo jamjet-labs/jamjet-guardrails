@@ -1359,12 +1359,68 @@ def test_a_classifier_verdict_is_what_the_section_says() -> None:
             revision="abc123",
         )
         result = GuardrailChain([broken]).run("x", Context(direction="input", origin="user"))
+        assert result.decision == "deny"
         (written,) = result.verdicts
         assert written.decision == "deny" and written.error is not None
         assert written.findings == () and written.content is None
         assert written.provenance == Provenance(
             kind="classifier", detector="broken", version="0.0.2"
         )
+
+
+def test_the_changelog_says_what_the_classifier_and_record_sections_say() -> None:
+    """The CHANGELOG states the classifier and record contract a second time, and
+    each of its sentences is held to the behaviour beside it."""
+    from jamjet_guardrails import ClassifierGuardrail, Guard, GuardrailChain
+
+    context = Context(direction="input", origin="user")
+
+    def build_one(score: Any) -> Any:
+        return ClassifierGuardrail(
+            name="scored",
+            version="0.0.1",
+            score=score,
+            finding_type="X",
+            threshold=0.5,
+            model="example/model",
+            revision="abc123",
+        )
+
+    returned = build_one(lambda text: 0.9).check("x", context)
+    assert (returned.provenance.model, returned.provenance.threshold) == ("example/model", 0.5)
+    written = GuardrailChain([build_one(lambda text: 1)]).run("x", context)
+    assert written.decision == "deny"
+    (verdict,) = written.verdicts
+    assert verdict.findings == ()
+    assert (verdict.provenance.model, verdict.provenance.revision) == (None, None)
+    assert verdict.provenance.threshold is None
+
+    records: list[dict[str, Any]] = []
+    guard = Guard(on_result=records.append)
+    guard.check("hello")
+    with pytest.raises(TypeError):
+        guard.check(123)  # type: ignore[arg-type]
+    assert len(records) == 1
+
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    for sentence in (
+        "records the model, the revision and the threshold applied on the verdicts it returns.",
+        (
+            "A score that is not a float in `[0, 1]` is a deny the chain writes, with no finding "
+            "and none of those three recorded."
+        ),
+        (
+            "hands the sink `GuardResult.to_dict()` once per call that returns or raises "
+            "`Blocked`, before `Blocked` is raised"
+        ),
+        (
+            "A call refused before anything is checked, with `TypeError` or `ValueError`, writes "
+            "no record."
+        ),
+    ):
+        assert sentence in changelog, sentence
+    section = " ".join(_section(CLASSIFIER).split())
+    assert "The tables below say what a verdict the check itself returns carries." in section
 
 
 def test_every_call_name_the_reveal_verb_bullet_lists_is_denied_and_log_is_not() -> None:
