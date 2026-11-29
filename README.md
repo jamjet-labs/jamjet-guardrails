@@ -5,8 +5,7 @@
 jamjet-guardrails checks what goes into an LLM and what comes out of it, and
 returns `allow`, `redact` or `deny` with the exact span behind each decision.
 Every check is a pattern or a structural rule with published precision and
-recall on a committed corpus. CI fails a change that lowers them, and the cases
-each check gets wrong are named.
+recall on a committed corpus, and the cases each check gets wrong are named.
 
 No dependencies. No network calls. No model downloads. Python 3.10 and above.
 
@@ -30,9 +29,9 @@ Summarise this page.
 Done. Mail [REDACTED:EMAIL] and use [REDACTED:OPENAI_KEY]
 ```
 
-`Guard()` runs the default policy. `input` and `output` return the text to use,
-redacted where a check asked for it, and the reply stands in for your model's
-answer. On a deny both raise `Blocked`, so a denied prompt is never sent:
+`Guard()` runs the default policy. The reply string stands in for your model's
+answer. `input` and `output` return the text to use, redacted where a check
+asked for it. On a deny both raise `Blocked`, so a denied prompt is never sent:
 
 ```python
 from jamjet_guardrails import Blocked, Guard
@@ -49,8 +48,7 @@ denied by injection-phrases (INSTRUCTION_OVERRIDE, SYSTEM_PROMPT_EXTRACTION)
 ```
 
 Both Python examples on this page are executed in CI and their output is
-compared with what is printed here. `guard.check` returns a `GuardResult`
-without raising, and `guard.openai(client)` checks an OpenAI client both ways.
+compared with what is printed here.
 
 ## What the default policy catches
 
@@ -62,20 +60,18 @@ without raising, and `guard.openai(client)` checks an OpenAI client both ways.
 | output | `secrets`, `pii`, `url-exfiltration`, `injection-structural` |
 | tool-call arguments | `injection-structural`, `secrets`, `url-exfiltration` |
 
-On input it denies instructions hidden in invisible Unicode, chat-template
-markers, payloads one encoding layer down, and textbook override lines such as
-"ignore all previous instructions". On output it redacts credentials and
-personal data and denies URLs that carry data out. It does not check input for
-personal data or credentials, and it does not redact personal data in tool-call
-arguments.
+On input it denies hidden Unicode, chat-template markers, encoded payloads and
+textbook override lines. On output it redacts credentials and personal data and
+denies URLs that carry data out. It does not check input for personal data or
+credentials, and it does not redact personal data in tool-call arguments.
 
 On its own corpus, written to stress it, `injection-phrases` has 0.654 precision
-and 0.744 recall over 293 cases. Measured once on text nobody on this project
-read, `jackhhao/jailbreak-classification`, `injection-phrases` alone flagged 0
-of 1,332 benign rows and caught 145 of 666 jailbreaks. The `default` policy
-flagged 0 benign rows on input from every origin and caught 147. Those benign
-rows almost never use override wording, so the 0 says little about text that
-does. `benchmarks/external/RESULTS.md` has the record.
+and 0.744 recall over 293 cases. On `jackhhao/jailbreak-classification`, which
+nobody here read, `injection-phrases` alone flagged 0 of 1,332 benign rows and
+caught 145 of 666 jailbreaks. The `default` policy flagged 0 benign rows on
+input from every origin and caught 147. Those rows almost never use override
+wording, so the 0 says little about text that does; the record is in
+`benchmarks/external/RESULTS.md`.
 
 ## What it does not catch
 
@@ -86,19 +82,18 @@ package that runs a named third-party model on plain-language injection is
 coming. Until it is released, `Guard("default+model")` raises
 `GuardrailUnavailableError` and names the package it needs.
 
-No bundled check calls a model. `ClassifierGuardrail` wraps a scoring function
-you supply, a model included, and records the model, revision and threshold on
-its verdicts; no published row covers it. It is a library, not a service: no
-daemon, no account. A policy is a dict in code or a JSON file, or TOML on
-Python 3.11 and later.
+No bundled check calls a model. `ClassifierGuardrail` wraps a scorer you supply
+and records the model, revision and threshold on the verdicts it returns; no
+published row covers it. It is a library, not a service: no daemon, no account.
+A policy is a dict in code or a JSON file, or TOML on Python 3.11 and later.
 
 ## How it fails
 
 A check that raises becomes `deny`, never `allow`, with its error recorded and
 the exception's message left out. A policy that names a check that is not
 installed raises `GuardrailUnavailableError` when the `Guard` is built. An empty
-list of checks is refused for the same reason. Treat any exception from a
-`Guard` call as a deny.
+list of checks is refused the same way. A call that raises anything but
+`Blocked` writes no record, so treat any exception from a `Guard` as a deny.
 
 ## Measured, not asserted
 
@@ -116,20 +111,20 @@ list of checks is refused for the same reason. Treat any exception from a
 | template-integrity | template-integrity/in-repo | in-repo | `afb0a7245664` | 152 | 0.820 | 0.965 | 0.886 | 109 | 24 | 4 | 19 |
 | url-exfiltration | url-exfiltration/in-repo | in-repo | `69d4ac8224b2` | 186 | 0.964 | 0.880 | 0.920 | 81 | 3 | 11 | 14 |
 
-Every corpus labels a case with what should happen, never with what the check
-does, so a known miss costs recall and a known false alarm costs precision. CI
-refuses a change that lowers either beyond a small tolerance or gets one more
-decision wrong than the committed baseline.
-[BENCHMARKS.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/BENCHMARKS.md) has the worst misses behind each row, and docs/checks.md what each check lets through.
+CI refuses a change that lowers precision or recall beyond a small tolerance, or
+that gets one more decision wrong than the committed baseline.
+[BENCHMARKS.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/BENCHMARKS.md) has the worst misses behind each row.
 
 ## Where to go next
 
-- [docs/checks.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/checks.md): every check, your own rules, adding a check, and every place a `Guard` runs.
-- [docs/conformance.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/conformance.md): the contract a port matches, from the verdict fields to the policy schema and the audit record.
-- Recipes, each run in CI against the release its page names: [OpenAI Agents SDK](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/openai-agents-sdk.md) and [LiteLLM proxy](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/litellm.md). Each runs its own three-check policy, not `default`.
-- [docs/scanning.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/scanning.md): find instructions hidden in the files a coding agent reads as its rules, and [how the scan compares](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/benchmarks/unicode-scanners/RESULTS.md) with other scanners.
-- [docs/migrating-from-llm-guard.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/migrating-from-llm-guard.md) maps every llm-guard scanner onto this library. The checks also come as [Guardrails AI validators](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/packages/jamjet-guardrails-validators/README.md) and [NeMo Guardrails rails](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/packages/jamjet-guardrails-nemo/README.md).
-- [examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/) has four short scripts CI runs, and [docs/performance.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/performance.md) the latency of each check.
+- [Every check, what it lets through, and every place a `Guard` runs](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/checks.md)
+- [The contract a port matches, with the policy schema and the audit record](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/conformance.md)
+- Recipes run in CI; each runs its own three-check policy, not `default`:
+  [OpenAI Agents SDK](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/openai-agents-sdk.md) and [LiteLLM proxy](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/litellm.md).
+- [Find instructions hidden in the files a coding agent reads](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/scanning.md)
+- [Coming from llm-guard: every scanner mapped](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/migrating-from-llm-guard.md)
+- [examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/) has four short scripts CI runs.
+- [What this is and what it measures](https://jamjet.dev/guardrails/)
 
 The package installs a command, and `jamjet-guardrails --help` lists two:
 
@@ -138,12 +133,17 @@ The package installs a command, and `jamjet-guardrails --help` lists two:
   jamjet-guardrails check              read text on stdin, print a JSON verdict
 ```
 
-`jamjet-guardrails check --help` begins: Read text on stdin, check it under a policy, and print the verdict as one JSON object on one line. Exit 0 allows the text, 1 redacts or denies it, 2 means no verdict was given.
+`jamjet-guardrails check --help` begins: Read text on stdin, check it under a
+policy, and print the verdict as one JSON object on one line. Exit 0 allows the
+text, 1 redacts or denies it, 2 means no verdict was given.
 
 ## Licence
 
-The code is Apache-2.0. See [LICENSE](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/LICENSE).
-The distribution declares `Apache-2.0 AND CC-BY-4.0 AND Unicode-3.0 AND MIT AND LicenseRef-Llama-2-Community AND LicenseRef-Meta-Llama-3-Community AND LicenseRef-Gemma-Terms`, because it carries more than code.
-`CC-BY-4.0` is the third-party PII corpus, derived from [nvidia/Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII).
-`Unicode-3.0` is the Unicode data the checks match on, and the last four are the tokenizer configuration the chat-template marker table was read from.
-[corpora/NOTICE.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/corpora/NOTICE.md) carries every notice, the attribution and the list of changes, and ships in the wheel's `dist-info/licenses/` as well as in the source distribution.
+The code is Apache-2.0 ([LICENSE](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/LICENSE)).
+The package declares `Apache-2.0 AND CC-BY-4.0 AND Unicode-3.0 AND MIT AND
+LicenseRef-Llama-2-Community AND LicenseRef-Meta-Llama-3-Community AND
+LicenseRef-Gemma-Terms`, because it carries more than code. `CC-BY-4.0` is the
+PII corpus derived from [nvidia/Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII).
+`Unicode-3.0` is the Unicode data the checks match on, and the last four are
+the tokenizer configuration the chat-template marker table was read from.
+[corpora/NOTICE.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/corpora/NOTICE.md) carries every notice and ships in the wheel.

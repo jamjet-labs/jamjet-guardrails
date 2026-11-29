@@ -583,6 +583,23 @@ def test_the_external_figures_the_readme_states_are_the_measured_ones() -> None:
     assert stated in readme, stated
     assert "`benchmarks/external/RESULTS.md`" in readme
     assert f"`{data['corpus']['name']}`" in readme
+    # The CHANGELOG states the same two measurements in its own words.
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    rows = [row["row"] for row in data["policies"]["default"].values()]
+    caught = {row["caught"] for row in rows}
+    flagged = {row["flagged_benign"] for row in rows}
+    assert len(caught) == len(flagged) == 1, (caught, flagged)
+    alone_sentence = (
+        f"`injection-phrases` alone flagged {alone['flagged_benign']} of the "
+        f"{alone['benign']:,} benign rows and caught {alone['caught']} of the "
+        f"{alone['positives']} jailbreaks"
+    )
+    policy_sentence = (
+        f"The `default` policy flagged {flagged.pop()} benign rows on input from every "
+        f"origin and caught {caught.pop()}."
+    )
+    for sentence in (alone_sentence, policy_sentence):
+        assert sentence in changelog, sentence
 
 
 def test_the_default_policy_figures_the_readme_states_are_the_measured_ones() -> None:

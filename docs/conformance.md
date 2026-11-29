@@ -2199,10 +2199,15 @@ publishes yet, so loading it raises and says what to install.
 
 ## GuardResult and the audit record
 
-Every `Guard` method answers in one shape, `GuardResult`, and `Blocked` carries
-the same one as `.result`. `GuardResult.to_dict()` is the record of the call,
-and it is what a `Guard` built with `on_result` hands the sink, once per call
-and before `Blocked` is raised. The corpora do not exercise this section.
+Every `check*` method of a `Guard` answers in one shape, `GuardResult`, and
+`Blocked.result` is the same one. `input`, `output`, `messages`, `tool_call` and
+`tool_result` return the text, messages or arguments to use, and raise `Blocked`
+carrying that result. `GuardResult.to_dict()` is the record of the call, and it
+is what a `Guard` built with `on_result` hands the sink: once per call that
+returns or raises `Blocked`, and before `Blocked` is raised. A call refused
+before anything is checked, such as text that is not a `str` (`TypeError`) or
+an unknown direction (`ValueError`), writes no record. The corpora do not
+exercise this section.
 
 ### `GuardResult`
 
@@ -2322,6 +2327,12 @@ a model of their own included, and a port that offers the same seam produces
 verdicts of this shape. The corpora do not exercise this section, and no
 published row covers a classifier.
 
+The tables below say what a verdict the check itself returns carries. A check
+that fails, because its scorer raises or returns something that is not a
+probability, returns no verdict, and the chain writes a deny in its place. That
+deny carries no finding, and its provenance holds only `kind`, `detector` and
+`version`: the model, the revision and the threshold are not recorded on it.
+
 ### Building one
 
 | Parameter | Holds |
@@ -2344,7 +2355,7 @@ published row covers a classifier.
 | `findings` | none on an allow; one on a deny |
 | `provenance` | below |
 | `saw` | the digest of the text scored |
-| `error` | set only on the deny a chain synthesises when the scorer raises or returns something that is not a probability |
+| `error` | absent; only the deny the chain writes for a failed check carries one |
 
 ### Its provenance
 
@@ -2355,7 +2366,7 @@ published row covers a classifier.
 | `version` | the check's version |
 | `model` | as given, or absent |
 | `revision` | as given, or absent |
-| `threshold` | the threshold applied to this call's origin, on an allow as much as on a deny |
+| `threshold` | the threshold applied to this call's origin, on an allow as much as on a deny the check returns |
 
 ### Its finding
 

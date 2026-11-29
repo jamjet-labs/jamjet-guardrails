@@ -13,21 +13,21 @@ a number that changes quietly is a number nobody can rely on.
 0.6.0 adds `Guard`: one object, built from a policy, that checks text going in
 to a model and coming out, conversations, tool calls and SDK clients included.
 It adds `injection-phrases`, the first check that reads instructions written in
-plain words, and the `check` command. Every check it ships is still a pattern or a structural rule.
+plain words, and the `check` command. Every check it ships is still a pattern
+or a structural rule.
 
-### Departures from the plan
+### Know this before you rely on 0.6.0
 
-Where 0.6.0 does something other than what was planned for it, the difference
-is listed here in one place, and each is also stated in the entry it belongs to.
+Five behaviours a reader could expect otherwise, in one place. Each is also
+stated in the entry it belongs to.
 
 - `Guard.openai` and `Guard.anthropic` do not pass `batches` through. A batch
   sends prompts and returns model text outside the create calls the proxy
   checks, so it is refused; use the unwrapped client for batches.
-- System and developer text has its own input list, `system`, where the plan
-  checked it with the `user` list. The named policies leave `injection-phrases`
-  out of `system`, so under them whoever writes a system message can put
-  textbook override wording in it unread by that check. A custom policy with no
-  `system` key inherits its `user` list.
+- System and developer text has its own input list, `system`. The named
+  policies leave `injection-phrases` out of `system`, so under them whoever
+  writes a system message can put textbook override wording in it unread by
+  that check. A custom policy with no `system` key inherits its `user` list.
 - Text a server tool runs, such as a web search query or code for a code
   interpreter, takes the `tool_call` list. `default` and `strict` have no `pii`
   there, so personal data in that text is not redacted.
@@ -47,12 +47,13 @@ is listed here in one place, and each is also stated in the entry it belongs to.
   a policy that would check less than it says fails in the constructor.
   `input`, `output` and `tool_result` return the text to use and raise
   `Blocked` on a deny; `check` returns the result and never raises on a
-  decision. Every method answers in one shape, `GuardResult`: the decision,
-  one item per string checked, what was skipped on purpose and what was
-  refused, and `Blocked.result` is the same one. `Guard(on_result=sink)` hands
-  the sink `GuardResult.to_dict()` once per call, before `Blocked` is raised,
-  and a sink that raises stops the text. That record carries no content. The
-  README's first example is the five-line one this makes possible.
+  decision. Every `check*` method answers in one shape, `GuardResult`: the
+  decision, one item per string checked, what was skipped on purpose and what
+  was refused, and `Blocked.result` is the same one. `Guard(on_result=sink)`
+  hands the sink `GuardResult.to_dict()` once per call that returns or raises
+  `Blocked`, before `Blocked` is raised, and a sink that raises stops the text.
+  A call refused before anything is checked, with `TypeError` or `ValueError`,
+  writes no record. That record carries no content.
 - **Policies.** `load_policy` reads a named policy (`default`, `strict` or
   `default+model`), a dict, a JSON file or, on Python 3.11 and later, a TOML
   file, and returns a frozen `Policy`. It refuses an unknown key, an unknown
@@ -85,8 +86,9 @@ is listed here in one place, and each is also stated in the entry it belongs to.
   function from text to a probability into a check of `kind` `classifier` that
   denies at or above a threshold, one number or one per origin, with the score
   as the finding's confidence and no span, and records the model, the revision
-  and the threshold applied. A score that is not a float in `[0, 1]` is a
-  deny. This package ships no classifier, and no published row covers one.
+  and the threshold applied on the verdicts it returns. A score that is not a
+  float in `[0, 1]` is a deny the chain writes, with no finding and none of
+  those three recorded. This package ships no classifier, and no published row covers one.
 - **`audit_record`, the record of one chain run as JSON-safe data.** Every
   check has the same ten keys and every finding the same three, with `None`
   where a value does not apply, and the record never holds the content. A
