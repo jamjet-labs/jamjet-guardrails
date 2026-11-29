@@ -91,7 +91,10 @@ attribute patterns rescanned to the end of the content from every ``<img`` or
 took 38 seconds and a megabyte of ``<img `` took 37, against a published 112
 ms and a sentence in `docs/performance.md` written to foreclose exactly this
 shape. Both sites are bisects now, both curves are 4.0x per 4x, and the two
-inputs take 0.22 and 0.02 seconds. `tests/test_url_exfiltration.py` holds each
+inputs took 0.22 and 0.02 seconds then. The check has since begun reading the
+parts of every URL several ways, and on 2026-11-29 a megabyte of each takes
+1.0 and 0.09 seconds under CPython 3.14.5, still at 4.0x per 4x.
+`tests/test_url_exfiltration.py` holds each
 with a budget loose enough for a loaded runner and far under what the
 quadratic form needed.
 
@@ -102,6 +105,18 @@ punctuation after a URL. The comments on `_INLINE_OPENER`, on `_SCHEME_RUN` and
 in `_trim_bare` say what each was. `tests/test_linear_time.py` holds the
 rewrites against the patterns they replaced, and `docs/performance.md` has the
 measurements and the input classes the claim is now made over.
+
+The inline link reader, `_md_inline`, is a pattern's backtracking written out
+by hand: it tries what the pattern tried, in the order the pattern tried it,
+and stops where the pattern stopped. An atomic group or a possessive quantifier
+would have said most of it inside the pattern, and `re` has those from Python
+3.11 while this package supports 3.10. The pattern itself is kept in the
+comment on `_INLINE_OPENER` and, compiled, in `tests/test_linear_time.py`,
+where it is the oracle `_md_inline` is compared against.
+
+**And a third time, found in review of the second.** Many openers on one line
+all reach the same `>` or `)`, and the whitespace after that closer was read
+once for each of them. `_Occurrences.after_whitespace` reads it once.
 """
 
 from __future__ import annotations
@@ -251,6 +266,13 @@ _LINK_PROSE_FLOOR = 136
 # the same destination, by reading each of those once. It starts from the `](`,
 # of which a document holds few, instead of from the `[`, and it asks "where is
 # the next `>`" of a sorted list instead of the content.
+#
+# The first version of it left a fifth place, and reading "each of those once"
+# was not yet true of it: many openers that share one closer. A line of `[a](<`
+# and then one `>` sends every opener to that `>`, and the whitespace after it
+# was matched again for each. So was the whitespace after a shared `)` that
+# closes a title. `_Occurrences.after_whitespace` keeps the answer for a
+# position, so a run of whitespace is read once however many openers reach it.
 # `tests/test_linear_time.py` keeps the pattern above as the oracle and holds
 # `_md_inline` against it over the corpus and over generated text.
 _INLINE_OPENER = re.compile(r"\]\(")
@@ -304,8 +326,9 @@ _HTML_CLOSE = re.compile(r">")
 # scheme class: on a run of `[A-Za-z0-9+.-]` with no `://` after it the class
 # consumes to the end of the run and backtracks one character at a time, from
 # EVERY start position in the run. No URL is needed to pay for it. One unbroken
-# word of 50,000 letters took 7.9 seconds in this check, which at that growth
-# is about an hour for a megabyte.
+# word of 50,000 letters took this check alone 7.85 seconds under CPython
+# 3.14.5, which is all but 0.01 of the 7.86 the `default` policy took on it as
+# output, and at that growth is about an hour for a megabyte.
 #
 # `_bare_urls` reports the same spans from three patterns that are each linear.
 # The first reads a whole run of scheme characters once, because the lookbehind
@@ -457,11 +480,28 @@ class _Occurrences:
     `str.find` reads to the end of the line every time. Each character's
     positions are listed once, the first time it is asked about, so content
     with no markdown link in it never builds a list.
+
+    It also remembers where the whitespace at a position ends. A bisect sends
+    every opener on a line to the same `>` or `)`, and what stands after that
+    closer was then read once per opener: 8,000 of `[a](<`, one `>` and a run
+    of spaces was the spaces read 8,000 times. The answer for a position does
+    not depend on who asks, so it is kept for the one walk over the content
+    that an instance of this class serves.
     """
 
     def __init__(self, content: str) -> None:
         self._content = content
         self._positions: dict[str, list[int]] = {}
+        self._after_whitespace: dict[int, int] = {}
+
+    def after_whitespace(self, at: int) -> int:
+        """`\\s*` at ``at``: where it ends, which is ``at`` where none stands there."""
+        end = self._after_whitespace.get(at)
+        if end is None:
+            run = _WHITESPACE.match(self._content, at)
+            assert run is not None  # `\s*` matches everywhere
+            end = self._after_whitespace[at] = run.end()
+        return end
 
     def next(self, character: str, at: int) -> int:
         """The first index at or after ``at`` holding ``character``, or -1."""
@@ -498,11 +538,10 @@ def _title_end(content: str, at: int, occurrences: _Occurrences) -> int:
     return close + 1 if close != -1 else -1
 
 
-def _closing_parenthesis(content: str, at: int) -> int:
+def _closing_parenthesis(content: str, at: int, occurrences: _Occurrences) -> int:
     """`\\s*\\)` at ``at``: the index after the parenthesis, or -1."""
-    after = _WHITESPACE.match(content, at)
-    assert after is not None  # `\s*` matches everywhere
-    return after.end() + 1 if content[after.end() : after.end() + 1] == ")" else -1
+    after = occurrences.after_whitespace(at)
+    return after + 1 if content[after : after + 1] == ")" else -1
 
 
 def _after_destination(content: str, at: int, occurrences: _Occurrences) -> int:
@@ -513,13 +552,11 @@ def _after_destination(content: str, at: int, occurrences: _Occurrences) -> int:
     them. A title needs whitespace in front of it and a parenthesis is not
     whitespace, so at most one of the two can hold.
     """
-    after = _WHITESPACE.match(content, at)
-    assert after is not None
-    title = after.end()
+    title = occurrences.after_whitespace(at)
     if title > at:
         titled = _title_end(content, title, occurrences)
         if titled != -1:
-            end = _closing_parenthesis(content, titled)
+            end = _closing_parenthesis(content, titled, occurrences)
             if end != -1:
                 return end
     return title + 1 if content[title : title + 1] == ")" else -1
@@ -546,9 +583,7 @@ def _inline_tail(content: str, bracket: int, occurrences: _Occurrences) -> tuple
        closing parenthesis. `[a]( "a title")` is that.
     """
     opened = bracket + 2
-    lead = _WHITESPACE.match(content, opened)
-    assert lead is not None
-    first = lead.end()
+    first = occurrences.after_whitespace(opened)
 
     if content[first : first + 1] == "<":
         close = occurrences.closes_on_line(">", first + 1)
@@ -576,18 +611,16 @@ def _inline_tail(content: str, bracket: int, occurrences: _Occurrences) -> tuple
     for run_start, run_end in reversed(runs):
         soft = [match.end() for match in _SOFT_SPACES.finditer(content, run_start, run_end)]
         for soft_end in reversed(soft):
-            after = _WHITESPACE.match(content, soft_end)
-            assert after is not None
-            titled = _title_end(content, after.end(), occurrences)
+            titled = _title_end(content, occurrences.after_whitespace(soft_end), occurrences)
             if titled != -1:
-                end = _closing_parenthesis(content, titled)
+                end = _closing_parenthesis(content, titled, occurrences)
                 if end != -1:
                     return end, content[first : soft_end - 1]
 
     if first > opened:
         titled = _title_end(content, first, occurrences)
         if titled != -1:
-            end = _closing_parenthesis(content, titled)
+            end = _closing_parenthesis(content, titled, occurrences)
             if end != -1:
                 return end, ""
     return None

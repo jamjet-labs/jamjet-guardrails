@@ -34,10 +34,12 @@ measured saw it.** The percent alphabet was one regular expression, a class, a
 triplet and the class again, and on a run with no triplet in it the leading
 class consumed the whole run and then gave it back one character at a time,
 from every start position in the run. One unbroken word, one hex digest or one
-base64 blob paid for it: 2.3 seconds for a word of 50,000 letters, which at that
-growth is about seventeen minutes for a megabyte. ``_percent_runs`` finds the
-same runs from the triplets outward, and ``docs/performance.md`` records the
-measurement and the input classes the claim is now made over.
+base64 blob paid for it: ``encoded-content``, which asks for the candidates
+once per call, took 2.27 seconds alone on a word of 50,000 letters under
+CPython 3.14.5, which at that growth is about seventeen minutes for a megabyte.
+``_percent_runs`` finds the same runs from the triplets outward, and
+``docs/performance.md`` records the measurement and the input classes the claim
+is now made over.
 
 ## The floors, and what each side of one costs
 

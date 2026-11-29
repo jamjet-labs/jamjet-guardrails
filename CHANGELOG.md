@@ -331,8 +331,10 @@ is listed here in one place, and each is also stated in the entry it belongs to.
   token.** One word of 50,000 letters, with no URL in it and nothing encoded,
   took `Guard("default")` 2.3 seconds as input and 7.9 as output, and twice the
   length took four times as long. It now takes 0.015 and 0.031 seconds, and
-  50,000 characters of prose take 0.026 and 0.019. A base64 blob, a hex digest
-  and a minified line are tokens like that one. `encoded-content` ran a percent
+  50,000 characters of prose take 0.026 and 0.019. Those are CPython 3.14.5 on
+  an Apple M3 Max, and `docs/performance.md` has the method. A base64 blob, a
+  hex digest and a minified line are tokens like that one. `encoded-content`
+  ran a percent
   pattern and `url-exfiltration` a bare URL pattern that each backtracked from
   every position in the run, and both patterns are in 0.4.0, 0.4.1 and 0.5.0.
   `docs/performance.md` called both checks linear, from one seeded input that
@@ -342,9 +344,11 @@ is listed here in one place, and each is also stated in the entry it belongs to.
   with it. In `encoded-content`: a payload that decodes to a long run of line
   breaks. In `url-exfiltration`: a line of `[`, markdown links that open a
   `<` or a title and never close it, one link opener before a run of spaces,
-  and a URL before a run of closing parentheses or full stops.
+  many link openers before one `>` or one closing parenthesis with a run of
+  spaces after it, and a URL before a run of closing parentheses or full stops.
   In `template-integrity`: many role lines, many tags beside markers, and with
-  `exempt_code_fences` many code spans or fences.
+  `exempt_code_fences` many code spans or fences. The sweep missed the many
+  link openers before one closer. A review of the first fix found them.
 
   **No result changes.** The old code and the new were run from their two trees,
   in separate processes, over the 1,733 corpus rows and 20,000 generated

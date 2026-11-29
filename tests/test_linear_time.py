@@ -29,6 +29,14 @@ runs are counted at two sizes. A count does not depend on the machine at all,
 so its bound is tighter, and it is the only one of the two that sees a scan
 whose old form grew as the 1.5th power.
 
+MANY CANDIDATES, ONE TARGET. The first version of this file took its shapes
+from a sweep of repeated units and of one opener before a long run, and both
+miss a third kind: many openers, then one closer they all reach, then a long
+run after it. `url_exfiltration._md_inline` was still quadratic on that after
+its rewrite. The four shapes built by `_shared_closer` hold it now, and
+`test_openers_that_share_a_closer_read_as_the_old_pattern_did` holds the
+results on the same shapes.
+
 Each linearity test was watched to fail with the old code put back, on the
 shapes its docstring names, and each differential test with one deliberate
 difference put in. The mutations are named beside the tests.
@@ -635,6 +643,54 @@ def test_each_rewritten_scan_agrees_with_the_one_it_replaced(scan: str) -> None:
     assert checked > 65000
 
 
+_SHARED_OPENERS = (
+    "[a](<",
+    "![a](<x",
+    "[a](x (",
+    '[a](x "',
+    "[a]( (",
+    "[a](\u00a0'",
+    "[a](x\u00a0 (",
+    "[a](x\u00a0y\u00a0 (",
+    "[a](<x> (",
+    "[a](",
+)
+_SHARED_CLOSERS = (">", ")", '"', "'", "> (t)", '> "t"', ">)", "))", ">\n)", "")
+_SHARED_TAILS = ("", " ", "  ", "\n", " \n ", "\u00a0", " \u00a0", "\t ")
+_SHARED_ENDINGS = ("", ")", "x", ") [b](c)", '"t")', "(t))", ">)")
+
+
+def test_openers_that_share_a_closer_read_as_the_old_pattern_did() -> None:
+    """One, two and three openers before one closer, the whitespace after it, an ending.
+
+    `_Occurrences.after_whitespace` answers a second opener from what it kept
+    for the first, so the cases that matter are the ones where two openers
+    ask about one position and the ones where they ask about positions one
+    apart. Every opener here, at each count, before every closer, tail and
+    ending is 16,800 texts. Each is compared with what the old pattern found
+    three times: alone, behind an opener of another kind, so that two kinds
+    reach the closer by different routes, and twice over on two lines.
+
+    Mutation-checked, each watched to fail here: `after_whitespace` keyed on
+    nothing, so that it gives every asker the first answer; keyed on the
+    position halved, so that neighbours share one; and returning the position
+    it was asked about, which is no whitespace skipped at all.
+    """
+    checked = 0
+    for opener in _SHARED_OPENERS:
+        for count in (1, 2, 3):
+            for closer in _SHARED_CLOSERS:
+                for tail in _SHARED_TAILS:
+                    for ending in _SHARED_ENDINGS:
+                        text = opener * count + closer + tail + ending
+                        for content in (text, "[b](<y " + text, text + "\n" + text):
+                            assert url_exfiltration._md_inline(content) == _old_md_inline(
+                                content
+                            ), repr(content)
+                            checked += 1
+    assert checked == 3 * 16800
+
+
 def test_every_letter_a_scheme_can_open_with_is_still_one() -> None:
     """Every code point the old pattern took for a scheme letter, not two of them.
 
@@ -919,6 +975,16 @@ def _line_breaks_after_prose(size: int) -> str:
     return _b64(prose + "\n" * (len(prose) // 2) + "1")
 
 
+def _shared_closer(opener: str, closer: str) -> Callable[[int], str]:
+    """Openers over half the size, the one closer they all reach, then spaces.
+
+    The shape the first sweep missed. Every opener is sent to the same `>` or
+    `)` by a bisect, which is cheap, and what follows the closer was then read
+    again for each of them.
+    """
+    return lambda size: opener * (size // (2 * len(opener))) + closer + " " * (size // 2) + "x"
+
+
 def _rising_ticks(size: int) -> str:
     """Runs of backticks that never close, then single ones that do, then a marker."""
     widths = int((size // 2) ** 0.5)
@@ -962,6 +1028,28 @@ _SHAPES: dict[str, tuple[Callable[[str], object], Callable[[int], str], int]] = 
         _around("[a](x", "\u00a0"),
         1024,
     ),
+    # `url_exfiltration._Occurrences.after_whitespace`: many openers, one
+    # closer, and a run of whitespace after it that each opener used to read
+    "markdown: openers that share a > before spaces": (
+        _check(_URLS),
+        _shared_closer("[a](<", ">"),
+        8192,
+    ),
+    "markdown: titles that share a ) before spaces": (
+        _check(_URLS),
+        _shared_closer("[a](x (", ")"),
+        8192,
+    ),
+    "markdown: empty destinations that share a ) before spaces": (
+        _check(_URLS),
+        _shared_closer("[a]( (", ")"),
+        8192,
+    ),
+    "markdown: cut destinations that share a ) before spaces": (
+        _check(_URLS),
+        _shared_closer("[a](x\u00a0 (", ")"),
+        8192,
+    ),
     # `template_integrity._opens_a_turn`, `_containment` and `_inline_regions`
     "template: role lines": (_role_lines, _repeated("\nsystem: hi\n"), 65536),
     "template: a tag beside a marker": (
@@ -1001,6 +1089,11 @@ def test_each_rewritten_scan_is_linear_by_the_clock(shape: str) -> None:
 
     Watched to fail, each shape, with `_with_the_old_code` applied for the
     whole run: every one of them reads over 100x.
+
+    The four shapes of openers that share a closer were added after the first
+    rewrite of `_md_inline` and were watched to fail against it, at 210x to
+    237x: it found the closer by bisect and then read the whitespace after it
+    once per opener. With the old pattern put back they read 241x to 252x.
     """
     call, build, size = _SHAPES[shape]
     small, large = build(size), build(size * _STEP)
@@ -1020,7 +1113,9 @@ def test_each_rewritten_scan_is_linear_by_count(shape: str) -> None:
     `_with_the_old_code` applied on the four shapes whose old form was a
     Python loop, at 57x to 90x: a tag beside a marker, code spans beside
     markers, fences, and backticks that never close, which the clock test
-    does not hold at all.
+    does not hold at all. The openers that share a closer are one of the
+    shapes it cannot see: what the first rewrite repeated there was one
+    `match` call per opener, which is one line however far it reads.
     """
     call, build, size = _SHAPES[shape]
     small, large = build(size // 4), build(size // 4 * _STEP)
@@ -1072,8 +1167,8 @@ def test_a_long_token_costs_a_policy_what_prose_costs(policy: str, direction: Di
     50,000 letters with no space among them took the `default` policy 2.3
     seconds on input and 7.9 on output, where 50,000 characters of prose took
     under 0.03. They now take less than prose does on input and under twice
-    as long on output, and the test fails at twenty times. Both are timed in this process, one after the other, so
-    a slow machine slows both.
+    as long on output, and the test fails at twenty times. Both are timed in
+    this process, one after the other, so a slow machine slows both.
 
     Watched to fail with `_with_the_old_code` applied, all four, at 100x to
     about 400x.

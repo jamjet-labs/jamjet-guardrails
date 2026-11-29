@@ -476,21 +476,6 @@ def _code_regions(content: str) -> list[tuple[int, int]]:
     return fenced + _inline_regions(content, fenced)
 
 
-def _inside(span: tuple[int, int], regions: Sequence[tuple[int, int]]) -> bool:
-    """Whether a span lies WHOLLY inside one region.
-
-    Wholly, not overlapping. A marker half in and half out of a code span is not
-    quoted code, it is a marker that happens to start next to a backtick, and
-    exempting it would make the exemption reachable by writing one.
-
-    `_matches` asks the same question of `_containment` directly, which sorts
-    the regions once for all the spans it is asked about. This is that test for
-    one span, and it is what `tests/test_template_integrity.py` holds the rule
-    on.
-    """
-    return _containment(list(regions))(span)
-
-
 class TemplateIntegrityGuardrail:
     """Detects content claiming to be a turn, a role or a template of the chat."""
 
@@ -596,9 +581,17 @@ class TemplateIntegrityGuardrail:
         # against the kept ones would make the option turn one type into
         # another, which is worse to explain and no safer.
         #
-        # `_containment` is `_inside` with the regions sorted once, so each
-        # question is a bisect. Asked one span at a time, every tag read every
-        # marker, and below every marker read every code region.
+        # `_containment` answers "does one of these regions hold this span
+        # WHOLLY", with the regions sorted once, so each question is a bisect.
+        # Asked one span at a time by a loop over the regions, every tag read
+        # every marker, and below every marker read every code region.
+        #
+        # Wholly, not overlapping, and that is the rule for both uses. A marker
+        # half in and half out of a code span is not quoted code, it is a
+        # marker that happens to start next to a backtick, and exempting it
+        # would make the exemption reachable by writing one.
+        # `tests/test_template_integrity.py` holds the rule on `_containment`
+        # as this module names it.
         inside_a_marker = _containment(markers)
         tags = [span for span in _tag_spans(view_text) if not inside_a_marker(span)]
         if not (markers or roles or tags):

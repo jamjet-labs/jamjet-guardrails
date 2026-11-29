@@ -86,7 +86,7 @@ taken on the machine and the interpreter named above.
 | `script-constraint` | 2026-09-03 | |
 | `secrets` | 2026-09-03 | 2026-11-08, when it began matching over the normalised view as well |
 | `template-integrity` | 2026-09-04 | 2026-11-29, when four of its scans were rewritten to be linear; the same run as `encoded-content` |
-| `url-exfiltration` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed; 2026-11-08, when it began reading components as a reader sees them; re-run on 2026-11-28, when it began reading the authority, split credentials and three more views of each URL, and the rows were kept: 123.278 ms against 123.267 at a megabyte, because the seeded input carries no URL and these rows time the discovery pass only; 2026-11-29, when the discovery pass was rewritten to be linear on one long token; the same run as `encoded-content` |
+| `url-exfiltration` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed; 2026-11-08, when it began reading components as a reader sees them; re-run on 2026-11-28, when it began reading the authority, split credentials and three more views of each URL, and the rows were kept: 123.278 ms against 123.267 at a megabyte, because the seeded input carries no URL and these rows time the discovery pass only; 2026-11-29, when the discovery pass was rewritten to be linear on one long token; the same run as `encoded-content`; re-run later on 2026-11-29, when the whitespace after a link closer began to be read once, and the rows were kept: 76.490 ms against 78.292 at a megabyte, with `confusables` at 139.733 against 146.850 in the same session, because the seeded input holds no link opener and the changed code does not run on it |
 
 **The 2026-11-08 rows cost more for the three checks that match text, and the
 seeded input is why.** `secrets`, `pii` and `rules` now also scan a normalised
@@ -437,8 +437,12 @@ of it, so 4.0 is exactly linear.
   the HTML attribute patterns rescanned to the end of the content from every
   `<img` or `<a` that never reached its attribute. A megabyte of a short markdown
   link repeated beside a bare `http://x.example/` took 37.9 seconds, and a megabyte
-  of `<img ` took 37.3, against the 112.116 ms this row then read. Both sites are bisects now and take 0.226 and
-  0.113 seconds on the same two inputs, both curves are 4.0x per 4x, and
+  of `<img ` took 37.3, against the 112.116 ms this row then read. Both sites are bisects now and took 0.226 and
+  0.113 seconds on the same two inputs that day. On 2026-11-29 they take 1.01
+  and 0.09. The first input holds 41,943 bare URLs, and the check does more
+  with each URL than it did in September: the table of dates above lists what
+  was added. The code before the rewrites of 2026-11-29 takes 0.98 on it. Both
+  curves are 4.0x per 4x, and
   `tests/test_url_exfiltration.py::test_finding_the_urls_is_linear_in_the_content_and_was_not`
   holds each with a budget that is not a performance gate and would not survive
   either shape coming back. **A complexity claim measured only on input that
@@ -447,7 +451,8 @@ of it, so 4.0 is exactly linear.
   **That was written on 2026-09-04 with the check still quadratic in more
   places, and none of them needs a URL either**: a run of scheme characters
   with no `://` after it, which is any long word, four shapes of markdown that
-  never closes, and a long run of punctuation after a URL. A sweep found them
+  never closes, many link openers before one closer, and a long run of
+  punctuation after a URL. A sweep found all but the openers before one closer
   on 2026-11-29, this row did not, and the section on
   [one long token](#input-the-seeded-rows-do-not-show-one-long-token)
   has them.
@@ -655,10 +660,11 @@ Reproduce the word rows with:
 A sweep over long input, described below, found these shapes. Each row is one
 check called alone on one shape, at the largest of three sizes a doubling apart,
 with the growth per doubling across the three. 2.0x is linear and 4.0x is
-quadratic. Measured in the same runs as the table above. `_SHAPES` in
-`tests/test_linear_time.py` builds each of these texts, at other sizes, and
-there a link opener is a label in square brackets and then an opening
-parenthesis.
+quadratic. Measured in the same runs as the table above, except the four rows
+of links before one closer, which were measured later the same day in the same
+way. `_SHAPES` in `tests/test_linear_time.py` builds each of these texts, at
+other sizes, and there a link opener is a label in square brackets and then an
+opening parenthesis.
 
 | Check | Text | Chars | Before, s | Before, per doubling | Now, s | Now, per doubling |
 |---|---|---:|---:|---:|---:|---:|
@@ -673,6 +679,10 @@ parenthesis.
 | `url-exfiltration` | one link opener and a letter, then no-break spaces | 8 197 | 0.64 | 4.1x | 0.0005 | 2.2x |
 | `url-exfiltration` | a URL then full stops | 262 161 | 0.63 | 4.1x | 0.022 | 2.0x |
 | `url-exfiltration` | a URL then `)` | 65 553 | 1.24 | 4.0x | 0.0076 | 1.9x |
+| `url-exfiltration` | links opened with `<`, then one `>` and spaces | 65 535 | 4.49 | 4.0x | 0.016 | 2.0x |
+| `url-exfiltration` | links with a title opened by `(`, then one `)` and spaces | 65 537 | 0.88 | 4.0x | 0.012 | 2.0x |
+| `url-exfiltration` | links with no destination and a title opened by `(`, then one `)` and spaces | 65 536 | 1.03 | 4.0x | 0.011 | 2.0x |
+| `url-exfiltration` | links cut at a no-break space before a title opened by `(`, then one `)` and spaces | 65 538 | 1.51 | 3.9x | 0.014 | 2.0x |
 | `template-integrity` | a tag beside a marker, repeated | 65 536 | 0.28 | 3.0x | 0.071 | 2.0x |
 | `template-integrity`, exempting code | a code span beside a marker, repeated | 65 536 | 0.42 | 3.2x | 0.070 | 2.0x |
 | `template-integrity`, exempting code | empty fences, then one marker | 65 548 | 2.22 | 3.8x | 0.065 | 2.0x |
@@ -700,6 +710,18 @@ parenthesis.
 - **Punctuation after a URL**, in `url-exfiltration`. Trimming it sliced one
   character off the end per step and counted both parentheses again for each one
   dropped.
+- **Many link openers that share one closer**, in `url-exfiltration`: a line of
+  link openers each followed by `<`, then one `>` and a run of whitespace, and
+  the same with a title opened by `(` before one `)`. Every opener reaches that
+  one closer, and the whitespace after it was read again for each of them. **The
+  sweep did not find this, and the first fix left it in.** The sweep's classes
+  repeat one thing, or put one thing before a long run; this needs many of one
+  thing, one of another and then the run. The rewritten link reader found the
+  closer by bisect and still matched the whitespace once per opener, so on
+  65,535 characters it took 0.49 seconds where the pattern had taken 4.49, and
+  it was still quadratic: 262,144 characters took the `default` policy 7.80
+  seconds as output. A review found it. The answer for a position is now kept
+  for the length of one scan, and those take 0.016 and 0.15 seconds.
 - **Many role lines, many tags beside markers, and with `exempt_code_fences`
   many code spans or fences**, in `template-integrity`. Each role line copied
   the content before it, each tag was tested against every marker, each marker
@@ -744,10 +766,33 @@ One class read 4.2x per doubling in `encoded-content` and every other cell 2.6x
 or less. That class, timed alone at 16 KB, 64 KB, 256 KB and 1 MB, grew 2.1x,
 2.0x and 2.0x per doubling.
 
+A third tier was built after the miss above, for the shape that was missed:
+many candidates, one target far along that they all reach, and after it a long
+run of whatever the next scan reads. Every loop in the ten checks that does work
+for each candidate after a lookup was read with that question, and so were the
+loops in the code that runs the checks and reads tool arguments. 103 classes
+were built from the places it could be asked: link openers before one `>` or
+`)`, tags before one `>`, key headers before one footer, token prefixes before
+one long body, address characters before one domain, the values of one long URL
+that join into one token, and others. Each went
+through both policies as a user message, as retrieved content, as a tool result,
+as output and as a tool call, and through each check alone, at 16, 32, 64, 128
+and 256 KB. On the first fix, 97 of those 3,090 cells took over 50 ms and grew
+faster than 2.6x per doubling, all of them in the nine classes of link openers
+before one closer. On this code none does, and the worst of the cells over 50 ms
+reads 2.2x.
+
+The growth figures for all three tiers were taken with the repository's `.venv`,
+which is CPython 3.12.4, several classes at a time. They are ratios between
+sizes in one process. The seconds in the two tables above are CPython 3.14.5,
+one process at a time.
+
 **Tests that fail if a scan goes back.** `tests/test_linear_time.py` times each
 rewritten scan on the shape that made the old one slow, at one size and at
 sixteen times that size, and fails above 64x; linear is 16x and the old scans
-read 114x to 268x when they were put back. It counts the lines of Python each
+read 114x to 268x when they were put back. The four shapes of link openers
+before one closer read 210x to 237x on the first fix, which is how they were
+watched to fail. It counts the lines of Python each
 rewrite runs at two sizes sixteen times apart and fails above 32x. It times each
 of the eight policy checks alone on each of the nineteen tokens at 4 KB and 64
 KB, in both directions, with the same bound. And it holds a word of 50,000
@@ -758,9 +803,26 @@ Those old-code figures are from the repository's `.venv`, which is CPython
 process, so they are a bound on growth and not on latency.
 
 **What this still does not cover.** `rules` and `script-constraint` are in
-neither named policy and were not swept. The classes are the ones somebody
-built, by hand or by rule, and a shape outside them is unmeasured, as one long
-token was until now.
+neither named policy. They went through the third tier alone, `rules` with two
+banned substrings and no pattern, because its patterns are the caller's, and
+not through the first two. The classes are the ones somebody built, by hand or
+by rule, and a shape outside them is unmeasured, as one long token was and as
+openers before one closer were after that.
+
+**Linear is not the same as cheap.** `secrets` looks again from one character
+after the start of every match, so that a token cannot hide behind another that
+overlaps it, and its JWT pattern lets the three parts run to 4,096, 65,536 and
+8,192 characters. In a megabyte of `eyJ` repeated, with a full stop every 4,096
+characters, a token can start at about 350,000 places and each one reads on
+through the next two parts. That megabyte takes `secrets` 5.0 seconds, where
+the megabyte of prose in the table at the top takes 25 ms, and it takes the
+`default` policy 5.7 seconds as output. Put after `?a=` in a URL, it takes
+`url-exfiltration` 5.1 seconds as well, because that check asks the same
+question of each value a URL carries, and the `default` policy 10.8 seconds as
+output. It grows 2.0x to 2.1x per doubling from 64 KB to 1 MB, so it is linear,
+and it was found by the third tier. This change does not touch it:
+`src/jamjet_guardrails/detectors/secrets.py` and the scan it calls are what
+they were before the section above was written.
 
 ## Which rows were re-measured, and when
 
