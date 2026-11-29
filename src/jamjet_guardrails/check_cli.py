@@ -28,13 +28,15 @@ whoever raised it chose its name, and the name can be the text it was raised
 over. The parser's own exit for ``--help`` is raised before that and is left
 alone.
 
-The line on stderr is best effort, and it cannot change the exit code or hold up
-the exit. It is written only if ``select`` says stderr can take data now, or
-where stderr has no descriptor ``select`` can wait on, as on Windows. If it is
-not written, or writing it fails in any way, stderr's descriptor is pointed at the
-null device and ``sys.stderr`` is set to ``None``, so that the interpreter's flush
-as it exits has nothing to block on or fail at. Ctrl-C while the line is built or
-written makes the code ``130``.
+The line on stderr is best effort. It is written only if ``select`` says stderr
+can take data now, or where stderr has no descriptor ``select`` can wait on, as
+on Windows, so a stderr pipe that is full gets no line and does not hold up the
+exit. If it is not written, or writing it fails in any way, stderr's descriptor
+is pointed at the null device and ``sys.stderr`` is set to ``None``, so that the
+interpreter's flush as it exits has nothing to block on or fail at. Nothing
+raised there changes the code, except Ctrl-C, which makes it ``130``. ``select``
+says a descriptor can take some bytes, not how many, so a blocking pipe with some
+room, but less than the line, can still make the write wait.
 
 Once the write has started, a run that ends without having finished it, Ctrl-C
 included, points stdout at the null device before it returns, so that the
@@ -247,10 +249,10 @@ def _parser() -> _Parser:
 def _say(message: str) -> bool:
     """One line on stderr, made safe for a log, if stderr can take it now.
 
-    Whatever is raised while it builds, writes or drops the line is caught, so it
-    cannot change the exit code, and it does not wait on a stderr that has no room,
-    so it cannot hold up the exit. ``True`` when Ctrl-C came while it was at it,
-    which the caller makes a ``130``.
+    Whatever is raised while it builds, writes or drops the line is caught, and it
+    does not wait on a stderr that has no room. It returns ``True`` when Ctrl-C came
+    while it was at it, which the caller makes a ``130``; nothing else it meets
+    changes the exit code.
 
     ``select`` says a descriptor can take some bytes, not how many. So a blocking
     stderr pipe with less free room than the line can still block the write: a
@@ -576,8 +578,9 @@ def _ended_by(exc: BaseException) -> int:
     """The exit code for a run that stopped before its verdict was written.
 
     Working out what to say is separate from saying it, and the code is settled
-    first, so that nothing raised by the reporting can change it: `exc` came from
-    code that is not ours and so can be asked nothing without risk. Its class is
+    first, so that nothing raised by the reporting can change it, except Ctrl-C,
+    which makes it 130: `exc` came from code that is not ours and so can be asked
+    nothing without risk. Its class is
     read with `type()`, which a `__class__` property cannot change, so a check
     cannot pass off its own exception as a refusal with a message of its choosing.
     """

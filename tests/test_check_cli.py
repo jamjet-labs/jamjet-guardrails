@@ -1689,6 +1689,87 @@ def test_ctrl_c_while_the_line_is_written_to_stderr_is_130_and_not_a_traceback(
     assert code == 130
 
 
+class _Interrupts:
+    """A message argument whose text is Ctrl-C."""
+
+    def __str__(self) -> str:
+        raise KeyboardInterrupt
+
+
+def _interrupted(text: str) -> str:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("where", ["the-message", "making-it-safe-for-a-log"])
+def test_ctrl_c_while_the_line_is_built_is_130_and_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    stopped_by = check_cli._Refusal("stdin is not valid UTF-8")
+    if where == "the-message":
+        stopped_by = check_cli._Refusal(_Interrupts())
+    else:
+        monkeypatch.setattr(check_cli, "safe_line", _interrupted)
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    try:
+        code = check_cli._ended_by(stopped_by)
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C while the line was built escaped, so the user sees a traceback")
+    assert code == 130
+
+
+class _Recording:
+    """A stderr with a descriptor, that keeps what it is given."""
+
+    def __init__(self, fd: int) -> None:
+        self.fd = fd
+        self.text = ""
+
+    def write(self, text: str) -> int:
+        self.text += text
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def fileno(self) -> int:
+        return self.fd
+
+
+def _cannot_wait(*args: Any) -> Any:
+    raise OSError(errno.ENOTSOCK, "select takes only sockets here")
+
+
+def test_a_stderr_that_select_cannot_wait_on_still_gets_the_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As on Windows, where `select` takes only sockets: the line is written as before."""
+    read_end, write_end = os.pipe()
+    try:
+        stderr = _Recording(write_end)
+        monkeypatch.setattr(sys, "stderr", stderr)
+        monkeypatch.setattr(select, "select", _cannot_wait)
+        code = check_cli._ended_by(check_cli._Refusal("anything"))
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    assert code == 2
+    assert stderr.text == "jamjet-guardrails check: anything\n"
+
+
+class _ClaimsToBeCtrlC(SystemExit):
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        return KeyboardInterrupt
+
+
+def test_an_exception_that_only_claims_to_be_ctrl_c_is_not_130(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its real type is read, so a `__class__` property cannot pick the exit code."""
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    assert check_cli._ended_by(_ClaimsToBeCtrlC(0)) == 2
+
+
 def test_a_class_name_that_will_not_be_read_is_replaced_by_a_fixed_word(tmp_path: Path) -> None:
     run = _run(["--policy", str(_raises_policy(tmp_path))], b"hello", code=_HOSTILE_META)
     line = _refused(run)
@@ -1884,7 +1965,7 @@ def break_stderr():
 @pytest.mark.parametrize(
     ("body", "code"),
     [
-        pytest.param(_CLOSES_DESCRIPTOR_2, 2, id="descriptor-2-closed"),
+        pytest.param(_CLOSES_DESCRIPTOR_2, 2, id="descriptor-2-closed", marks=_POSIX),
         pytest.param(_FLUSH_RAISES, 2, id="flush-raises-system-exit-0"),
         pytest.param(_WRITE_RAISES_CTRL_C, 130, id="write-raises-ctrl-c"),
         pytest.param(_WRITE_RAISES_A_CTRL_C_OF_ITS_OWN, 130, id="write-raises-a-ctrl-c-subclass"),
