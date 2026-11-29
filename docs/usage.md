@@ -3,8 +3,10 @@
 From `pip install jamjet-guardrails` to each task a `Guard` does, in the order
 you are likely to need them. Each section has the smallest code that works,
 what it prints, a script in [examples/](../examples/README.md) and where the
-detail is. "Where a Guard runs" in [docs/checks.md](checks.md) covers every
-entry point. Every Python block on this page is executed in CI and its output
+detail is, with two exceptions: the client proxy has scripts and no code,
+because its code needs an SDK, and what to do when a `Guard` raises has no
+script. "Where a Guard runs" in [docs/checks.md](checks.md) covers every entry
+point. Every Python block on this page is executed in CI and its output
 is compared with the block after it.
 
 ## One call
@@ -105,13 +107,18 @@ check does and misses" in [docs/checks.md](checks.md).
 ## A client proxy
 
 `Guard().openai(OpenAI())` and `Guard().anthropic(Anthropic())` return a client
-whose create calls check the messages going in and the reply coming out, sync
-or async. A denied prompt raises `Blocked` before anything is sent, a redacted
-reply comes back as a copy, and an attribute the proxy does not guard,
-`batches` included, raises `GuardrailUnavailableError`. There is no Python
-block here because it needs an SDK; [guard_a_client.py](../examples/guard_a_client.py)
-runs `Guard.anthropic` on a stand-in client instead. "Where a Guard runs" lists
-what the proxies send unread.
+whose create calls, `chat.completions.create` and `responses.create` or
+`messages.create`, check the messages going in and the reply coming out, sync
+or async. A denied prompt raises `Blocked` before anything is sent, and a
+redacted reply comes back as a copy. `files` and `models`, and `embeddings` on
+OpenAI, pass through unchecked; any other attribute, `batches` included, raises
+`GuardrailUnavailableError`. A Responses call's `instructions` is system text,
+checked only when the `Guard` is built with `check_system=True`.
+
+There is no Python block here because it needs an SDK.
+[guard_an_openai_client.py](../examples/guard_an_openai_client.py) and
+[guard_a_client.py](../examples/guard_a_client.py) run each proxy on a stand-in
+client instead. "Where a Guard runs" lists what the proxies send unread.
 
 ## Wrapping a function
 
@@ -159,8 +166,10 @@ Script: [check_async.py](../examples/check_async.py).
 
 ## Choosing or writing a policy
 
-`Guard("strict")` adds `secrets` and `confusables` to the input lists of
-`default`. A policy of your own is a dict, or the same in a JSON file for
+`Guard("strict")` runs every check `default` runs, and adds `confusables` and
+`secrets` to every input list, `url-exfiltration` to the `user`, `model` and
+`system` input lists, and `encoded-content` to the output and tool-call lists.
+A policy of your own is a dict, or the same in a JSON file for
 `Guard.from_file`. One that would check less than it says is refused when the
 `Guard` is built.
 
@@ -217,7 +226,8 @@ bundled `rules` check: "Your own rules" and "Add a check" in
 
 This package ships no model. `ClassifierGuardrail` turns a function you supply,
 from text to a probability, into a check that denies at or above a threshold
-and records the model, the revision and the threshold on its verdicts.
+and records the threshold, and the model and revision you name, on its
+verdicts.
 
 ```python
 from jamjet_guardrails import ClassifierGuardrail, Guard, register
@@ -241,9 +251,10 @@ Detail: "Classifier verdicts" in [docs/conformance.md](conformance.md).
 
 ## Reading the audit record
 
-`Guard(on_result=sink)` hands the sink one record per call, as JSON-safe data:
-the decision, each check's name, version and decision, and each finding's type
-and span. The record never holds the checked text.
+`Guard(on_result=sink)` hands the sink one record for each checking call, as
+JSON-safe data: the decision, each check's name, version and decision, and each
+finding's type and span. A call through `wrap` or a proxy checks twice, so it
+writes up to two. The record never holds the checked text.
 
 ```python
 from jamjet_guardrails import Guard
@@ -272,21 +283,34 @@ Script: [read_the_verdict.py](../examples/read_the_verdict.py). Detail:
 record above plus `content`, the text to use. Exit 0 allows the text, 1
 redacts or denies it, and 2 means no verdict was given. In a shell,
 `printf 'Mail alice@example.com' | jamjet-guardrails check --direction output`
-exits 1. From another program, run the module behind the command:
+exits 1. A Python program gets the same record without the command, from
+`Guard().check(text).to_dict()`, and the text to use from
+`Guard().check(text).text`. A program that runs the command finds the installed
+one first; the block below does, and shows the two records are the same:
 
 ```python
 import json
+import shutil
 import subprocess
-import sys
+import sysconfig
 
-command = [sys.executable, "-m", "jamjet_guardrails.eval.cli", "check", "--direction", "output"]
-done = subprocess.run(command, input="Mail alice@example.com", capture_output=True, text=True)
+from jamjet_guardrails import Guard
+
+scripts = sysconfig.get_path("scripts")
+command = shutil.which("jamjet-guardrails", path=scripts) or shutil.which("jamjet-guardrails")
+if command is None:
+    raise SystemExit("the jamjet-guardrails command is not installed")
+text = "Mail alice@example.com"
+run = [command, "check", "--direction", "output"]
+done = subprocess.run(run, input=text, capture_output=True, text=True, encoding="utf-8")
 verdict = json.loads(done.stdout)
-print(done.returncode, verdict["decision"], verdict["content"])
+print(done.returncode, verdict.pop("content"))
+print(verdict == Guard().check(text, direction="output").to_dict())
 ```
 
 ```text
-1 redact Mail [REDACTED:EMAIL]
+1 Mail [REDACTED:EMAIL]
+True
 ```
 
 Script: [run_the_check_command.py](../examples/run_the_check_command.py).
@@ -295,9 +319,10 @@ Script: [run_the_check_command.py](../examples/run_the_check_command.py).
 ## When a `Guard` raises
 
 `Blocked` is a deny, and its message names the checks that denied without
-quoting the text. Anything else a `Guard` raises means no verdict: text that is
-not a `str`, a policy that cannot be built, a sink that failed. Treat any
-exception from a `Guard` as a deny.
+quoting the text. Anything else a `Guard` raises is not an allow either:
+`TypeError` for text that is not a `str`, `GuardrailUnavailableError` for a
+policy that cannot be built or a redaction a proxy cannot apply, or a sink's own
+error. Treat any exception from a `Guard` as a deny.
 
 ```python
 from jamjet_guardrails import Blocked, Guard
@@ -306,7 +331,7 @@ try:
     Guard().input(b"not a str")
 except Blocked as blocked:
     print("denied:", blocked)
-except Exception as error:  # no verdict, so the text is not sent
+except Exception as error:  # treated as a deny, so the text is not sent
     print("not sent:", type(error).__name__)
 ```
 
@@ -320,17 +345,21 @@ Detail: "How it fails" in the [README](../README.md).
 
 - It reads patterns, not meaning: a persona, a roleplay, a paraphrase or another
   language passes `injection-phrases`. Nothing here scores toxicity.
-- `default` does not check input for personal data or credentials, and does not
-  redact personal data in tool-call arguments.
+- `default` runs neither `pii` nor `secrets` on input, so personal data and a
+  plain credential in a prompt pass; a base64-encoded key is still denied by
+  `encoded-content`. It does not redact personal data in tool-call arguments.
 - The named policies leave `injection-phrases` out of the list for system and
   developer messages.
 - Pass tool-call arguments as plain containers. Nested deeper than 64 levels,
   they are refused.
+- `files` and `models`, and `embeddings` on OpenAI, pass through a proxy
+  unchecked: text sent through them is not read.
 - The proxies refuse `batches`. `stream=True` is refused unless
   `allow_streaming=True`, and then the stream comes back unchecked.
 - Both recipes run their own three-check policy, not `default`.
 - Treat any exception from a `Guard` as a deny.
 
-Each comes from "What it does not catch" in the [README](../README.md) or
-"Know this before you rely on 0.6.0" in [CHANGELOG.md](../CHANGELOG.md), which
-say more.
+Each comes from "What it does not catch" in the [README](../README.md), "Where
+a Guard runs" in [docs/checks.md](checks.md) or the 0.6.0 entry in
+[CHANGELOG.md](../CHANGELOG.md), whose "Know this before you rely on 0.6.0"
+says more.

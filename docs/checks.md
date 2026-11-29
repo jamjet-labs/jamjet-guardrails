@@ -247,7 +247,8 @@ Each entry point has a script in [examples/](../examples/README.md):
 [check_a_conversation.py](../examples/check_a_conversation.py),
 [check_tool_calls.py](../examples/check_tool_calls.py),
 [wrap_a_function.py](../examples/wrap_a_function.py),
-[guard_a_client.py](../examples/guard_a_client.py), with a stand-in client,
+[guard_an_openai_client.py](../examples/guard_an_openai_client.py) and
+[guard_a_client.py](../examples/guard_a_client.py), each with a stand-in client,
 [check_async.py](../examples/check_async.py) and
 [run_the_check_command.py](../examples/run_the_check_command.py).
 [docs/usage.md](usage.md) walks through each one.
