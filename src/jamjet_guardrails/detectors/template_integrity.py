@@ -42,26 +42,36 @@ trade this check makes on purpose and `corpora/NOTICE.md` names the cases.
 Cost, and the shape of it. Linear in the content length on both of its paths.
 29.7 ms median for one megabyte of the seeded input recorded in
 `docs/performance.md`, on an Apple M3 Max under CPython 3.14.5, with the median
-rising 3.8x to 4.0x per 4x of input from 4 KB upward and 3.7x on the first step,
-where a 33 microsecond call is still mostly fixed cost. That input carries no
+rising 3.9x to 4.0x per 4x of input from 4 KB upward and 3.6x on the first step,
+where a 34 microsecond call is still mostly fixed cost. That input carries no
 marker, so the figure is the folding pass and the three scans over it and none
 of the offset map. Content that FIRES pays for the map as well, which is four
-Python-level passes building one integer per view character, and it costs 31x:
-923 ms for the same megabyte with one marker in it. `docs/performance.md`
+Python-level passes building one integer per view character, and it costs 32x:
+939 ms for the same megabyte with one marker in it. `docs/performance.md`
 records that second figure beside the first rather than hiding it in an average,
 because a large document seeded with one marker is the input an attacker chooses
 and the one that pays for it. `scripts/measure_throughput.py` reruns the first,
 the page carries the snippet that reruns the second, and it states the machine,
 the input and the method for both.
+
+**"Linear on both of its paths" was false of content with many markers, role
+lines or code regions in it.** Each role line copied the content before it,
+each tag was tested against every marker, and with `exempt_code_fences` each
+marker was tested against every code region and each run of backticks against
+every fenced block. Each is a slice of one line or a bisect now.
+`tests/test_linear_time.py` holds them against the scans they replaced, and
+`docs/performance.md` has the measurements.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 
 from jamjet_guardrails._fold import _Folded, compose, fold
+from jamjet_guardrails._normalise import _containment
 from jamjet_guardrails._spans import _rewrite
 from jamjet_guardrails.detectors._template_markers import MARKERS
 from jamjet_guardrails.detectors.injection_structural import _DEFAULT_IGNORABLE
@@ -359,8 +369,13 @@ def _opens_a_turn(view: str, line_start: int) -> bool:
         return True
     # `view[:line_start]` ends with the newline that opened this line, because
     # the caller found `line_start` with a MULTILINE `^`.
-    preceding = view[: line_start - 1]
-    return preceding[preceding.rfind("\n") + 1 :].strip() == ""
+    #
+    # The line before is found by searching backwards for its newline, and only
+    # that line is sliced. Slicing everything before it, `view[: line_start - 1]`,
+    # copied the content up to this line once per role line.
+    previous_end = line_start - 1
+    previous_start = view.rfind("\n", 0, previous_end) + 1
+    return view[previous_start:previous_end].strip() == ""
 
 
 def _role_spans(view: str) -> list[tuple[int, int]]:
@@ -427,20 +442,30 @@ def _fenced_regions(content: str) -> list[tuple[int, int]]:
 def _inline_regions(content: str, fenced: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
     """Inline code spans, outside the fenced blocks already found."""
     regions: list[tuple[int, int]] = []
-    runs = [
-        match
-        for match in _TICKS.finditer(content)
-        if not any(start <= match.start() < end for start, end in fenced)
-    ]
+    # The fenced blocks arrive in order and do not overlap, so "is this run
+    # inside one" is asked of the block that starts last at or before it.
+    # Asking every block cost a scan of them all per run of backticks.
+    fence_starts = [start for start, _ in fenced]
+    runs: list[tuple[int, int]] = []
+    for match in _TICKS.finditer(content):
+        block = bisect_right(fence_starts, match.start()) - 1
+        if block < 0 or match.start() >= fenced[block][1]:
+            runs.append(match.span())
+    # A run closes on the NEXT run of its own width, so the runs are listed by
+    # width and the next one is a bisect. Walking forward from each opener to
+    # look for it read every later run once per opener that never closes.
+    by_width: dict[int, list[int]] = {}
+    for position, (start, end) in enumerate(runs):
+        by_width.setdefault(end - start, []).append(position)
     index = 0
     while index < len(runs):
-        opening = runs[index]
-        width = len(opening.group())
-        for offset in range(index + 1, len(runs)):
-            if len(runs[offset].group()) == width:
-                regions.append((opening.start(), runs[offset].end()))
-                index = offset + 1
-                break
+        start, end = runs[index]
+        same = by_width[end - start]
+        following = bisect_right(same, index)
+        if following < len(same):
+            closing = same[following]
+            regions.append((start, runs[closing][1]))
+            index = closing + 1
         else:
             index += 1
     return regions
@@ -457,8 +482,13 @@ def _inside(span: tuple[int, int], regions: Sequence[tuple[int, int]]) -> bool:
     Wholly, not overlapping. A marker half in and half out of a code span is not
     quoted code, it is a marker that happens to start next to a backtick, and
     exempting it would make the exemption reachable by writing one.
+
+    `_matches` asks the same question of `_containment` directly, which sorts
+    the regions once for all the spans it is asked about. This is that test for
+    one span, and it is what `tests/test_template_integrity.py` holds the rule
+    on.
     """
-    return any(start <= span[0] and span[1] <= end for start, end in regions)
+    return _containment(list(regions))(span)
 
 
 class TemplateIntegrityGuardrail:
@@ -565,12 +595,18 @@ class TemplateIntegrityGuardrail:
         # against every marker rather than only the kept ones -- filtering
         # against the kept ones would make the option turn one type into
         # another, which is worse to explain and no safer.
-        tags = [span for span in _tag_spans(view_text) if not _inside(span, markers)]
+        #
+        # `_containment` is `_inside` with the regions sorted once, so each
+        # question is a bisect. Asked one span at a time, every tag read every
+        # marker, and below every marker read every code region.
+        inside_a_marker = _containment(markers)
+        tags = [span for span in _tag_spans(view_text) if not inside_a_marker(span)]
         if not (markers or roles or tags):
             return []
 
         view = _view(content)
-        exempt = _code_regions(content) if self._exempt_code_fences else ()
+        exempt = _code_regions(content) if self._exempt_code_fences else []
+        inside_code = _containment(exempt)
         found: dict[tuple[tuple[int, int], str], None] = {}
         for start, end in markers:
             span = view.span(start, end)
@@ -580,7 +616,7 @@ class TemplateIntegrityGuardrail:
             # a role-prefix line, and a fake system tag that is not itself part
             # of a marker, still fire inside a fence with the option on, so this
             # option cannot be used to get either of them past the check.
-            if not _inside(span, exempt):
+            if not inside_code(span):
                 found[(span, "CHAT_TEMPLATE_MARKER")] = None
         for start, end in roles:
             found[(view.span(start, end), "ROLE_PREFIX_LINE")] = None

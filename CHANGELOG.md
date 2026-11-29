@@ -327,6 +327,43 @@ is listed here in one place, and each is also stated in the entry it belongs to.
   instruction files, and points to `scan --help` for its options. It used to be
   one sentence under the benchmark flags. Behaviour and exit codes are
   unchanged.
+- **Two checks in the `default` policy were quadratic on one long unbroken
+  token.** One word of 50,000 letters, with no URL in it and nothing encoded,
+  took `Guard("default")` 2.3 seconds as input and 7.9 as output, and twice the
+  length took four times as long. It now takes 0.015 and 0.031 seconds, and
+  50,000 characters of prose take 0.026 and 0.019. A base64 blob, a hex digest
+  and a minified line are tokens like that one. `encoded-content` ran a percent
+  pattern and `url-exfiltration` a bare URL pattern that each backtracked from
+  every position in the run, and both patterns are in 0.4.0, 0.4.1 and 0.5.0.
+  `docs/performance.md` called both checks linear, from one seeded input that
+  is prose.
+
+  A sweep over long input found more of the same kind, and they are fixed
+  with it. In `encoded-content`: a payload that decodes to a long run of line
+  breaks. In `url-exfiltration`: a line of `[`, markdown links that open a
+  `<` or a title and never close it, one link opener before a run of spaces,
+  and a URL before a run of closing parentheses or full stops.
+  In `template-integrity`: many role lines, many tags beside markers, and with
+  `exempt_code_fences` many code spans or fences.
+
+  **No result changes.** The old code and the new were run from their two trees,
+  in separate processes, over the 1,733 corpus rows and 20,000 generated
+  strings, each through 43 calls: each of the ten registered checks alone as
+  retrieved content and as output, five of them set to redact as well,
+  `template-integrity` with `exempt_code_fences` both reporting and redacting,
+  `url-exfiltration` once more as a tool result, and the `default` and `strict`
+  policies as a user message, as retrieved content, as output and as a tool
+  call. The decision, every finding with its type and span, and the rewritten
+  text were equal on all 21,733. The generated strings are built from the corpus
+  rows that fire, so 57.5% of them are denied or redacted by some check on the
+  old code and 36.4% by one of the three that changed. `benchmarks.json` and
+  `BENCHMARKS.md` are byte for byte what they were.
+
+  `tests/test_linear_time.py` keeps each replaced scan as an oracle and holds
+  the new one to it, holds complete verdicts equal with the oracles put back,
+  and holds every check in the two named policies to linear growth on nineteen
+  kinds of long token. `docs/performance.md` has the measurements, the input
+  classes swept and what is still not covered.
 
 ## [0.5.0] - 2026-11-28
 

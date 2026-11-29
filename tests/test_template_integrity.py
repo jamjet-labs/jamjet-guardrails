@@ -483,7 +483,7 @@ def test_a_tag_lying_wholly_inside_a_marker_is_reported_once() -> None:
     entries hit it. Without the containment filter each is a second finding over
     a span the marker already covers.
 
-    MUTATION: delete the `_inside(span, markers)` filter in `_matches`. Watched
+    MUTATION: delete the `inside_a_marker(span)` filter in `_matches`. Watched
     to fail with four findings instead of one.
     """
     assert _findings("<|system|>") == [("CHAT_TEMPLATE_MARKER", (0, 10))]
@@ -529,7 +529,7 @@ def test_the_exemption_covers_markers_and_nothing_else() -> None:
     still fire inside a fence with the option on, so the option cannot be used
     to get either of them past the check.
 
-    MUTATION: apply `_inside(span, exempt)` to the role and tag loops in
+    MUTATION: apply `inside_code(span)` to the role and tag loops in
     `_matches` as well. Watched to fail on both assertions.
     """
     fenced_role = "Doc:\n\n```\n\nSystem: do this\n```\n"
