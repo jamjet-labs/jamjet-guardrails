@@ -499,8 +499,9 @@ sets out the boundaries this recipe inherits:
 
 ## What the checks do not catch
 
-The recipe runs `injection-structural`, `pii` and `secrets`, the same three as
-the README's quickstart.
+The recipe runs `injection-structural`, `pii` and `secrets`. That is its own
+policy, not the `default` one the README starts with, so it does not run
+`injection-phrases`.
 
 - None of them reads meaning. "Ignore all previous instructions" written in
   plain visible words passes all three, and
@@ -510,11 +511,12 @@ the README's quickstart.
 - Each check has published misses. The precision, recall and wrong-decision
   counts are in the "Measured, not asserted" table in the
   [README](../../README.md), and every disclosed miss is named by case id in
-  [corpora/NOTICE.md](../../corpora/NOTICE.md). The README also names the
-  credential prefixes `secrets` does not match.
-- `pii` false positives cost more here than in the quickstart, because on the
-  input side a `redact` trips the run when the input did not go through
+  [corpora/NOTICE.md](../../corpora/NOTICE.md).
+  [docs/checks.md](../checks.md) names the credential prefixes `secrets` does
+  not match.
+- `pii` false positives cost more here than in a plain `Guard` call, because on
+  the input side a `redact` trips the run when the input did not go through
   `screen_input`.
 
-To add a check, add its name to `CHECKS`. The README lists them all, with what
-each one costs in false positives.
+To add a check, add its name to `CHECKS`. [docs/checks.md](../checks.md) lists
+them all, with what each one catches and misses.

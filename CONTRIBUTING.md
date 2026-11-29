@@ -125,12 +125,13 @@ step 5.
 5. **Record the baseline** with `--write-baselines`, as above.
 6. **Add your row to `README.md`** under "Measured, not asserted", copied out of
    the regenerated `BENCHMARKS.md` in the position that file sorts it into.
-7. **Add a row to the "The checks" table** in `README.md`, with the kind, the
-   directions and every finding type.
-8. **Name it in the self-graded sentence** in `README.md`, the one listing every
-   check with no third-party corpus, unless you shipped one for it.
-9. **Add a row to "What it catches"** in `README.md`, in plain words. It is the
-   first table a reader sees and the last one anybody remembers to edit.
+7. **Add a row to the "Names, directions and finding types" table** in
+   `docs/checks.md`, with the kind, the directions and every finding type.
+8. **Name it in the self-graded sentence** in `docs/checks.md`, the one listing
+   every check with no third-party corpus, unless you shipped one for it.
+9. **Add a row to "What each one catches"** in `docs/checks.md`, in plain words,
+   and a paragraph under "What each check does and misses". It is the table a
+   reader looks a check up in and the last one anybody remembers to edit.
 10. **Add a section to `docs/conformance.md`.** A check nobody can port is a
     check whose corpus cannot grade a port.
 11. **Add two entries to `corpora/NOTICE.md`**, not one: a row in the summary

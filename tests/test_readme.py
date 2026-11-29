@@ -1336,3 +1336,11 @@ def test_the_counts_the_moved_paragraphs_state_are_the_counts_in_the_repository(
     assert f"the last {word[len(terms) - 3]} are the tokenizer configuration" in _flat(
         _section("## Licence")
     )
+
+
+def test_the_readme_is_as_short_as_the_changelog_says() -> None:
+    """ "Under 150 lines" is a number the CHANGELOG publishes about this page."""
+    lines = len(_text().splitlines())
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    assert "rewritten for a first visit, in under 150 lines" in changelog
+    assert lines < 150, f"the README is {lines} lines; the CHANGELOG says under 150"

@@ -1,12 +1,14 @@
 # Corpus provenance and attribution
 
 Every published precision and recall figure the package reports about itself is
-measured on one of the files under `corpora/`, with exceptions measured on
-pinned files that are fetched against a recorded digest and never committed:
-the external rows in `benchmarks/external/RESULTS.md`, and the PINT rows in
-`benchmarks/RESULTS.md`. This file records where each one came from and under
-what licence, because for one of them that is a condition of use and not a
-courtesy.
+measured on one of the files under `corpora/`, with three exceptions. The
+external rows in `benchmarks/external/RESULTS.md` and the PINT rows in
+`benchmarks/RESULTS.md` are measured on pinned files that are fetched against a
+recorded digest and never committed. The scan's row in
+`benchmarks/unicode-scanners/RESULTS.md` is measured on
+`benchmarks/unicode-scanners/corpus.jsonl`, which is committed. This file
+records where each one came from and under what licence, because for one of
+them that is a condition of use and not a courtesy.
 
 That sentence used to say "every published precision and recall figure in this
 repository", and `benchmarks/RESULTS.md` made it false: it publishes precision

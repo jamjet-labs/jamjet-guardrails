@@ -294,8 +294,9 @@ is listed here in one place, and each is also stated in the entry it belongs to.
   and `injection-phrases` to the record in `external/`; its table now lists
   `external/` and `unicode-scanners/`. `training/README.md` counted three
   shipped checks. `corpora/NOTICE.md` named one exception to "every figure is
-  measured on `corpora/`", and the PINT rows in `benchmarks/RESULTS.md` are a
-  second. `docs/scanning.md` said an instruction in plain, visible words
+  measured on `corpora/`" where there are three: the PINT rows in
+  `benchmarks/RESULTS.md` and the scan's row in
+  `benchmarks/unicode-scanners/RESULTS.md` are the other two. `docs/scanning.md` said an instruction in plain, visible words
   needs a reviewer or a semantic classifier; `--checks` can now add
   `injection-phrases` for the textbook lines.
 - **Both recipes are built on `Guard`.** The OpenAI Agents SDK and LiteLLM

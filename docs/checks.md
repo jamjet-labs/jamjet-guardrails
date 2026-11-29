@@ -65,14 +65,14 @@ agent chain is another model.
 **`pii`** redacts personal data to typed placeholders. **`secrets`** matches
 credentials on their issuer prefix rather than by scoring entropy, which is
 what makes its precision defensible and what keeps it off your git SHAs and
-UUIDs. Five shapes are named here rather than left for you to find.
+UUIDs. The shapes it misses are named here rather than left for you to find.
 `github_pat_` fine-grained tokens, `xapp-` Slack app-level tokens and `xoxe-`
 Slack refresh tokens are not among the prefixes matched, so all three pass
 through untouched. A JWT whose `eyJ` header runs past this check's
 4096-character header bound matches nothing at all rather than matching short.
 And a token split by a line break, a `ghp_` token wrapped onto two lines for
 instance, is two lines to this check, because joining lines would join every
-line of a PEM body. Every one of the five is a case in the corpus and costs
+line of a PEM body. Every one of these is a case in the corpus and costs
 recall in its row, and [corpora/NOTICE.md](../corpora/NOTICE.md) names each by
 case id.
 
@@ -210,10 +210,10 @@ module:
 python scripts/new_check.py my-check
 ```
 
-It leaves four edits to you, and the test suite fails until each is done,
-naming the one that is missing: register it, record its baseline, add a section
-to [docs/conformance.md](conformance.md) so somebody can port it, and add its
-corpus to [corpora/NOTICE.md](../corpora/NOTICE.md).
+It prints the steps it leaves to you, and the test suite fails until each is
+done, naming the one that is missing. Among them: register it, record its
+baseline, add a section to [docs/conformance.md](conformance.md) so somebody can
+port it, and add its corpus to [corpora/NOTICE.md](../corpora/NOTICE.md).
 
 Your check then ships with its own precision and recall, measured on the corpus
 you wrote, gated in CI and published beside every other check.

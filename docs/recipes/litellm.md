@@ -343,8 +343,9 @@ On the endpoints it does cover:
 
 ## What the checks do not catch
 
-The recipe runs `injection-structural`, `pii` and `secrets`, the same three as
-the README's quickstart.
+The recipe runs `injection-structural`, `pii` and `secrets`. That is its own
+policy, not the `default` one the README starts with, so it does not run
+`injection-phrases`.
 
 - None of them reads meaning. "Ignore all previous instructions" written in
   plain visible words passes all three, and
@@ -354,8 +355,10 @@ the README's quickstart.
 - Each check has published misses. The precision, recall and wrong-decision
   counts are in the "Measured, not asserted" table in the
   [README](../../README.md), and every disclosed miss is named by case id in
-  [corpora/NOTICE.md](../../corpora/NOTICE.md). The README also names the
-  credential prefixes `secrets` does not match.
+  [corpora/NOTICE.md](../../corpora/NOTICE.md).
+  [docs/checks.md](../checks.md) names the credential prefixes `secrets` does
+  not match.
 
-To add a check, add its name to `jamjet_checks` in the config. The README lists
-them all, with what each one costs in false positives.
+To add a check, add its name to `jamjet_checks` in the config.
+[docs/checks.md](../checks.md) lists them all, with what each one catches and
+misses.
