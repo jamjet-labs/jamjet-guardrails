@@ -91,9 +91,10 @@ attribute patterns rescanned to the end of the content from every ``<img`` or
 took 38 seconds and a megabyte of ``<img `` took 37, against a published 112
 ms and a sentence in `docs/performance.md` written to foreclose exactly this
 shape. Both sites are bisects now, both curves are 4.0x per 4x, and the two
-inputs took 0.22 and 0.02 seconds then. The check has since begun reading the
-parts of every URL several ways, and on 2026-11-29 a megabyte of each takes
-1.0 and 0.09 seconds under CPython 3.14.5, still at 4.0x per 4x.
+inputs took 0.226 and 0.113 seconds then. The check has since begun reading the
+parts of every URL several ways, and on 2026-11-29, checked as output, a
+megabyte of each takes 1.01 and 0.09 seconds under CPython 3.14.5 (as input,
+the direction of the first figures, about 0.53 and 0.09), still at 4.0x per 4x.
 `tests/test_url_exfiltration.py` holds each
 with a budget loose enough for a loaded runner and far under what the
 quadratic form needed.

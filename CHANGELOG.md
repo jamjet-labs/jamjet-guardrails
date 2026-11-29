@@ -101,11 +101,12 @@ stated in the entry it belongs to.
   bundled check meets. A bundled or already registered name is never replaced.
 - **`ClassifierGuardrail`, the plug-in point for a scorer.** It turns a
   function from text to a probability into a check of `kind` `classifier` that
-  denies at or above a threshold, one number or one per origin, with the score
+  denies at or above a threshold, one float or one per origin, with the score
   as the finding's confidence and no span, and records the model, the revision
   and the threshold applied on the verdicts it returns. A score that is not a
   float in `[0, 1]` is a deny the chain writes, with no finding and none of
-  those three recorded. This package ships no classifier, and no published row covers one.
+  those three recorded. This package ships no classifier, and no published
+  row covers one.
 - **`audit_record`, the record of one chain run as JSON-safe data.** Every
   check has the same ten keys and every finding the same three, with `None`
   where a value does not apply, and the record never holds the content. A

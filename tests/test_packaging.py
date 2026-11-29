@@ -747,7 +747,7 @@ _MARKERS = ("EXAMPLEONLY", "EXAMPLE_ONLY", "notarealtoken", "notarealkey")
 # body is real.
 _INSPECTED_UNMARKED = frozenset(
     {
-        # A sequential alphabet with a digit run behind it. The README quickstart,
+        # A sequential alphabet with a digit run behind it. The README's first example,
         # the two chain tests that mirror it and two of the examples.
         "sk-abcdefghijklmnopqrstuvwxyz012345",
         # The 16-character prefix a split token leaves behind, quoted in the
