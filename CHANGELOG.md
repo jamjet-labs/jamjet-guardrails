@@ -148,6 +148,15 @@ a number that changes quietly is a number nobody can rely on.
   carry. Every parameter not named as checked is sent unread. No SDK is
   imported; two new CI jobs run the tests against the pinned `openai` 3.60.0
   and `anthropic` 2.14.0, with every request going to a stub transport.
+- **`jamjet-guardrails check`, for shells, CI and other languages.** It reads
+  text on stdin and prints one JSON object: what `Guard.check` records, plus
+  `content`, the text to use, which is `null` on a deny. `--policy` takes a
+  named policy or the path of a policy file, and `--direction` and `--origin`
+  pick the checks. Exit `0` is an allow, `1` a redact or a deny, and `2` means
+  no verdict: a bad invocation, stdin that is not UTF-8, or a fault inside the
+  command. A deny sends back nothing that was sent in, and a refused policy
+  file is reported without quoting it. `jamjet-guardrails --help` now lists
+  `scan` and `check`.
 
 ### Fixed
 
