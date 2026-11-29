@@ -60,6 +60,9 @@ README = ROOT / "README.md"
 # that used to read the README did not quietly turn into a guard on nothing.
 CHECKS_PAGE = ROOT / "docs" / "checks.md"
 SCANNING = ROOT / "docs" / "scanning.md"
+# The usage guide the README links first. Its Python blocks are a reader's next
+# paste after the README's, so they are executed and compared the same way.
+USAGE = ROOT / "docs" / "usage.md"
 CORPORA = ROOT / "corpora"
 
 # The distribution name is written once. `metadata()` raises
@@ -141,8 +144,8 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _blocks(language: str) -> list[str]:
-    return re.findall(rf"```{language}\n(.*?)```", _text(), re.DOTALL)
+def _blocks(language: str, page: Path = README) -> list[str]:
+    return re.findall(rf"```{language}\n(.*?)```", _text(page), re.DOTALL)
 
 
 def _corpus_cases(path: Path) -> list[dict[str, Any]]:
@@ -179,19 +182,24 @@ def _results() -> list[dict[str, Any]]:
 
 _EXECUTED = re.compile(r"```python\n(.*?)```\s*```text\n(.*?)```", re.DOTALL)
 
+#: The pages whose every ```python block is run and held to the output block
+#: after it: the README, and the usage guide, which says the same of itself.
+_EXECUTED_PAGES = (README, USAGE)
 
-def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
+
+@pytest.mark.parametrize("page", _EXECUTED_PAGES, ids=[page.name for page in _EXECUTED_PAGES])
+def test_every_python_block_runs_and_prints_the_text_block_after_it(page: Path) -> None:
     """The most-read code in the repository and the only piece nothing compiles.
 
     Every ```python block is executed, in a namespace of its own, and must be
     followed directly by a ```text block holding exactly what it prints. A
     python block with no output block, or an output block with no code, fails,
     so there is no way to add an example this test does not run. If this fails,
-    the README is what is wrong. Paste the real output.
+    the page is what is wrong. Paste the real output.
     """
-    pairs = _EXECUTED.findall(_text())
-    assert pairs, "the README has no executed example; this check would prove nothing"
-    assert len(pairs) == len(_blocks("python")) == len(_blocks("text")), (
+    pairs = _EXECUTED.findall(_text(page))
+    assert pairs, f"{page.name} has no executed example; this check would prove nothing"
+    assert len(pairs) == len(_blocks("python", page)) == len(_blocks("text", page)), (
         "every python block must be followed by the text block it prints, and only that"
     )
     for index, (code, expected) in enumerate(pairs):
@@ -199,8 +207,10 @@ def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             # S102 is suppressed below because executing the snippet IS the check.
-            exec(compile(code, f"README.md block {index}", "exec"), namespace)  # noqa: S102
-        assert buffer.getvalue() == expected, f"python block {index} prints something else"
+            exec(compile(code, f"{page.name} block {index}", "exec"), namespace)  # noqa: S102
+        assert buffer.getvalue() == expected, (
+            f"{page.name} python block {index} prints something else"
+        )
 
 
 #: A fence is Python when its language starts with `py`: `python`, `py`, `python3`
@@ -209,11 +219,11 @@ def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
 _PYTHON_FENCE = "py"
 
 
-#: The pages whose Python blocks a reader pastes: the README, and the page the
-#: README's per-check snippets moved to. A block that moved off the README and
-#: out of this tuple would be a block nothing runs, which is how the
-#: `script-constraint` snippet shipped broken the first time.
-_PASTED_PAGES = (README, CHECKS_PAGE)
+#: The pages whose Python blocks a reader pastes: the README, the page the
+#: README's per-check snippets moved to, and the usage guide. A block that moved
+#: off the README and out of this tuple would be a block nothing runs, which is
+#: how the `script-constraint` snippet shipped broken the first time.
+_PASTED_PAGES = (README, CHECKS_PAGE, USAGE)
 
 
 def _python_blocks(page: Path) -> list[tuple[int, str]]:

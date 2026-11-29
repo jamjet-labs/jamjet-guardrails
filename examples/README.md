@@ -9,7 +9,8 @@ Install the package, clone this repository and run a script from its root:
     pip install jamjet-guardrails
     python examples/protect_one_call.py
 
-They are listed in the order you are likely to need them.
+They are listed in the order you are likely to need them, the order the
+[usage guide](../docs/usage.md) takes too.
 
 - `protect_one_call.py`: check a prompt before a model call and the reply after it, with `Guard`.
 - `check_a_conversation.py`: check a list of chat messages, each by where it came from, and get back the messages to send.
