@@ -364,24 +364,107 @@ def test_agents_input_guardrail_reads_system_and_developer_messages(
     assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is True
 
 
-@pytest.mark.parametrize(
-    "part",
-    [
-        {"type": "input_image", "image_url": "data:image/png;base64,AAAA" + SMUGGLED},
-        {"type": "input_file", "file_data": SMUGGLED, "filename": "page.txt"},
+def _user(*parts: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": [{"type": "input_text", "text": "look"}, *parts]}]
+
+
+def _in_tool_output(*parts: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"role": "user", "content": "Summarise what the tool returned."},
+        {"type": "function_call", "call_id": "c1", "name": "fetch_page", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": list(parts)},
+    ]
+
+
+# Each string that locates or names media, given what to hide in it. The guard
+# never reads media parts, so the recipe reads these itself.
+MEDIA_LOCATORS: dict[str, Callable[[str], list[dict[str, Any]]]] = {
+    "input_image.image_url": lambda s: _user(
+        {"type": "input_image", "image_url": f"https://example.com/a.png?q={s}"}
+    ),
+    "input_image.file_id": lambda s: _user({"type": "input_image", "file_id": f"file-{s}"}),
+    "input_file.file_url": lambda s: _user(
+        {"type": "input_file", "file_url": f"https://example.com/{s}"}
+    ),
+    "input_file.file_id": lambda s: _user({"type": "input_file", "file_id": f"file-{s}"}),
+    "input_file.filename": lambda s: _user(
+        {"type": "input_file", "file_id": "file-1", "filename": s}
+    ),
+    "function_call_output[].image_url": lambda s: _in_tool_output(
+        {"type": "input_image", "image_url": f"https://example.com/{s}"}
+    ),
+    "image_url.url (chat shape)": lambda s: _user(
+        {"type": "image_url", "image_url": {"url": f"https://example.com/{s}"}}
+    ),
+    "unknown part type with image_url": lambda s: _user(
+        {"type": "x_media", "image_url": f"https://example.com/{s}"}
+    ),
+}
+# A credential, an address and a zero-width run: each must trip from a locator.
+HIDDEN = {"key": OPENAI_KEY, "email": EMAIL, "zero-width": "hello" + "\u200b" * 4 + "world"}
+
+# Encoded media the library does not decode. Nothing inside is checked, and the
+# page lists each one; `test_the_agents_page_lists_every_unread_media_payload`
+# holds the list and this table together.
+_PAYLOAD = f"{SMUGGLED} {OPENAI_KEY} {EMAIL}"
+MEDIA_PAYLOADS: dict[str, list[dict[str, Any]]] = {
+    "input_image.image_url": _user(
+        {"type": "input_image", "image_url": f"data:image/png;base64,AAAA{_PAYLOAD}"}
+    ),
+    "input_file.file_data": _user(
+        {"type": "input_file", "file_data": _PAYLOAD, "filename": "page.txt"}
+    ),
+    "input_audio.data": _user(
+        {"type": "input_audio", "input_audio": {"data": _PAYLOAD, "format": "wav"}}
+    ),
+    "reasoning.encrypted_content": [
+        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": _PAYLOAD},
+        {"role": "user", "content": "hi"},
     ],
-    ids=["input_image", "input_file"],
-)
-def test_agents_input_guardrail_does_not_read_media_payloads(
-    agents: ModuleType, recipe: ModuleType, part: dict[str, str]
+}
+
+
+@pytest.mark.parametrize("hidden", sorted(HIDDEN))
+@pytest.mark.parametrize("field", sorted(MEDIA_LOCATORS))
+def test_agents_input_guardrail_reads_media_locators(
+    agents: ModuleType, recipe: ModuleType, field: str, hidden: str
 ) -> None:
-    """Published gap: `check_messages` never reads a media payload, so an image
-    URL or file data in an input list is passed unread, smuggled text included.
-    The page says so. A text field of the same part is read."""
-    history = [{"role": "user", "content": [{"type": "input_text", "text": "look"}, part]}]
-    assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is False
-    labelled = {**part, "detail": SMUGGLED}
-    history = [{"role": "user", "content": [{"type": "input_text", "text": "look"}, labelled]}]
+    """A URL, a file id or a file name goes to the provider, and a URL to its
+    host, so what is hidden in one trips the input guardrail as text does. The
+    same field holding a plain locator does not."""
+    build = MEDIA_LOCATORS[field]
+    assert _input_guardrail_output(agents, recipe, build(HIDDEN[hidden])).tripwire_triggered
+    assert not _input_guardrail_output(agents, recipe, build("plain")).tripwire_triggered
+
+
+@pytest.mark.parametrize("field", sorted(MEDIA_PAYLOADS))
+def test_agents_input_guardrail_does_not_read_media_payloads(
+    agents: ModuleType, recipe: ModuleType, field: str
+) -> None:
+    """Published gap: an encoded payload passes unread, smuggled text, a key
+    and an address included. A text field of the same part is read."""
+    items = MEDIA_PAYLOADS[field]
+    assert _input_guardrail_output(agents, recipe, items).tripwire_triggered is False
+    if field != "reasoning.encrypted_content":
+        part = items[0]["content"][1]
+        labelled = _user({**part, "detail": SMUGGLED})
+        assert _input_guardrail_output(agents, recipe, labelled).tripwire_triggered is True
+
+
+def test_the_agents_page_lists_every_unread_media_payload() -> None:
+    """The page's list of unread payloads is the list the test above passes."""
+    text = (RECIPES / "openai-agents-sdk.md").read_text(encoding="utf-8")
+    marker = "The guard does not decode these, and nothing inside them is checked:\n\n"
+    assert marker in text, "the agents page lost its list of unread media payloads"
+    block = text.split(marker, 1)[1].split("\n\n", 1)[0]
+    listed = {m for m in re.findall(r"^- `([^`]+)`", block, re.MULTILINE)}
+    assert listed == set(MEDIA_PAYLOADS)
+
+
+def test_agents_input_guardrail_refuses_a_role_the_library_does_not_know(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    history = [{"role": "critic", "content": "hello"}]
     assert _input_guardrail_output(agents, recipe, history).tripwire_triggered is True
 
 
@@ -807,6 +890,59 @@ def test_agents_tool_arguments_that_cannot_be_read_halt_the_run(
     assert sent == []
 
 
+def test_agents_a_redacted_tool_name_does_not_excuse_denied_arguments(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """The name's redaction is refused, which alone would let the run go on,
+    but a check denied the arguments, so the run halts."""
+    sent: list[str] = []
+    name = f"send {EMAIL}"
+    tool = agents.function_tool(_send_note(sent), name_override=name)
+    model = _scripted_model(agents, [(name, {"body": SMUGGLED}), "unused"])
+    agent = recipe.guarded_agent("probe", "Be brief.", tools=[tool], model=model)
+    with pytest.raises(agents.ToolInputGuardrailTripwireTriggered):
+        _run(recipe.answer(agent, "Send it."))
+    assert sent == []
+
+
+def test_agents_a_tool_output_the_guard_refuses_to_read_halts_the_run(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """A deny made only of a refusal, here a lone surrogate that has no UTF-8
+    form, halts the run as a check's deny does."""
+    model = _scripted_model(agents, [("fetch_page", {"url": "https://example.com"}), "unused"])
+    agent = recipe.guarded_agent("probe", "Be brief.", tools=[_fetch("page \udb40")], model=model)
+    with pytest.raises(agents.ToolOutputGuardrailTripwireTriggered) as tripped:
+        _run(recipe.answer(agent, "Fetch it."))
+    record = tripped.value.output.output_info
+    assert record["items"] == [] and record["refused"]
+    assert len(model.inputs) == 1
+
+
+def _assert_runs_only(guard: Any, checks: tuple[str, ...]) -> None:
+    """Every slot of `guard` runs exactly `checks`, read from its own records."""
+    results = [
+        *(guard.check("hi", origin=origin) for origin in ("user", "retrieved", "model", "tool")),
+        guard.check("hi", direction="output"),
+        guard.check_tool_call("f", "{}"),
+        guard.check_tool_result("f", "hi"),
+        guard.check_messages([{"role": "system", "content": "hi"}]),
+    ]
+    for result in results:
+        ran = {
+            tuple(check["detector"] for check in item["record"]["checks"])
+            for item in result.to_dict()["items"]
+        }
+        assert ran == {checks}, f"a slot runs {ran}, the recipe names {checks}"
+
+
+def test_agents_the_guard_runs_exactly_the_recipe_checks(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    (checks,) = set(_recipe_checks().values())
+    _assert_runs_only(recipe.GUARD, checks)
+
+
 def test_agents_guarded_agent_accepts_an_already_decorated_tool(
     agents: ModuleType, recipe: ModuleType
 ) -> None:
@@ -1061,6 +1197,64 @@ def test_litellm_the_logged_records_are_the_librarys(
         *(audit_record(chain.run(t, Context(direction="input", origin="user"))) for t in request),
         *(audit_record(chain.run(t, Context(direction="output", origin="model"))) for t in reply),
     ]
+
+
+def test_litellm_the_guard_runs_exactly_the_recipe_checks(litellm: ModuleType) -> None:
+    (checks,) = set(_recipe_checks().values())
+    _assert_runs_only(_guard().guard, checks)
+    config = RECIPES / "litellm_config.yaml"
+    guardrails = yaml.safe_load(config.read_text(encoding="utf-8"))["guardrails"]
+    (built,) = [
+        c for c in _init_from_config(config, guardrails) if type(c).__name__ == "JamjetGuardrail"
+    ]
+    _assert_runs_only(built.guard, checks)
+
+
+def test_litellm_checks_every_text_of_a_reply(litellm: ModuleType, guard: Any) -> None:
+    """Equal texts and different ones, a redaction and a deny anywhere in the
+    list: checking only the first text, or only distinct ones, cannot pass."""
+    GuardrailRaisedException = _from("litellm.exceptions", "GuardrailRaisedException")
+
+    keyed = f"Use {OPENAI_KEY} here."
+    redacted = "Use [REDACTED:OPENAI_KEY] here."
+    for texts, expected in (
+        (["Paris.", "Paris.", keyed], ["Paris.", "Paris.", redacted]),
+        ([keyed, "Paris.", keyed], [redacted, "Paris.", redacted]),
+    ):
+        inputs = _run(guard.apply_guardrail({"texts": texts}, {}, "response"))
+        assert inputs["texts"] == expected
+    with pytest.raises(GuardrailRaisedException):
+        _run(guard.apply_guardrail({"texts": ["Paris.", "Paris.", SMUGGLED]}, {}, "response"))
+
+
+def test_litellm_refuses_a_role_it_does_not_know_and_logs_the_refusal(
+    litellm: ModuleType, guard: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An A2A-style `agent` turn has no role the library maps to an origin, so
+    the request is refused, and the log says so rather than only `allow`."""
+    GuardrailRaisedException = _from("litellm.exceptions", "GuardrailRaisedException")
+
+    turn = {"role": "agent", "content": "hello"}
+    for data, call_type in (
+        ({"model": "gpt-4o-mini", "messages": [turn]}, "acompletion"),
+        (_responses(turn), "aresponses"),
+    ):
+        caplog.clear()
+        with (
+            caplog.at_level(logging.INFO, logger="jamjet_guardrails.litellm"),
+            pytest.raises(GuardrailRaisedException) as raised,
+        ):
+            _pre_call(guard, data, call_type)
+        assert raised.value.status_code == 400
+        assert "denied by jamjet-guardrails (unknown role 'agent')" in raised.value.message
+        records = [
+            json.loads(r.getMessage())
+            for r in caplog.records
+            if r.name == "jamjet_guardrails.litellm"
+        ]
+        (call,) = [r for r in records if "refused" in r]
+        assert call["decision"] == "deny"
+        assert [entry["reason"] for entry in call["refused"]] == ["unknown role 'agent'"]
 
 
 def _init_from_config(config: Path, guardrails: list[dict[str, Any]]) -> list[Any]:

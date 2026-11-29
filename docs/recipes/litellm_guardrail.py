@@ -30,10 +30,14 @@ def log_records(record: dict[str, Any]) -> None:
 
     LiteLLM passes most request text twice, in `texts` and in
     `structured_messages`. The two records of one text are equal, because
-    `saw` is the hash of the text, so the second is not logged again.
+    `saw` is the hash of the text, so the second is not logged again. A call
+    with a refusal, such as a message whose role the library does not know,
+    also logs the whole call record, whose `refused` says what and why.
     """
     for line in dict.fromkeys(json.dumps(item["record"]) for item in record["items"]):
         AUDIT_LOG.info(line)
+    if record["refused"]:
+        AUDIT_LOG.info(json.dumps(record))
 
 
 class JamjetGuardrail(CustomGuardrail):

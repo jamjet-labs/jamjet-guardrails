@@ -75,7 +75,7 @@ from agents import (
 from agents.mcp import MCPServer
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from jamjet_guardrails import Blocked, Guard, GuardResult
+from jamjet_guardrails import Blocked, Guard, GuardResult, Origin
 
 CHECKS = ["injection-structural", "pii", "secrets"]
 
@@ -130,9 +130,43 @@ def _refused_redaction(result: GuardResult) -> bool:
     return (
         result.decision == "deny"
         and all(item.result.decision != "deny" for item in result.items)
-        and bool(result.refused)
         and all(entry.field in redacted for entry in result.refused)
     )
+
+
+# Keys whose string locates or names media rather than carrying it. The guard
+# leaves media parts unread, so the recipe checks these itself.
+LOCATORS = ("image_url", "file_url", "file_id", "filename")
+
+
+def _locators(value: Any) -> list[str]:
+    """Every locator string in an input item, whatever its part types are called.
+
+    A `data:` URL is the media itself, not a locator, so it stays unread.
+    """
+    if isinstance(value, (list, tuple)):
+        return [text for each in value for text in _locators(each)]
+    if not isinstance(value, dict):
+        return []
+    found: list[str] = []
+    for key, item in value.items():
+        if key == "image_url" and isinstance(item, dict):
+            item = item.get("url")
+        if key in LOCATORS and isinstance(item, str):
+            found += [] if item.startswith("data:") else [item]
+        else:
+            found += _locators(item)
+    return found
+
+
+def _origin(item: Any) -> Origin:
+    """The origin the guard gives an input item's text."""
+    role = item.get("role") if isinstance(item, dict) else "user"
+    if role is None:
+        kind = str(item.get("type", ""))
+        return "tool" if kind.endswith(("_output", "_result")) else "model"
+    by_role: dict[str, Origin] = {"assistant": "model", "tool": "tool", "function": "tool"}
+    return by_role.get(role, "user")
 
 
 @input_guardrail(run_in_parallel=False)
@@ -146,12 +180,14 @@ async def jamjet_input(
     already have been sent.
     """
     if isinstance(input, str):
-        result = await GUARD.acheck(input)
+        results = [await GUARD.acheck(input)]
     else:
-        result = await GUARD.acheck_messages(input)
+        results = [await GUARD.acheck_messages(input)]
+        for item in input:
+            results += [await GUARD.acheck(text, origin=_origin(item)) for text in _locators(item)]
     return GuardrailFunctionOutput(
-        output_info=[item["record"] for item in result.to_dict()["items"]],
-        tripwire_triggered=result.decision != "allow",
+        output_info=[each["record"] for r in results for each in r.to_dict()["items"]],
+        tripwire_triggered=any(result.decision != "allow" for result in results),
     )
 
 
@@ -315,7 +351,37 @@ Given a list of items, it reads every one with `check_messages`: message text
 and text parts, items that are not messages, such as a tool output carried in a
 conversation history, and system and developer messages, because the guard is
 built with `check_system=True` and such a list can be a conversation replayed
-from elsewhere.
+from elsewhere. A message whose role the library does not know, such as
+`critic`, is refused, and that trips the guardrail
+(`test_agents_input_guardrail_refuses_a_role_the_library_does_not_know`).
+
+**Media: locators are read, payloads are not.** `check_messages` never reads a
+media part. The strings that locate or name media are another matter: a URL, a
+file id or a file name goes to the provider, and a URL to its host as well, so a
+credential or an email address in one leaves with the request. So the recipe
+finds them itself, under the keys `image_url` (unless it holds a `data:` URL),
+`file_url`, `file_id` and `filename`, in every input item and in any part nested
+in one, such as an image in a tool output list, whatever the part's type is
+called. Each is checked as input text with the origin its item has, and
+anything but `allow` trips the input guardrail as text does. Each one adds a
+record to `output_info`. `test_agents_input_guardrail_reads_media_locators`
+covers every one of those places with a key, an email address and a zero-width
+run.
+
+The encoded payloads are a different case.
+The guard does not decode these, and nothing inside them is checked:
+
+- `input_image.image_url`, when it holds a `data:` URL
+- `input_file.file_data`
+- `input_audio.data`
+- `reasoning.encrypted_content`
+
+So text in an image, the contents of a document and a `data:` URL that carries
+text all pass unread. The recipe before `Guard` ran its checks over the encoded
+form of these, which caught only what happened to survive the encoding.
+`test_agents_input_guardrail_does_not_read_media_payloads` recomputes the list,
+and `test_the_agents_page_lists_every_unread_media_payload` holds this page to
+it.
 
 **Input guardrails run beside the model by default.** The SDK's default for
 `input_guardrail` is `run_in_parallel=True`, which starts the model call while
@@ -374,7 +440,7 @@ path with an in-memory server.
 The recipe writes no record of its own. Every guardrail puts the library's
 record in `output_info`, so it is on the exception when a tripwire fires and on
 the run result when one does not. The input guardrail's `output_info` is a list
-with one `audit_record` per text it checked. The other three put the call's
+with one `audit_record` per text it checked, media locators included. The other three put the call's
 record there, `GuardResult.to_dict()`, which holds the same `audit_record` for
 each string it checked, and on a redacted reply `jamjet_output` adds the
 `redacted` text beside it. `test_agents_the_records_in_output_info_are_the_librarys`
@@ -403,11 +469,8 @@ sets out the boundaries this recipe inherits:
   it is generated, and the output guardrail runs on the final output after
   that, so a `redact` or `deny` on the reply fires when the client already has
   the text. The streamed path is not tested here.
-- Media payloads in an input list are not read. `check_messages` passes the
-  `image_url` of an `input_image` and the `file_data` of an `input_file`
-  unread, so text hidden in one reaches the model unchecked; the other fields
-  of such a part are read.
-  `test_agents_input_guardrail_does_not_read_media_payloads` recomputes this.
+- Encoded media and encrypted reasoning in an input list are not read. The
+  list is under "Media: locators are read, payloads are not" above.
 
 ## What the checks do not catch
 

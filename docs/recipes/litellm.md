@@ -77,10 +77,14 @@ def log_records(record: dict[str, Any]) -> None:
 
     LiteLLM passes most request text twice, in `texts` and in
     `structured_messages`. The two records of one text are equal, because
-    `saw` is the hash of the text, so the second is not logged again.
+    `saw` is the hash of the text, so the second is not logged again. A call
+    with a refusal, such as a message whose role the library does not know,
+    also logs the whole call record, whose `refused` says what and why.
     """
     for line in dict.fromkeys(json.dumps(item["record"]) for item in record["items"]):
         AUDIT_LOG.info(line)
+    if record["refused"]:
+        AUDIT_LOG.info(json.dumps(record))
 
 
 class JamjetGuardrail(CustomGuardrail):
@@ -224,12 +228,19 @@ LiteLLM allows rewriting in both directions for a reply that is not streamed,
 so `redact` there does what it says.
 A `deny` raises `GuardrailRaisedException` with `blocked_content=True`, which is
 the type LiteLLM itself counts as a guardrail block rather than a guardrail
-failure. Its message names the checks that denied and never quotes the content,
-because the content is what was denied.
+failure. Its message names the checks that denied, or the reason the guard
+refused something it could not read, and never quotes the content, because the
+content is what was denied.
 
 Each text is checked on its own, and the texts of a chat request include the
 system prompt and every earlier turn. So an earlier message the guard would
 deny is denied again on every later request in that conversation.
+
+A message whose role the library does not know, such as the `agent` role of an
+A2A turn, is refused rather than passed: on a chat completions request and on a
+`/v1/responses` request alike, the proxy answers 400 with "denied by
+jamjet-guardrails (unknown role 'agent')".
+`test_litellm_refuses_a_role_it_does_not_know_and_logs_the_refusal` holds both.
 
 The tool calls in an earlier assistant turn have already run, so the policy sets
 `on_redact: {"tool_call": "rewrite"}`: a redaction in their arguments is written
@@ -277,13 +288,21 @@ Every distinct text in a request or a reply produces one JSON line on the
 `jamjet_guardrails.litellm` logger at INFO, written by the guard's result sink,
 `log_records`. LiteLLM passes most request text twice, in `texts` and in
 `structured_messages`, and it is still one line
-(`test_litellm_logs_each_text_once_though_litellm_passes_it_twice`). The line is the library's own `audit_record` for that text, and
+(`test_litellm_logs_each_text_once_though_litellm_passes_it_twice`). The line
+is the library's own `audit_record` for that text, and
 `test_litellm_the_logged_records_are_the_librarys` holds it there: the combined
 decision, and for each check its name, its version, its own decision, the spans
-it matched, and `saw`, the SHA-256 of the exact text it inspected. The record
-holds no content, so it can go to an ordinary log. Send that logger wherever your proxy's logs go and
-you can say afterwards which check at which version made a decision about which
-text.
+it matched, and `saw`, the SHA-256 of the exact text it inspected.
+
+A refusal is no check's record. So when the guard refuses something in a call,
+such as a message whose role it does not know, the call also logs one line
+holding the library's whole call record, `GuardResult.to_dict()`, with decision
+`deny` and a `refused` list that says where and why. The log never shows only
+`allow` for a request the guard refused.
+
+No record holds content, so the logger can go to an ordinary log. Send it
+wherever your proxy's logs go and you can say afterwards which check at which
+version made a decision about which text.
 
 ## Where this does not reach
 
