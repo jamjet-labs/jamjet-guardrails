@@ -7,30 +7,43 @@ decided as a single JSON object. Nothing here decides anything: the verdict is
 (``null`` on a deny).
 
 Exit codes. ``0`` is an allow. ``1`` is a redact or a deny. ``2`` is no verdict
-at all: a bad invocation, stdin that is not valid UTF-8, or a fault inside this
-command. The last is a ``2`` and not a ``1`` so that a script cannot read a
-crash as a deny, and never a ``0``: a run that did not decide must not look like
-one that allowed. On ``2`` stdout is empty and stderr is one plain line.
+at all: a bad invocation, stdin that is not UTF-8 text, a verdict that could not
+be written whole, or a fault inside this command. That last is a ``2`` and not a
+``1`` so that a script cannot read a crash as a deny, and never a ``0``: a run
+that did not decide must not look like one that allowed. ``130`` is Ctrl-C. On
+``2`` stdout is empty (or, if the write failed part way, holds no newline) and
+stderr is one plain line. The code is decided only after the whole object and its
+newline have been written and flushed.
 
 What reaches the two streams. The record holds no text, only each check's name,
 version and decision, the type and span of each finding, and a SHA-256 of what
-the check read. On a deny ``content`` is ``null``, so nothing the caller sent is
-written anywhere. On a redact ``content`` is the rewrite, which is what the
-caller asked for. Every message on stderr is built from this module's own words
-and from the command line, and never from stdin or from the message of an
-exception: an exception's message can quote the content it was raised over, and
-a library's message about a policy file quotes the file's keys and values, which
-is wrong in a CI log if the path was a credentials file.
+the check read. On a deny ``content`` is ``null``, and on a redact it is the
+rewrite, so no text that was sent is printed on a deny and the redacted text is
+not printed on a redact. The hash is the exception that matters: it is of the
+whole input, unsalted, so a short or guessable input can be confirmed from it,
+and the help and the changelog say so. Every message on stderr is built from this
+module's own words, from the command line, and, for a policy that will not load,
+from the library's message about that policy, which names the key or check at
+fault. That last is safe because the policy is judged before stdin is read: no
+text that was sent is in the process yet. A message that comes from an exception
+raised while a text is being checked is never printed, only the exception's
+class, because such a message can quote the content it was raised over.
 
-stdin is read as bytes and decoded as strict UTF-8. Nothing is repaired or
-guessed: bytes that are not UTF-8, UTF-16 included, are a ``2``. A byte-order
-mark decodes to the character it is and is checked with the rest, a NUL is a
-character like any other, and empty input is checked and answered like any
-other text. There is no size limit; all of stdin is read and checked.
+stdin is read as bytes, to the true end of the input, and decoded as strict
+UTF-8. A descriptor that is non-blocking (a parent can make it so, and the mode
+is shared) gives "nothing yet" as ``None`` or ``EAGAIN``, which is a reason to
+wait until it is readable and never the end; only an empty read is the end. The
+mode is not changed. Nothing is repaired or guessed: bytes that are not UTF-8
+are a ``2``, and so is a NUL byte, because UTF-16 and UTF-32 text without a
+byte-order mark is valid UTF-8 full of NULs and every pattern misses it. A
+byte-order mark decodes to the character it is and is checked with the rest, and
+empty input is checked and answered like any other text. There is no size limit.
 
 stdout is written as bytes, UTF-8 whatever the terminal's locale, as one line:
 the characters ``splitlines`` would also break at are escaped, so a reader that
-splits on more than newline still sees one object.
+splits on more than newline still sees one object. Every byte is written: a short
+write, ``None`` or ``EAGAIN`` waits until the descriptor is writable and goes on,
+and anything else is a ``2``.
 """
 
 from __future__ import annotations
@@ -39,13 +52,15 @@ import argparse
 import contextlib
 import json
 import os
+import select
 import sys
+import time
 from collections.abc import Sequence
 from typing import Any, NoReturn, cast
 
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Guard, GuardResult
-from jamjet_guardrails.policy import POLICIES
+from jamjet_guardrails.policy import POLICIES, load_policy
 from jamjet_guardrails.scan.positions import safe_line
 from jamjet_guardrails.types import _DIRECTIONS, _ORIGINS, Direction, Origin
 
@@ -54,7 +69,17 @@ _PROG = "jamjet-guardrails check"
 # The line breaks `str.splitlines` knows that JSON does not escape. The rest of
 # what it breaks at (CR, VT, FF, FS, GS, RS) is a control character, which JSON
 # escapes already.
-_LINE_BREAKS = {"\u0085": "\\u0085", " ": "\\u2028", " ": "\\u2029"}
+_LINE_BREAKS = {"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+# How much of stdin is asked for in one read.
+_CHUNK = 1 << 20
+# Seconds to wait when a stream has no descriptor to wait on.
+_POLL = 0.01
+# Rounds in a row in which a stream was waited on and then still took nothing,
+# after which the write is given up as a failure and not retried for ever.
+_STALLS = 100
+# What is kept of a message that comes from a library.
+_MESSAGE_LIMIT = 2000
 
 _DESCRIPTION = """\
 Read text on stdin, check it under a policy, and print the verdict as one JSON
@@ -63,35 +88,44 @@ verdict was given."""
 
 _EPILOG = """\
 stdin:
-  Read as bytes and decoded as strict UTF-8. Anything else, UTF-16 included,
-  is exit 2: nothing is repaired or guessed. A leading byte-order mark is kept
-  and checked as a character, a NUL is a character, and empty input is checked
+  Read as bytes, to the end of the input (a slow or non-blocking pipe is waited
+  on), and decoded as strict UTF-8. Anything else is exit 2: nothing is repaired
+  or guessed. A NUL byte is refused, because UTF-16 and UTF-32 text is full of
+  them and would be read as nonsense instead of as the text it holds. A leading
+  byte-order mark is kept and checked as a character, and empty input is checked
   like any other text. The text is checked exactly as sent, a trailing newline
   included, and there is no size limit.
 
 stdout:
-  One JSON object, then one newline, in UTF-8. It is what Guard.check(...)
-  .to_dict() records, which holds each check's name, version and decision, the
-  type and span of each finding, and a SHA-256 of what the check read, and
-  never the text itself, plus "content":
+  One JSON object, then one newline, in UTF-8, written in full before the exit
+  code is decided. It is what Guard.check(...).to_dict() records, which holds
+  each check's name, version and decision, the type and span of each finding and
+  a SHA-256 of what the check read, plus "content":
 
     {"decision": "allow" | "redact" | "deny",
      "items": [...], "skipped": [...], "refused": [...],
      "content": "the text to use" | null}
 
   "content" is the input unchanged on allow, the rewritten text on redact and
-  null on deny. On a deny nothing that was sent is written to stdout or stderr.
+  null on deny. On a deny no text that was sent is printed, and on a redact the
+  redacted text is not printed. The verdict does carry a SHA-256 of the input,
+  in the saw field of each check, so a short or guessable input (one id number,
+  one card number) can be confirmed from it. Treat the verdict as you treat the
+  input, or drop the saw fields before you store it.
 
 exit codes:
   0  allow
   1  redact or deny
-  2  no verdict: bad invocation, stdin that is not UTF-8, or a fault inside
-     the command (stdout is empty and stderr is one line)
+  2  no verdict: bad invocation, stdin that is not UTF-8 text, a verdict that
+     could not be written whole, or a fault inside the command (stdout is
+     empty and stderr is one line)
+
+  130 is Ctrl-C. Treat any exit code other than 0 as not allowed.
 """
 
 
 class _Refusal(Exception):
-    """This run cannot give a verdict; the message says why in words of our own."""
+    """This run cannot give a verdict; the message says why."""
 
 
 class _Parser(argparse.ArgumentParser):
@@ -99,6 +133,23 @@ class _Parser(argparse.ArgumentParser):
         # argparse's own `error` prints the usage block and exits, which is
         # several lines. The line below is the one a script sees.
         raise _Refusal(message)
+
+
+class _Once(argparse.Action):
+    """An option that may be given once: a second `--policy` is not settled by taking the last."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        seen = f"_{self.dest}_seen"
+        if getattr(namespace, seen, False):
+            parser.error(f"argument {option_string}: given more than once")
+        setattr(namespace, seen, True)
+        setattr(namespace, self.dest, values)
 
 
 def _parser() -> _Parser:
@@ -114,18 +165,21 @@ def _parser() -> _Parser:
     )
     parser.add_argument(
         "--policy",
+        action=_Once,
         default="default",
         metavar="NAME_OR_PATH",
         help=(
             f"a named policy ({named}) or the path of a policy file. A value ending in "
             ".json or .toml is read as a file (TOML needs Python 3.11 or later) and any "
-            "other value must be a named policy, which is the rule Guard and load_policy "
-            "apply. A refused policy is reported without quoting the file; "
-            "load_policy(path) in Python shows the reason. (default: %(default)s)"
+            "other value must be a named policy. That is the rule Guard and load_policy "
+            "apply, so a file called default in the current directory is not read. A "
+            "refused file is reported with the library's reason, which names the key or "
+            "check that is wrong. (default: %(default)s)"
         ),
     )
     parser.add_argument(
         "--direction",
+        action=_Once,
         choices=_DIRECTIONS,
         default="input",
         help=(
@@ -135,11 +189,14 @@ def _parser() -> _Parser:
     )
     parser.add_argument(
         "--origin",
+        action=_Once,
         choices=_ORIGINS,
-        default="user",
+        default=None,
         help=(
             "where the text came from. On input it selects that origin's list of checks; "
-            "on output it is recorded in the verdict (default: %(default)s)"
+            "on output it is recorded in the verdict. When it is not given, Guard.check "
+            "decides, as it does for a caller of the library "
+            "(default: user on input, model on output)"
         ),
     )
     return parser
@@ -153,19 +210,102 @@ def _say(message: str) -> None:
         sys.stderr.flush()
 
 
+def _fault(exc: BaseException) -> str:
+    # The class only. The message of an exception raised while a text is being
+    # checked can hold that text.
+    return f"internal error ({type(exc).__name__}); nothing was decided"
+
+
+def _bounded(text: str) -> str:
+    return text if len(text) <= _MESSAGE_LIMIT else text[:_MESSAGE_LIMIT] + "..."
+
+
 def _guard(spec: str) -> Guard:
     """A ``Guard`` for ``spec``, which ``load_policy`` reads as a name or as a path."""
     try:
         return Guard(spec)
-    except GuardrailUnavailableError:
-        # Raised outside the block and with nothing of the library's message:
-        # for a policy file it quotes the file's keys, check names and values.
-        pass
-    named = ", ".join(sorted(POLICIES))
+    except GuardrailUnavailableError as exc:
+        reason = str(exc)
+    # The library's own message names the key or check that is wrong, and that is
+    # what an operator fixing a policy file needs. The file is theirs, and no text
+    # that was sent is in this process yet: the policy is judged before stdin.
+    # Only a value that is neither a listed name nor a file path is ours to word.
+    if spec in POLICIES or spec.endswith((".json", ".toml")):
+        raise _Refusal(_bounded(reason))
+    raise _Refusal(_unknown_name(spec))
+
+
+def _unknown_name(spec: str) -> str:
+    """Which names exist, and which of them this environment cannot use, and why."""
+    usable: list[str] = []
+    refused: list[str] = []
+    for name in sorted(POLICIES):
+        try:
+            load_policy(name)
+        except GuardrailUnavailableError as exc:
+            refused.append(f"{name}: {exc}")
+        else:
+            usable.append(name)
+    line = f"{spec[:200]!r} is not a named policy. The named policies are {', '.join(usable)}."
+    if refused:
+        line += " Listed but refused in this environment: " + "; ".join(refused) + "."
+    line += " A policy file path ends in .json or .toml."
+    return _bounded(line)
+
+
+def _wait(stream: Any, *, writing: bool) -> None:
+    """Block until the stream's descriptor is ready, or sleep where it has none."""
+    try:
+        fd = stream.fileno()
+        if writing:
+            select.select([], [fd], [])
+        else:
+            select.select([fd], [], [])
+    except (OSError, ValueError, AttributeError):
+        time.sleep(_POLL)
+
+
+def _read_all(source: Any) -> bytes | str:
+    """Everything up to the true end of the input, which is an empty read and nothing else."""
+    chunks: list[Any] = []
+    while True:
+        try:
+            chunk = source.read(_CHUNK)
+        except BlockingIOError:
+            chunk = None
+        if chunk is None:
+            # Nothing yet, not nothing more.
+            _wait(source, writing=False)
+            continue
+        if len(chunk) == 0:
+            break
+        chunks.append(chunk)
+    if chunks and isinstance(chunks[0], str):
+        return "".join(chunks)
+    return b"".join(chunks)
+
+
+def _text_of(data: bytes | str) -> str:
+    if isinstance(data, str):
+        nul = data.find("\x00")
+    else:
+        nul = data.find(b"\x00")
+    if nul >= 0:
+        # UTF-16 and UTF-32 without a mark are valid UTF-8 with a NUL between
+        # every pair of letters, and no pattern matches them.
+        raise _Refusal(
+            f"stdin holds a NUL byte (first at offset {nul}), so it is not UTF-8 text; "
+            "UTF-16 and UTF-32 text are full of them. Nothing was checked"
+        )
+    if isinstance(data, str):
+        return data
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # The offset only. The exception holds the bytes it failed on.
+        offset = exc.start
     raise _Refusal(
-        f"cannot load policy {spec!r}: a name is one of {named}; a path ends in .json or "
-        ".toml, can be read, and holds a valid policy whose checks are all installed. "
-        "Call load_policy on it in Python for the reason"
+        f"stdin is not valid UTF-8 (first bad byte at offset {offset}); nothing was checked"
     )
 
 
@@ -178,38 +318,29 @@ def _read_stdin() -> str:
     # (an embedding that swapped in `StringIO`) is read as the text it holds.
     source = getattr(stream, "buffer", stream)
     try:
-        data = source.read()
+        data = _read_all(source)
     except (OSError, ValueError):
         raise _Refusal("cannot read stdin") from None
-    if isinstance(data, str):
-        return data
-    try:
-        return bytes(data).decode("utf-8")
-    except UnicodeDecodeError as exc:
-        # The offset only. The exception holds the bytes it failed on.
-        offset = exc.start
-    raise _Refusal(
-        f"stdin is not valid UTF-8 (first bad byte at offset {offset}); nothing was checked"
-    )
+    return _text_of(data)
 
 
-def _check(guard: Guard, text: str, direction: Direction, origin: Origin) -> GuardResult:
+def _check(guard: Guard, text: str, direction: Direction, origin: Origin | None) -> GuardResult:
     try:
         return guard.check(text, direction=direction, origin=origin)
-    except GuardrailUnavailableError:
-        pass
-    raise _Refusal(
-        f"the policy cannot check direction {direction!r} with origin {origin!r}; "
-        "nothing was decided"
-    )
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - see below
+        # The chain lets `KeyboardInterrupt` and `SystemExit` through on purpose,
+        # because they are the operator's. Here a `SystemExit(0)` out of a check
+        # would end this process with exit code 0 and nothing on stdout, which
+        # reads as an allow. Only the parser's own `SystemExit`, for `--help`, is
+        # this command's to raise, and it is raised outside this function.
+        raise _Refusal(_fault(exc)) from None
 
 
 def _encoded(result: GuardResult) -> bytes:
     """The whole answer as bytes, built before any of it is written."""
     content = None if result.decision == "deny" else result.text
-    if result.decision != "deny" and content is None:
-        # No text to use is not an allow or a redact, whatever else it says.
-        raise _Refusal("the verdict carried no text to use; nothing was decided")
     record: dict[str, Any] = {**result.to_dict(), "content": content}
     line = json.dumps(record, ensure_ascii=False, allow_nan=False)
     for char, escaped in _LINE_BREAKS.items():
@@ -217,18 +348,55 @@ def _encoded(result: GuardResult) -> bytes:
     return (line + "\n").encode("utf-8")
 
 
+def _write_all(stream: Any, data: bytes) -> None:
+    """Every byte of ``data`` into ``stream`` and flushed, or an ``OSError``.
+
+    A raw file object (``python -u``, ``PYTHONUNBUFFERED``) returns the count it
+    took, or ``None`` when a non-blocking descriptor had no room, and a buffered
+    one raises ``BlockingIOError`` carrying how many bytes it took before it
+    stopped. Neither is the end: take what was taken, wait until the descriptor
+    can take more, and go on. Any other ``OSError`` is not waited for.
+    """
+    buffer = getattr(stream, "buffer", None)
+    if buffer is None:
+        # A text-only stand-in has no bytes to count.
+        stream.write(data.decode("utf-8"))
+        stream.flush()
+        return
+    view = memoryview(data)
+    stalls = 0
+    while len(view):
+        try:
+            taken = buffer.write(view)
+        except BlockingIOError as exc:
+            taken = getattr(exc, "characters_written", 0)
+        taken = taken or 0
+        view = view[taken:]
+        if taken:
+            stalls = 0
+            continue
+        stalls += 1
+        if stalls > _STALLS:
+            raise OSError("the stream took nothing")
+        _wait(buffer, writing=True)
+    stalls = 0
+    while True:
+        try:
+            buffer.flush()
+            return
+        except BlockingIOError:
+            stalls += 1
+            if stalls > _STALLS:
+                raise OSError("the stream flushed nothing") from None
+            _wait(buffer, writing=True)
+
+
 def _write(data: bytes) -> None:
     stream = sys.stdout
     if stream is None:
         raise _Refusal("stdout is closed, so the verdict cannot be delivered")
     try:
-        buffer = getattr(stream, "buffer", None)
-        if buffer is not None:
-            buffer.write(data)
-            buffer.flush()
-        else:
-            stream.write(data.decode("utf-8"))
-            stream.flush()
+        _write_all(stream, data)
     except (OSError, ValueError):
         _discard_the_rest(stream)
         raise _Refusal("cannot write the verdict to stdout") from None
@@ -237,9 +405,14 @@ def _write(data: bytes) -> None:
 def _discard_the_rest(stream: Any) -> None:
     """Point stdout at the null device, so the flush at interpreter exit cannot fail.
 
-    A reader that went away leaves bytes in the buffer, and the interpreter's own
-    flush at exit would then print an ``Exception ignored`` message of its own
-    and exit 120, which is neither of ours.
+    A reader that went away, or a file that is full, leaves bytes in the buffer,
+    and the interpreter's own flush at exit would then print an ``Exception
+    ignored`` message of its own and exit 120, which is neither of ours.
+
+    The redirect is one way and is not undone: after it, this process's stdout is
+    the null device. That is right for a command that is about to exit. A caller
+    that runs ``main`` in its own process and sees a write fail must not expect
+    to print to that stream again.
     """
     try:
         null = os.open(os.devnull, os.O_WRONLY)
@@ -254,7 +427,9 @@ def _discard_the_rest(stream: Any) -> None:
 def _run(argv: Sequence[str]) -> int:
     args = _parser().parse_args(list(argv))
     direction = cast(Direction, args.direction)
-    origin = cast(Origin, args.origin)
+    # `None` when it was not given, and `Guard.check` says what that means: the
+    # origin is not restated here, so it cannot drift from the library's.
+    origin = cast("Origin | None", args.origin)
     # The policy before stdin: a bad policy is refused with no input in the
     # process, and a long-running producer on the other end of the pipe is not
     # read for nothing.
@@ -270,8 +445,10 @@ def main(argv: Sequence[str]) -> int:
         return _run(argv)
     except _Refusal as refusal:
         _say(str(refusal))
+        return 2
+    except KeyboardInterrupt:
+        _say("interrupted; nothing was decided")
+        return 130
     except Exception as exc:  # noqa: BLE001 - fail closed on any fault
-        # Say only what kind of fault it was. The message of an
-        # exception raised while a text is being checked can hold that text.
-        _say(f"internal error ({type(exc).__name__}); nothing was decided")
-    return 2
+        _say(_fault(exc))
+        return 2

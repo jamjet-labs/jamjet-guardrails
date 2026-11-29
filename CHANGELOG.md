@@ -149,14 +149,21 @@ a number that changes quietly is a number nobody can rely on.
   imported; two new CI jobs run the tests against the pinned `openai` 3.60.0
   and `anthropic` 2.14.0, with every request going to a stub transport.
 - **`jamjet-guardrails check`, for shells, CI and other languages.** It reads
-  text on stdin and prints one JSON object: what `Guard.check` records, plus
-  `content`, the text to use, which is `null` on a deny. `--policy` takes a
-  named policy or the path of a policy file, and `--direction` and `--origin`
-  pick the checks. Exit `0` is an allow, `1` a redact or a deny, and `2` means
-  no verdict: a bad invocation, stdin that is not UTF-8, or a fault inside the
-  command. A deny sends back nothing that was sent in, and a refused policy
-  file is reported without quoting it. `jamjet-guardrails --help` now lists
-  `scan` and `check`.
+  text on stdin, to the end of the input, and prints one JSON object: what
+  `Guard.check` records, plus `content`, the text to use, which is `null` on a
+  deny. `--policy` takes a named policy or the path of a policy file,
+  `--direction` and `--origin` pick the checks, and without `--origin` the
+  origin follows the direction, as it does for `Guard.check`. Exit `0` is an
+  allow, `1` a redact or a deny, and `2` means no verdict: a bad invocation,
+  stdin that is not UTF-8 text (a NUL byte is refused, which also refuses
+  UTF-16 and UTF-32), a verdict that could not be written whole, or a fault
+  inside the command. Treat any exit code other than 0 as not allowed. On a
+  deny no text that was sent is printed, and on a redact the redacted text is
+  not printed. The verdict does carry a SHA-256 of the input, in the saw field
+  of each check, so a short or guessable input (one id number, one card
+  number) can be confirmed from it. Treat the verdict as you treat the input,
+  or drop the saw fields before you store it. `jamjet-guardrails --help` now
+  lists `scan` and `check`.
 
 ### Fixed
 
