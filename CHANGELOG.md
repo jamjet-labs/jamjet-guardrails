@@ -92,12 +92,23 @@ a number that changes quietly is a number nobody can rely on.
   `responses.create` and `messages.create`, sync and async. Going in, the
   messages (and the Responses `input`) go through `Guard.messages`, with every
   string in `extra_body` read as user text, and the request carries the
-  checked copies, rewritten on redact. `instructions` and the top-level
+  checked copies, rewritten on redact. A redaction of an `extra_body` key is
+  refused before anything is sent. `instructions` and the top-level
   `system` are system text: checked only with `check_system=True`, under the
   policy's `system` list. Coming out, every string of the reply is read,
-  whatever fields a provider or gateway adds and whatever a part's role says:
-  text runs the output list and tool-call text, of any type, the `tool_call`
-  list. One record each way. Nothing is opaque in a reply. A value under a
+  whatever fields a provider or gateway adds and whatever a part's role says.
+  Text runs the output list. Every string of a call (chat tool calls,
+  `function_call`, `shell_call`, `computer_call`, `apply_patch_call`,
+  `mcp_approval_request`, `tool_use`, a server tool), under any key and of any
+  type, runs the `tool_call` list, and what a call returned (its own `output`,
+  `outputs`, `result`, `results`, `error`, `logs` or `content`), a server
+  tool's results included, runs the output list. One record each way; in the
+  reply's record each item's `field` is its path in the reply, such as
+  `choices[1].message.content`. Four values are not read, because the
+  provider signs or encrypts them and the caller must send them back
+  unchanged: `encrypted_content`, `signature`, `encrypted_index`, and `data`
+  in a `redacted_thinking` block, each while it is one base64 token and
+  outside a call. Anything else under those keys is read. A value under a
   label key (ids, type names, roles, statuses, timestamps, the model name, the
   fingerprint, the service tier, token counts, finish and stop reasons, choice
   index) is left unread only while it holds labels (letters, digits, `_`, `.`
@@ -107,8 +118,9 @@ a number that changes quietly is a number nobody can rely on.
   unexpected type in a message is still refused before it is sent. On deny
   the call
   raises `Blocked`, and on redact the caller gets a rewritten copy while the
-  SDK's object is left as it was. A redaction that cannot reach the reply's
-  logprobs or audio, and a reply that is not an SDK object, raise
+  SDK's object is left as it was. A redaction that cannot be applied (it
+  cannot reach the reply's logprobs or audio, or two redacted keys would
+  become one key), and a reply that is not an SDK object, raise
   `GuardrailUnavailableError` and are recorded as denied. Any attribute the
   proxy does not guard, other than a dunder, raises
   `GuardrailUnavailableError` naming it. `models`, `files` and `embeddings`

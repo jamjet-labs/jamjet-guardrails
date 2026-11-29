@@ -28,15 +28,22 @@ A guarded ``create`` runs one ``Api``:
    message and every other string of ``extra_body`` behind as user text, and
    send the checked copies, never the caller's objects.
 5. Read every string of the reply (``Reader``), whatever its shape and role,
-   as model output, except labels under label keys; tool-call text takes the
-   ``tool_call`` list. The reply is copied and its strings located on the
-   calling thread, which for an async client is the event loop and costs time
-   linear in the reply's size; the checks run in ``Guard._check_reply``, in a
-   worker thread for an async client. On redact the caller gets a rebuilt
-   copy.
+   as model output, except labels under label keys and one base64 token
+   under an opaque key (``OPAQUE_KEYS``); a call's text takes the
+   ``tool_call`` list, and what the call returned (``RESULT_KEYS``) the
+   output list. On redact the caller gets a rebuilt copy.
+
+For an async client the event loop binds the call, dumps and copies what it
+sends, and copies the reply and locates its strings, each in time linear in the
+size of what it handles. Every check runs in a worker thread, and so do the
+write-back of a redaction and the rebuild of the reply, inside
+``Guard._check_reply``.
 
 Each direction writes one record through the guard's own sink, a reply that
-cannot be read included.
+cannot be read included. A redaction that cannot be applied is refused inside
+the check, so its record is a deny, as the caller sees. In the output record an
+item's ``field`` is the path of its string in the reply's own shape, such as
+``choices[1].message.content``.
 
 Every message raised here names an attribute path, a parameter or a type, and
 never a value a caller or a model supplied.
@@ -46,11 +53,19 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from jamjet_guardrails._messages import LABEL_KEYS, LABEL_TREES, _Copy, fresh, type_name
+from jamjet_guardrails._messages import (
+    LABEL_KEYS,
+    LABEL_TREES,
+    _Copy,
+    _step,
+    fresh,
+    is_identifier,
+    type_name,
+)
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Blocked, Guard, GuardResult
 
@@ -96,18 +111,46 @@ _LABEL = re.compile(r"[A-Za-z0-9_.-]{0,128}")
 #: held to it too.
 REPLY_LABELS = frozenset(NEVER_READ) | LABEL_KEYS | LABEL_TREES | frozenset({"name"})
 
-# Where a reply carries tool calls. Under a carrier every string is tool-call
-# text and takes the tool_call list, whatever its type: chat `tool_calls` and
-# `function_call`, and a Responses or Anthropic part of a call type.
+# Where a reply carries a call: under chat `tool_calls` and `function_call`, and
+# in an item or block whose type is `tool_use` or ends in one of the suffixes
+# (`function_call`, `shell_call`, `server_tool_use`, `mcp_approval_request`).
+# Every string of a call is tool-call text and takes the tool_call list,
+# whatever key it sits under and whatever its type, except under a result key.
 _CALL_FIELDS = frozenset({"tool_calls", "function_call"})
-_CALL_TYPES = frozenset({"function_call", "custom_tool_call", "tool_use"})
-# A server tool (`web_search_call`, `mcp_call`, `server_tool_use`): its name and
-# arguments are tool-call text; what it found or returned is model output.
-_TOOL_SUFFIXES = ("_call", "_tool_use")
+_CALL_TYPE = "tool_use"
+_CALL_SUFFIXES = ("_call", "_tool_use", "_approval_request")
 _ARGUMENTS = frozenset({"arguments", "input"})
+
+#: What a call returned. Under one of these keys of the call itself (a key of
+#: the item or block, or of a call under ``tool_calls`` or ``function_call``)
+#: strings are model output and take the output list. The same name deeper in
+#: a call, inside ``action`` or ``operation`` or a list of inputs, is the
+#: call's own text. When in doubt a key is not a result key: a result read as
+#: a call is checked more strictly, a call read as a result misses the
+#: ``tool_call`` list.
+RESULT_KEYS = frozenset({"output", "outputs", "result", "results", "error", "logs", "content"})
+
+#: Keys whose value a provider signs or encrypts and the caller must send back
+#: unchanged; the caller's program neither displays nor runs it. Left unread
+#: while the value is one base64 token (``_TOKEN``), read otherwise. Not in a
+#: call, where every string is the call's.
+OPAQUE_KEYS = frozenset({"encrypted_content", "signature", "encrypted_index"})
+#: The same for one key of one part type: a ``redacted_thinking`` block's ``data``.
+OPAQUE_PARTS: Mapping[str, str] = {"redacted_thinking": "data"}
+# One base64 or url-safe base64 token: ASCII letters, digits and `+ / - _`,
+# `=` padding at the end, no whitespace and nothing else. A redaction inside
+# one would hand the provider a blob it can no longer verify or decrypt.
+_TOKEN = re.compile(r"[A-Za-z0-9+/_-]*={0,2}")
+
+# How the strings under a position are read: as model output, as a call's own
+# keys (where a result key turns back to model output), as anything deeper in
+# a call, or as a call's arguments, checked whole.
+_TEXT, _CALL, _INSIDE, _WHOLE = "", "call", "inside", "arguments"
 
 _LOGPROBS = "a redaction cannot reach the logprobs, which repeat the reply's tokens"
 _AUDIO = "a redaction cannot reach the audio the reply carries"
+_COLLISION = "a redacted key would replace another key"
+_REBUILD = "the redacted reply could not be rebuilt"
 
 
 def shown(name: object) -> str:
@@ -346,12 +389,13 @@ def _prepare(
         raise TypeError(f"the arguments do not fit the signature of {api.path}")
     bound = found
     parameters = signature.parameters
+    package = str(getattr(method, "__module__", "")).split(".")[0]
 
     def is_given(name: str) -> bool:
         if name not in parameters:
             return False
         value = bound.arguments.get(name)
-        return not _not_given(value, parameters[name].default)
+        return not _not_given(value, parameters[name].default, package)
 
     rest: dict[str, object] | None = None
     if "extra_body" in parameters and is_given("extra_body"):
@@ -360,6 +404,8 @@ def _prepare(
             if is_given(name):
                 raise TypeError(f"{name} is given both as a parameter and in extra_body")
             bound.arguments[name] = rest.pop(name)
+    if "extra_body" in bound.arguments:
+        # Read above, or a not-given sentinel, which is not passed on.
         bound.arguments["extra_body"] = None
     given = {name: bound.arguments[name] for name in list(bound.arguments) if is_given(name)}
     streaming = _streaming(api, label, given.get("stream", False), allow_streaming)
@@ -371,26 +417,32 @@ def _prepare(
     return _Call(bound, streaming, messages, put)
 
 
-def _not_given(value: object, default: object) -> bool:
+def _not_given(value: object, default: object, package: str) -> bool:
     """True for None, the parameter's default, or either of the SDK's not-given sentinels.
 
-    The SDKs have two, ``NOT_GIVEN`` and ``omit``; a signature defaults to one.
-    The other is known by its class name in the same package as the default's,
-    so no SDK is imported.
+    The SDKs have two, ``NOT_GIVEN`` and ``omit``; a signature defaults to one,
+    or to None (``extra_body``). A sentinel is known by its class name in the
+    package of the default or of the SDK method, ``package``, so no SDK is
+    imported.
     """
     if value is None or value is default:
         return True
     kind = type(value)
-    package = type(default).__module__.split(".")[0]
-    return kind.__name__ in ("NotGiven", "Omit") and kind.__module__.split(".")[0] == package
+    home = kind.__module__.split(".")[0]
+    return kind.__name__ in ("NotGiven", "Omit") and home in (
+        type(default).__module__.split(".")[0],
+        package,
+    )
 
 
 def _with_extra_body(rest: object, put: Put) -> tuple[dict[str, Any], Put]:
     """The rest of ``extra_body`` as one user message of its leaf strings, read flat.
 
     Every string in it is read, under any key, and nothing is read as a part:
-    ``extra_body`` is the provider's options, not a message. A value JSON
-    cannot hold is left for the walk to refuse.
+    ``extra_body`` is the provider's options, not a message. A key that is not
+    an identifier is read as a key, as ``check_messages`` reads one, so a
+    redaction of it is refused before anything is sent; a redacted value is
+    sent rewritten. A value JSON cannot hold is left for the walk to refuse.
     """
     try:
         body = _Copy()(rest)
@@ -483,109 +535,153 @@ def same(left: object, right: object) -> bool:
     return left == right
 
 
+def _is_call(kind: str) -> bool:
+    return kind == _CALL_TYPE or kind.endswith(_CALL_SUFFIXES)
+
+
+def _opaque(kind: object, name: object, value: object) -> bool:
+    """True for one base64 token under an opaque key, in a part of type ``kind``."""
+    named = name in OPAQUE_KEYS or (type(kind) is str and OPAQUE_PARTS.get(kind) == name)
+    return named and type(value) is str and _TOKEN.fullmatch(value) is not None
+
+
 class Reader:
     """Every string of a reply, or of ``extra_body``, located for one check and written back.
 
-    In a reply nothing is opaque and nothing depends on a part's type or a
-    message's role: every string is the model's and is read, except a value
-    under a ``REPLY_LABELS`` key that holds only labels, and an exact echo of
-    what the call sent at the top. A mapping key that is not a label is read
-    too, and a rewrite renames it. Strings under a tool-call carrier are read
-    as tool-call text, arguments and inputs as arguments (decoded, and
-    rewritten in their form); everything else as model output. The strings go
-    to the walk as one message of plain parts, so no field is mistaken for a
-    part of another kind. In ``extra_body`` (``reply=False``) every string is
-    read as user input.
+    In a reply nothing depends on a message's role: every string is the
+    model's and is read, in the reply's own order, except a value under a
+    ``REPLY_LABELS`` key that holds only labels, one base64 token under an
+    opaque key outside a call, and an exact echo of what the call sent at the
+    top. A mapping key that is not a label is read too, and a rewrite renames
+    it. Every string of a call is tool-call text, its ``arguments`` or
+    ``input`` checked whole when a string or a mapping (decoded, and rewritten
+    in their form), except what the call returned, under a ``RESULT_KEYS`` key
+    of the call itself; everything else is model output. The strings go to the
+    walk as one message of plain parts, so no field is mistaken for a part of
+    another kind, and each keeps the path it has in the reply for the record.
+    In ``extra_body`` (``reply=False``) every string is read as user input,
+    and a key that is not an identifier as a key.
     """
 
     def __init__(self, *, reply: bool) -> None:
         self.reply = reply
-        # (holder, key): holder[key] is a string, or arguments (a string or mapping).
-        self.texts: list[tuple[Any, Any]] = []
-        self.calls: list[tuple[Any, Any]] = []
-        # (mapping, key): keys read as text, renamed on a rewrite.
-        self.text_keys: list[tuple[dict[str, Any], str]] = []
-        self.call_keys: list[tuple[dict[str, Any], str]] = []
+        # (holder, key, path): holder[key] is a string, or arguments (a string or mapping).
+        self.texts: list[tuple[Any, Any, str]] = []
+        self.calls: list[tuple[Any, Any, str]] = []
+        # (mapping, key, path): a reply's keys read as text, renamed on a rewrite.
+        self.text_keys: list[tuple[dict[str, Any], str, str]] = []
+        self.call_keys: list[tuple[dict[str, Any], str, str]] = []
+        # Keys of ``extra_body`` for the walk to read as keys: it refuses a redaction of one.
+        self.keys: list[str] = []
 
     def read(self, root: dict[str, Any], echoes: Mapping[str, Any] | None = None) -> None:
         """Every string in ``root``; a top-level field in ``echoes`` with that value is skipped."""
-        pending: list[tuple[Any, Any, str]] = []
-        self._fields(root, "", echoes, pending)
+        # A stack, filled in reverse, so the strings come out in the reply's own order.
+        pending: list[tuple[Any, Any, str, str]] = []
+        self._fields(root, _TEXT, "", echoes, pending)
         while pending:
-            holder, key, mode = pending.pop()
+            holder, key, mode, path = pending.pop()
             value = holder[key]
-            if type(value) is str:
-                (self.calls if mode == "call" else self.texts).append((holder, key))
+            if mode == _WHOLE:
+                self.calls.append((holder, key, path))
+            elif type(value) is str:
+                (self.texts if mode == _TEXT else self.calls).append((holder, key, path))
             elif type(value) is dict:
-                self._fields(value, mode, None, pending)
+                self._fields(value, mode, path, None, pending)
             elif type(value) is list:
-                pending.extend((value, number, mode) for number in range(len(value)))
+                pending.extend(
+                    (value, number, mode, f"{path}[{number}]")
+                    for number in reversed(range(len(value)))
+                )
 
     def _fields(
         self,
         container: dict[str, Any],
         mode: str,
+        path: str,
         echoes: Mapping[str, Any] | None,
-        pending: list[tuple[Any, Any, str]],
+        pending: list[tuple[Any, Any, str, str]],
     ) -> None:
-        # "call": everything is tool-call text; "tool": a server tool, whose
-        # name and arguments are; "": model output.
-        if self.reply and mode != "call":
-            kind = container.get("type")
-            if type(kind) is str and kind in _CALL_TYPES:
-                mode = "call"
-            elif type(kind) is str and kind.endswith(_TOOL_SUFFIXES):
-                mode = "tool"
-        for name, value in container.items():
+        kind = container.get("type") if self.reply else None
+        if mode == _TEXT and type(kind) is str and _is_call(kind):
+            mode = _CALL
+        found: list[tuple[Any, Any, str, str]] = []
+        for ordinal, (name, value) in enumerate(container.items()):
             if echoes is not None and name in echoes and same(echoes[name], value):
                 continue
-            calls = mode == "call" or (mode == "tool" and name in _ARGUMENTS | {"name"})
-            if type(name) is str and not _LABEL.fullmatch(name):
-                (self.call_keys if mode == "call" else self.text_keys).append((container, name))
+            at = _step(path, name, ordinal)
+            if type(name) is str:
+                self._key(container, name, mode, at)
             if self.reply and name in REPLY_LABELS and labels_only(value):
                 continue
-            if calls and name in _ARGUMENTS and type(value) in (str, dict):
-                self.calls.append((container, name))
+            if self.reply and mode == _TEXT and _opaque(kind, name, value):
                 continue
-            inner = "call" if calls or (self.reply and name in _CALL_FIELDS) else mode
-            pending.append((container, name, "" if inner == "tool" else inner))
+            if mode == _TEXT:
+                inner = _CALL if self.reply and name in _CALL_FIELDS else _TEXT
+            elif mode == _CALL and name in RESULT_KEYS:
+                inner = _TEXT
+            elif name in _ARGUMENTS and type(value) in (str, dict):
+                inner = _WHOLE
+            else:
+                inner = _INSIDE
+            found.append((container, name, inner, at))
+        pending.extend(reversed(found))
+
+    def _key(self, container: dict[str, Any], name: str, mode: str, at: str) -> None:
+        if not self.reply:
+            if not is_identifier(name):
+                self.keys.append(name)
+        elif not _LABEL.fullmatch(name):
+            keys = self.text_keys if mode == _TEXT else self.call_keys
+            keys.append((container, name, f"{at}(key)"))
 
     def message(self, role: str) -> dict[str, Any]:
         """The strings as one message: plain text parts, and tool calls of arguments."""
-        texts = [holder[key] for holder, key in self.texts]
-        message: dict[str, Any] = {"role": role, "content": texts + [k for _, k in self.text_keys]}
-        arguments = [holder[key] for holder, key in self.calls] + [k for _, k in self.call_keys]
+        content = [holder[key] for holder, key, _ in self.texts]
+        content += [key for _, key, _ in self.text_keys]
+        message: dict[str, Any] = {"role": role, "content": content}
+        arguments = [holder[key] for holder, key, _ in self.calls]
+        arguments += [key for _, key, _ in self.call_keys]
         if arguments:
             message["tool_calls"] = [{"function": {"arguments": a}} for a in arguments]
+        if self.keys:
+            message["keys"] = dict.fromkeys(self.keys)
         return message
 
-    def write(self, checked: dict[str, Any]) -> None:
-        """Each checked string back to its place; then each key renamed to its rewrite."""
+    def fields(self) -> tuple[list[str], list[str]]:
+        """The path of each string in what was read: the message's parts, then its calls."""
+        texts = [path for *_, path in self.texts] + [path for *_, path in self.text_keys]
+        calls = [path for *_, path in self.calls] + [path for *_, path in self.call_keys]
+        return texts, calls
+
+    def write(self, checked: dict[str, Any]) -> bool:
+        """Each checked string back to its place, then each key renamed to its rewrite.
+
+        A mapping is rebuilt once, in its order, however many of its keys are
+        renamed. False when two of its keys would then be the same key.
+        """
         content = checked["content"]
         calls = [call["function"]["arguments"] for call in checked.get("tool_calls", [])]
         texts, keys = content[: len(self.texts)], content[len(self.texts) :]
         values, call_keys = calls[: len(self.calls)], calls[len(self.calls) :]
-        for (holder, key), text in zip(self.texts, texts, strict=True):
+        for (holder, key, _), text in zip(self.texts, texts, strict=True):
             holder[key] = text
-        for (holder, key), value in zip(self.calls, values, strict=True):
+        for (holder, key, _), value in zip(self.calls, values, strict=True):
             holder[key] = value
-        for (mapping, old), new in [
+        renames: dict[int, tuple[dict[str, Any], dict[str, str]]] = {}
+        for (mapping, old, _), new in [
             *zip(self.text_keys, keys, strict=True),
             *zip(self.call_keys, call_keys, strict=True),
         ]:
-            _rename(mapping, old, new)
-
-
-def _rename(mapping: dict[str, Any], old: str, new: object) -> None:
-    if type(new) is not str or new == old or old not in mapping:
-        return
-    if new in mapping:
-        raise GuardrailUnavailableError(
-            "a redacted key of the reply would replace another key; it is not returned"
-        )
-    renamed = [(new if key == old else key, value) for key, value in mapping.items()]
-    mapping.clear()
-    mapping.update(renamed)
+            if type(new) is str and new != old:
+                renames.setdefault(id(mapping), (mapping, {}))[1][old] = new
+        for mapping, names in renames.values():
+            renamed = [(names.get(key, key), value) for key, value in mapping.items()]
+            if len({key for key, _ in renamed}) != len(renamed):
+                return False
+            mapping.clear()
+            mapping.update(renamed)
+        return True
 
 
 class UnreadableReply:
@@ -630,6 +726,9 @@ class _Read:
     reader: Reader | None
     unappliable: str | None
     refusal: str | None
+    # Set by `_check` on redact: the rebuilt reply, or why it could not be made.
+    rebuilt: Any = None
+    failed: str | None = None
 
 
 def _read(api: Api, reply: object, sent: dict[str, Any]) -> _Read:
@@ -657,33 +756,52 @@ def _read(api: Api, reply: object, sent: dict[str, Any]) -> _Read:
     return _Read(copy, [reader.message("assistant")], reader, _unappliable(copy), None)
 
 
+def _check(guard: Guard, reply: Any, read: _Read) -> GuardResult:
+    """Check the reply and, on redact, write the rewrites into its copy and rebuild it.
+
+    All of it inside ``Guard._check_reply``, before the record is written: a
+    redaction that cannot be applied is refused there, so the record is a deny.
+    """
+    reader, copy = read.reader, read.copy
+    if reader is None or copy is None:
+        return guard._check_reply(read.messages)
+
+    def apply(messages: Sequence[Any]) -> str | None:
+        if not reader.write(fresh(messages)[0]):
+            read.failed = _COLLISION
+            return read.failed
+        try:
+            rebuilt = type(reply).model_construct(**copy)
+        except Exception:  # noqa: BLE001 - a redacted reply that cannot be rebuilt is not returned
+            read.failed = _REBUILD
+            return read.failed
+        # The SDKs set these on the reply they built, and both call them public.
+        for name in _KEPT:
+            kept = getattr(reply, name, None)
+            if type(kept) is str:
+                setattr(rebuilt, name, kept)
+        read.rebuilt = rebuilt
+        return None
+
+    return guard._check_reply(
+        read.messages, unappliable=read.unappliable, fields=reader.fields(), apply=apply
+    )
+
+
 def _finish(api: Api, reply: Any, read: _Read, result: GuardResult) -> Any:
     if read.refusal is not None:
         raise GuardrailUnavailableError(f"{api.path} {read.refusal}; it is not returned")
     if result.decision == "deny" or result.messages is None:
         denied = any(item.result.decision == "deny" for item in result.items)
         reasons = {entry.reason for entry in result.refused}
-        if read.unappliable is not None and not denied and reasons == {read.unappliable}:
-            raise GuardrailUnavailableError(
-                f"{api.path} reply was not returned: {read.unappliable}"
-            )
+        for reason in (read.unappliable, read.failed):
+            if reason is not None and not denied and reasons == {reason}:
+                raise GuardrailUnavailableError(f"{api.path} reply was not returned: {reason}")
         raise Blocked(result)
     if result.decision == "allow":
         return reply
-    assert read.copy is not None and read.reader is not None
-    read.reader.write(fresh(result.messages)[0])
-    try:
-        rebuilt = type(reply).model_construct(**read.copy)
-    except Exception:  # noqa: BLE001 - a redacted reply that cannot be rebuilt is not returned
-        raise GuardrailUnavailableError(
-            f"{api.path} reply was redacted and could not be rebuilt; it is not returned"
-        ) from None
-    # The SDKs set these on the reply they built, and both call them public.
-    for name in _KEPT:
-        kept = getattr(reply, name, None)
-        if type(kept) is str:
-            setattr(rebuilt, name, kept)
-    return rebuilt
+    assert read.rebuilt is not None
+    return read.rebuilt
 
 
 def create(
@@ -714,9 +832,7 @@ def create(
             if call.streaming:
                 return reply
             read = _read(api, reply, sent_body(send_kwargs))
-            result = await Guard._in_thread(
-                guard._check_reply, read.messages, unappliable=read.unappliable
-            )
+            result = await Guard._in_thread(_check, guard, reply, read)
             return _finish(api, reply, read, result)
 
         return create_async
@@ -730,7 +846,6 @@ def create(
         if call.streaming:
             return reply
         read = _read(api, reply, sent_body(send_kwargs))
-        result = guard._check_reply(read.messages, unappliable=read.unappliable)
-        return _finish(api, reply, read, result)
+        return _finish(api, reply, read, _check(guard, reply, read))
 
     return create_sync

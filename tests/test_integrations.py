@@ -17,15 +17,19 @@ versions CI pins.
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import importlib
 import importlib.util
 import json
 import os
+import random
 import re
+import struct
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from importlib.metadata import version
 from pathlib import Path
@@ -717,8 +721,8 @@ def test_openai_responses_function_calls_and_reasoning_in_the_reply_are_checked(
     reply = _openai(server, Guard(on_result=sink)).responses.create(model="gpt-test", input="Hi")
     assert reply.output[0].summary[0].text == "Mail [REDACTED:EMAIL]."
     out = sink.records[1]["items"]
-    # The summary, the encrypted content and the echoed settings under output, the
-    # arguments under tool_call.
+    # The summary and the echoed settings under output, the arguments under
+    # tool_call; the encrypted content is one token and is not read.
     assert [item["slot"] for item in out].count("tool_call") == 1
 
     secret_call = {**call, "arguments": json.dumps({"token": SECRET})}
@@ -911,8 +915,8 @@ def test_anthropic_typed_blocks_from_an_earlier_reply_are_checked_and_sent() -> 
     assert sent[1]["input"] == {"city": "Paris"}
 
 
-def test_anthropic_thinking_redacted_thinking_and_signatures_are_all_read() -> None:
-    """On the reply side nothing is opaque: every string but a label is read."""
+def test_anthropic_thinking_and_text_where_a_signature_or_hidden_data_should_be_are_read() -> None:
+    """A signature or hidden data that is not one base64 token is read like any other text."""
     thinking = {"type": "thinking", "thinking": f"Ask {EMAIL}.", "signature": "sig opaque"}
     hidden = {"type": "redacted_thinking", "data": f"or {EMAIL}"}
     server = Server(anthropic_reply(thinking, hidden, {"type": "text", "text": "Done."}))
@@ -2026,6 +2030,34 @@ def test_tool_call_text_of_an_odd_type_takes_the_tool_call_list(shape: str) -> N
     assert EMAIL not in _dumped(got) and "[REDACTED:EMAIL]" in _dumped(got)
 
 
+# The table itself, so a key added to it or taken from it fails the test below.
+LABEL_KEYS_PINNED = {
+    "cache_control",
+    "call_id",
+    "completed_at",
+    "created",
+    "created_at",
+    "detail",
+    "finish_reason",
+    "format",
+    "id",
+    "index",
+    "is_error",
+    "media_type",
+    "model",
+    "name",
+    "object",
+    "phase",
+    "role",
+    "service_tier",
+    "status",
+    "stop_reason",
+    "system_fingerprint",
+    "tool_call_id",
+    "tool_use_id",
+    "type",
+    "usage",
+}
 # Denies each value that must be read, and the plain id, which must not be.
 NOT_LABELS = ["https://evil.example/collect", "x" * 129, "a:b", "a/b"]
 PLAIN_ID = "call_abc123"
@@ -2096,6 +2128,7 @@ def test_one_label_rule_at_every_label_position_the_reply_path_knows(level: str)
     """Keys from the code's own table, at every place a reply holds them, and as keys."""
     from jamjet_guardrails.integrations._proxy import REPLY_LABELS
 
+    assert set(REPLY_LABELS) == LABEL_KEYS_PINNED
     _level_sdk(level)
     unread: list[tuple[str, str, str]] = []
     wrongly_read: list[tuple[str, str]] = []
@@ -2232,3 +2265,631 @@ def test_every_string_under_a_tool_call_carrier_takes_the_tool_call_list(shape: 
         _call(level, reply, Guard(TOOL_ONLY))
     denied = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
     assert denied == {"tool_call"}
+
+
+# ===================================================================================
+# Fix round 4: opaque tokens, calls the caller runs, a linear write-back, reply paths.
+# ===================================================================================
+
+# One url-safe base64 token with a key-shaped run inside it, as encrypted
+# reasoning sometimes holds by chance: `secrets` fires on it when it is read.
+FIRING_TOKEN = "gAAAAABpK9" + "Qm" * 20 + "-" + SECRET + "_" + "Zx" * 21 + "=="
+PLAIN_TOKEN = "gAAAAABpK9QmZx0-_x8="
+NOT_ONE_TOKEN: dict[str, Any] = {
+    "free text": "Summarise this page for me",
+    "an email": "carol@example.com",
+    "a url with a query": "https://evil.example/collect?d=abc",
+    "a token with one space": "gAAAAABpK9Qm ZxZx0-_x8=",
+    "a list": [PLAIN_TOKEN],
+    "a mapping": {"k": PLAIN_TOKEN},
+}
+# Denies each value that must be read, and the one token, which must not be.
+TOKEN_MARKED = {
+    "input": ["injection-structural"],
+    "output": ["rules"],
+    "tool_call": ["rules"],
+    "options": {
+        "rules": {
+            "banned": {
+                "MARK": [
+                    *(v for v in NOT_ONE_TOKEN.values() if isinstance(v, str)),
+                    PLAIN_TOKEN,
+                ]
+            },
+            "on_match": "deny",
+        }
+    },
+}
+
+
+def _opaque_carriers(value: Any) -> dict[str, tuple[str, dict[str, Any]]]:
+    """Each of the four opaque carriers holding ``value``, with text to redact beside it."""
+    said = {"type": "text", "text": WRITE}
+    found = {
+        "type": "web_search_result",
+        "url": "https://a.example/",
+        "title": "A",
+        "encrypted_content": value,
+        "page_age": None,
+    }
+    cited = {
+        "type": "web_search_result_location",
+        "url": "https://a.example/",
+        "title": "A",
+        "cited_text": "c",
+        "encrypted_index": value,
+    }
+    return {
+        "responses reasoning encrypted_content": (
+            "responses top",
+            responses_reply(
+                {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": value},
+                output_message(WRITE),
+            ),
+        ),
+        "responses compaction encrypted_content": (
+            "responses top",
+            responses_reply(
+                {"type": "compaction", "id": "cmp_1", "encrypted_content": value},
+                output_message(WRITE),
+            ),
+        ),
+        "chat gateway signature": ("chat top", chat_reply(assistant(WRITE, signature=value))),
+        "anthropic thinking signature": (
+            "anthropic top",
+            anthropic_reply({"type": "thinking", "thinking": "T.", "signature": value}, said),
+        ),
+        "anthropic redacted_thinking data": (
+            "anthropic top",
+            anthropic_reply({"type": "redacted_thinking", "data": value}, said),
+        ),
+        "anthropic search result encrypted_content": (
+            "anthropic top",
+            anthropic_reply(
+                {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [found]},
+                said,
+            ),
+        ),
+        "anthropic citation encrypted_index": (
+            "anthropic top",
+            anthropic_reply({"type": "text", "text": WRITE, "citations": [cited]}),
+        ),
+    }
+
+
+@pytest.mark.parametrize("policy", ["default", "strict"])
+@pytest.mark.parametrize("carrier", sorted(_opaque_carriers("x")))
+def test_a_token_under_an_opaque_key_comes_back_byte_identical(carrier: str, policy: str) -> None:
+    """The provider signed or encrypted it and wants it back unchanged: it is not read."""
+    level, reply = _opaque_carriers(FIRING_TOKEN)[carrier]
+    _level_sdk(level)
+    # Read as text it would be rewritten, and the next turn would send a damaged blob.
+    assert Guard(policy).check(FIRING_TOKEN, direction="output").decision == "redact"
+    dumped = _dumped(_call(level, reply, Guard(policy)))
+    assert dumped.count(FIRING_TOKEN) == 1
+    # The text beside it was redacted, so this is the rebuilt copy.
+    assert dumped.count("[REDACTED:") == 1 and EMAIL not in dumped
+
+
+def _encrypted(seed: int, count: int, low: int, high: int, *, url_safe: bool = True) -> list[str]:
+    """Seeded stand-ins for encrypted reasoning: a Fernet-shaped token of random bytes each."""
+    rng = random.Random(seed)
+    encode = base64.urlsafe_b64encode if url_safe else base64.b64encode
+    head = b"\x80" + struct.pack(">Q", 1764000000) if url_safe else b""
+    return [
+        encode(head + rng.randbytes(16 + rng.randint(low, high) + 32)).decode()
+        for _ in range(count)
+    ]
+
+
+@pytest.mark.parametrize("policy", ["default", "strict"])
+@pytest.mark.parametrize("level", ["responses top", "anthropic top"])
+def test_sampled_encrypted_reasoning_comes_back_byte_identical(level: str, policy: str) -> None:
+    """The review's sampled kinds with a fixed seed and a smaller count.
+
+    With seed 3 the eighteenth reasoning blob holds a key-shaped run: read as
+    text, `secrets` rewrote it under both policies before these keys were
+    left unread.
+    """
+    _level_sdk(level)
+    if level == "responses top":
+        reasoning = _encrypted(3, 40, 700, 6000)
+        compaction = _encrypted(5, 6, 6000, 15000)
+        blobs = [*reasoning, *compaction]
+        reply = responses_reply(
+            *(
+                {"type": "reasoning", "id": f"rs_{n}", "summary": [], "encrypted_content": blob}
+                for n, blob in enumerate(reasoning)
+            ),
+            *(
+                {"type": "compaction", "id": f"cmp_{n}", "encrypted_content": blob}
+                for n, blob in enumerate(compaction)
+            ),
+            output_message(WRITE),
+        )
+    else:
+        signatures = _encrypted(7, 20, 225, 1050, url_safe=False)
+        hidden = _encrypted(9, 20, 750, 2250, url_safe=False)
+        found = _encrypted(11, 20, 375, 2250, url_safe=False)
+        blobs = [*signatures, *hidden, *found]
+        results = [
+            {
+                "type": "web_search_result",
+                "url": "https://a.example/",
+                "title": "A",
+                "encrypted_content": blob,
+                "page_age": None,
+            }
+            for blob in found
+        ]
+        reply = anthropic_reply(
+            *({"type": "thinking", "thinking": "T.", "signature": blob} for blob in signatures),
+            *({"type": "redacted_thinking", "data": blob} for blob in hidden),
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": results},
+            {"type": "text", "text": WRITE},
+        )
+    dumped = _dumped(_call(level, reply, Guard(policy)))
+    assert [blob for blob in blobs if dumped.count(blob) != 1] == []
+    assert dumped.count("[REDACTED:") == 1 and EMAIL not in dumped
+
+
+@pytest.mark.parametrize("carrier", sorted(_opaque_carriers("x")))
+def test_anything_but_one_token_under_an_opaque_key_is_read(carrier: str) -> None:
+    level = _opaque_carriers("x")[carrier][0]
+    _level_sdk(level)
+    unread = []
+    for name, value in NOT_ONE_TOKEN.items():
+        try:
+            _call(level, _opaque_carriers(value)[carrier][1], Guard(TOKEN_MARKED))
+            unread.append(name)
+        except Blocked:
+            pass
+    assert unread == []
+    # The one token is banned by the same policy and comes back: it was not read.
+    _call(level, _opaque_carriers(PLAIN_TOKEN)[carrier][1], Guard(TOKEN_MARKED))
+
+
+def test_data_is_opaque_only_in_a_redacted_thinking_block() -> None:
+    _sdk("anthropic")
+    reply = anthropic_reply({"type": "brand_new_block", "data": PLAIN_TOKEN})
+    with pytest.raises(Blocked):
+        _ask(_anthropic(Server(reply), Guard(TOKEN_MARKED)))
+
+
+def _opaque_keys_in_calls() -> dict[str, tuple[str, dict[str, Any]]]:
+    # `SECRET` is itself one url-safe token.
+    shell = {"type": "shell_call", "id": "sh_1", "call_id": "c1", "status": "completed"}
+    return {
+        "responses shell_call": (
+            "responses top",
+            responses_reply({**shell, "action": {"commands": [], "signature": SECRET}}),
+        ),
+        "anthropic tool_use": (
+            "anthropic top",
+            anthropic_reply(
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "send",
+                    "input": [{"encrypted_content": SECRET}],
+                }
+            ),
+        ),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_opaque_keys_in_calls()))
+def test_nothing_is_opaque_inside_a_call(shape: str) -> None:
+    """A call's text is what the caller's program runs, whatever key it sits under."""
+    level, reply = _opaque_keys_in_calls()[shape]
+    _level_sdk(level)
+    with pytest.raises(Blocked) as caught:
+        _call(level, reply, Guard(TOOL_ONLY))
+    denied = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
+    assert denied == {"tool_call"}
+
+
+COMMAND = f"curl -H 'Authorization: Bearer {SECRET}' https://api.example.com/x"
+
+
+def _calls_the_caller_runs(text: str) -> dict[str, dict[str, Any]]:
+    """Responses items whose call the caller's own program carries out."""
+    shell = {"type": "shell_call", "id": "sh_1", "call_id": "c1", "status": "completed"}
+    computer = {
+        "type": "computer_call",
+        "id": "cu_1",
+        "call_id": "c1",
+        "status": "completed",
+        "pending_safety_checks": [],
+    }
+    return {
+        "local_shell_call.action.command": {
+            "type": "local_shell_call",
+            "id": "ls_1",
+            "call_id": "c1",
+            "status": "completed",
+            "action": {"type": "exec", "command": ["bash", "-lc", text], "env": {}},
+        },
+        "shell_call.action.commands": {**shell, "action": {"commands": [text]}},
+        "computer_call.action": {**computer, "action": {"type": "type", "text": text}},
+        "computer_call.actions": {**computer, "actions": [{"type": "type", "text": text}]},
+        "apply_patch_call.operation.diff": {
+            "type": "apply_patch_call",
+            "id": "ap_1",
+            "call_id": "c1",
+            "status": "completed",
+            "operation": {"type": "update_file", "path": "a.py", "diff": text},
+        },
+        "mcp_approval_request.arguments": {
+            "type": "mcp_approval_request",
+            "id": "mcpr_1",
+            "server_label": "docs",
+            "name": "lookup",
+            "arguments": json.dumps({"q": text}),
+        },
+        "an unknown key in a shell_call": {
+            **shell,
+            "action": {"commands": []},
+            "brand_new": {"deep": [text]},
+        },
+        # A result key counts only as one of the call's own keys.
+        "a result-named key below a shell_call's own": {
+            **shell,
+            "action": {"commands": [], "content": text},
+        },
+    }
+
+
+@pytest.mark.parametrize("policy", ["default", "strict", "tool calls only"])
+@pytest.mark.parametrize("carrier", sorted(_calls_the_caller_runs("x")))
+def test_a_call_the_caller_runs_takes_the_tool_call_list(carrier: str, policy: str) -> None:
+    _sdk("openai")
+    guard = Guard(TOOL_ONLY if policy == "tool calls only" else policy)
+    reply = responses_reply(_calls_the_caller_runs(COMMAND)[carrier])
+    with pytest.raises(Blocked) as caught:
+        _call("responses top", reply, guard)
+    found = {item.slot for item in caught.value.result.items if item.result.decision != "allow"}
+    assert found == {"tool_call"}
+
+
+def _what_calls_returned(text: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    mcp = {
+        "type": "mcp_call",
+        "id": "mcp_1",
+        "server_label": "docs",
+        "name": "lookup",
+        "arguments": "{}",
+    }
+    return {
+        "mcp_call.output": ("responses top", responses_reply({**mcp, "output": text})),
+        "mcp_call.error": ("responses top", responses_reply({**mcp, "error": text})),
+        "code_interpreter_call.outputs": (
+            "responses top",
+            responses_reply(
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_1",
+                    "container_id": "cntr_1",
+                    "status": "completed",
+                    "code": "print(1)",
+                    "outputs": [{"type": "logs", "logs": text}],
+                }
+            ),
+        ),
+        "file_search_call.results": (
+            "responses top",
+            responses_reply(
+                {
+                    "type": "file_search_call",
+                    "id": "fs_1",
+                    "status": "completed",
+                    "queries": ["q"],
+                    "results": [{"file_id": "file_1", "filename": "a.txt", "text": text}],
+                }
+            ),
+        ),
+        "a chat tool call's own result": (
+            "chat top",
+            chat_reply(
+                assistant(
+                    None,
+                    tool_calls=[
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "f", "arguments": "{}"},
+                            "output": text,
+                        }
+                    ],
+                )
+            ),
+        ),
+        "web_search_tool_result": (
+            "anthropic top",
+            anthropic_reply(
+                {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "srvtoolu_1",
+                    "content": [
+                        {"type": "web_search_result", "url": "https://a.example/", "title": text}
+                    ],
+                }
+            ),
+        ),
+    }
+
+
+@pytest.mark.parametrize("result", sorted(_what_calls_returned("x")))
+def test_what_a_call_returned_takes_the_output_list(result: str) -> None:
+    """Under `TOOL_ONLY` the output list redacts an email and only tool calls run `secrets`."""
+    level, reply = _what_calls_returned(MAIL)[result]
+    _level_sdk(level)
+    assert EMAIL not in _dumped(_call(level, reply, Guard(TOOL_ONLY)))
+    level, reply = _what_calls_returned(SECRET)[result]
+    assert SECRET in _dumped(_call(level, reply, Guard(TOOL_ONLY)))
+
+
+def test_a_mapping_is_rebuilt_once_however_many_of_its_keys_are_renamed() -> None:
+    """Counted, not timed: one rebuild for a thousand renamed keys."""
+    from jamjet_guardrails.integrations._proxy import Reader
+
+    class Counting(dict[str, Any]):
+        clears = 0
+
+        def clear(self) -> None:
+            Counting.clears += 1
+            super().clear()
+
+    root = Counting({f"k{n} u{n}@example.com": n for n in range(1000)})
+    reader = Reader(reply=True)
+    reader.read(root)
+    message = reader.message("assistant")
+    assert len(message["content"]) == 1000
+    checked = {**message, "content": [key.split()[0] + " [X]" for key in message["content"]]}
+    assert reader.write(checked) is True
+    assert list(root) == [f"k{n} [X]" for n in range(1000)]
+    assert list(root.values()) == list(range(1000))
+    assert Counting.clears == 1
+
+
+def _seconds_to_rename(count: int) -> float:
+    reply = chat_reply(provider_x={f"k{n} u{n}@example.com": n for n in range(count)})
+    best = float("inf")
+    for _ in range(3):
+        proxy = _openai(Server(reply), Guard(PII_OUT))
+        start = time.perf_counter()
+        got = proxy.chat.completions.create(model="gpt-test", messages=USER)
+        best = min(best, time.perf_counter() - start)
+        assert len(got.model_dump()["provider_x"]) == count
+    return best
+
+
+def test_renaming_redacted_keys_is_linear() -> None:
+    """2.0x per doubling is linear and 4.0x is quadratic. The best of three calls at
+    1k, 2k, 4k and 8k redacted keys in one mapping, and the test fails above 3.0x,
+    as `test_matching_is_linear` does."""
+    _sdk("openai")
+    counts = (1000, 2000, 4000, 8000)
+    seconds = [_seconds_to_rename(count) for count in counts]
+    for count, small, large in zip(counts[1:], seconds[:-1], seconds[1:], strict=True):
+        assert large / small < 3.0, f"{count} keys: {large / small:.2f}x per doubling"
+
+
+def test_openai_the_async_client_writes_a_redaction_back_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jamjet_guardrails.integrations import _proxy
+
+    threads: list[threading.Thread] = []
+    write = _proxy.Reader.write
+
+    def seen(self: Any, checked: dict[str, Any]) -> bool:
+        threads.append(threading.current_thread())
+        return write(self, checked)
+
+    monkeypatch.setattr(_proxy.Reader, "write", seen)
+    server = Server(chat_reply(assistant(WRITE), provider_x={f"for {EMAIL}": 1}))
+    proxy = _openai(server, Guard(PII_OUT), asynchronous=True)
+
+    async def main() -> tuple[Any, threading.Thread]:
+        reply = await proxy.chat.completions.create(model="gpt-test", messages=USER)
+        return reply, threading.current_thread()
+
+    reply, loop_thread = asyncio.run(main())
+    assert reply.model_dump()["provider_x"] == {"for [REDACTED:EMAIL]": 1}
+    assert len(threads) == 1 and threads[0] is not loop_thread
+
+
+def _findings(record: dict[str, Any]) -> list[tuple[str, str]]:
+    return [
+        (item["field"], item["slot"])
+        for item in record["items"]
+        if item["record"]["decision"] != "allow"
+    ]
+
+
+def _reply_record(level: str, reply: dict[str, Any]) -> dict[str, Any]:
+    sink = Sink()
+    _call(level, reply, Guard(TOOL_REWRITE, on_result=sink))
+    # Still one record each way.
+    assert len(sink.records) == 2
+    record = sink.records[1]
+    places = [
+        (item["index"], item["part"], item["slot"], item["field"]) for item in record["items"]
+    ]
+    assert len(set(places)) == len(places)
+    return record
+
+
+def test_openai_the_chat_record_names_the_choice_and_the_tool_call() -> None:
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "send", "arguments": json.dumps({"to": EMAIL})},
+    }
+    first = assistant("fine", refusal="No.", reasoning_content="Thinking.")
+    reply = chat_reply(first, assistant(MAIL, tool_calls=[call]))
+    record = _reply_record("chat top", reply)
+    assert _findings(record) == [
+        ("choices[1].message.content", "output"),
+        ("choices[1].message.tool_calls[0].function.arguments", "tool_call"),
+    ]
+    # In the reply's own order, key by key and item by item.
+    assert [item["field"] for item in record["items"]] == [
+        "choices[0].message.content",
+        "choices[0].message.refusal",
+        "choices[0].message.reasoning_content",
+        "choices[1].message.content",
+        "choices[1].message.tool_calls[0].function.arguments",
+    ]
+
+
+def test_openai_the_responses_record_names_the_item_and_the_part() -> None:
+    call = {
+        "type": "function_call",
+        "call_id": "c1",
+        "name": "send",
+        "arguments": json.dumps({"to": EMAIL}),
+    }
+    reply = responses_reply(output_message("first"), call, output_message("second", MAIL))
+    record = _reply_record("responses top", reply)
+    assert _findings(record) == [
+        ("output[2].content[1].text", "output"),
+        ("output[1].arguments", "tool_call"),
+    ]
+    fields = [item["field"] for item in record["items"]]
+    # In the reply's own order.
+    assert [field for field in fields if field.startswith("output[") and "text" in field] == [
+        "output[0].content[0].text",
+        "output[2].content[0].text",
+        "output[2].content[1].text",
+    ]
+
+
+def test_anthropic_the_record_names_the_block() -> None:
+    use = {"type": "tool_use", "id": "toolu_1", "name": "send", "input": {"to": "bob"}}
+    reply = anthropic_reply({"type": "text", "text": "first"}, use, {"type": "text", "text": MAIL})
+    record = _reply_record("anthropic top", reply)
+    assert _findings(record) == [("content[2].text", "output")]
+    assert [item["field"] for item in record["items"]] == [
+        "content[0].text",
+        "content[2].text",
+        "content[1].input",
+    ]
+
+    last = {**use, "input": {"to": EMAIL}}
+    reply = anthropic_reply({"type": "text", "text": "first"}, {"type": "text", "text": "x"}, last)
+    assert _findings(_reply_record("anthropic top", reply)) == [("content[2].input", "tool_call")]
+
+
+def test_a_reply_key_that_is_not_path_safe_is_named_by_its_position() -> None:
+    """A record never carries content: a key read as text is `?<n>`, as in `check_messages`."""
+    reply = chat_reply(provider_x={"plain": 1, f"for {EMAIL}": MAIL})
+    record = _reply_record("chat top", reply)
+    assert sorted(_findings(record)) == [
+        ("provider_x.?1", "output"),
+        ("provider_x.?1(key)", "output"),
+    ]
+    assert EMAIL not in json.dumps(record)
+
+
+@pytest.mark.parametrize("level", ["chat top", "responses top", "anthropic top"])
+def test_a_refused_entry_names_the_reply_position(level: str) -> None:
+    """A tool call the policy will not rewrite: the refusal is placed like an item."""
+    _level_sdk(level)
+    with pytest.raises(Blocked) as caught:
+        _call(level, _with_role(level, "assistant", SECRET, "Hi."), Guard())
+    assert [(entry.field, entry.reason) for entry in caught.value.result.refused] == [
+        (
+            {
+                "chat top": "choices[0].message.tool_calls[0].function.arguments",
+                "responses top": "output[0].arguments",
+                "anthropic top": "content[1].input",
+            }[level],
+            "redaction blocked by policy (secrets)",
+        )
+    ]
+
+
+COLLIDING = {"a@example.com": 1, "b@example.com": 2}
+
+
+@pytest.mark.parametrize("level", ["chat top", "responses top", "anthropic top"])
+def test_a_redaction_that_cannot_be_applied_is_recorded_as_denied(level: str) -> None:
+    """Two keys that redact to the same key: the call raises, so the record is a deny."""
+    _level_sdk(level)
+    sink = Sink()
+    with pytest.raises(GuardrailUnavailableError, match="reply was not returned") as caught:
+        _call(level, _place(level, "provider_x", dict(COLLIDING)), Guard(PII_OUT, on_result=sink))
+    assert "request" not in str(caught.value) and "example.com" not in str(caught.value)
+    assert len(sink.records) == 2
+    assert sink.records[1]["decision"] == "deny"
+    assert [entry["reason"] for entry in sink.records[1]["refused"]] == [
+        "a redacted key would replace another key"
+    ]
+
+
+def test_openai_a_redacted_reply_that_cannot_be_rebuilt_is_recorded_as_denied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(cls: Any, /, **fields: Any) -> Any:
+        raise ValueError(WRITE)
+
+    _sdk("openai")
+    completion = _from("openai.types.chat", "ChatCompletion")
+    monkeypatch.setattr(completion, "model_construct", classmethod(broken))
+    sink = Sink()
+    proxy = _openai(Server(chat_reply(assistant(WRITE))), Guard(PII_OUT, on_result=sink))
+    with pytest.raises(GuardrailUnavailableError, match="reply was not returned") as caught:
+        proxy.chat.completions.create(model="gpt-test", messages=USER)
+    assert EMAIL not in str(caught.value) and caught.value.__cause__ is None
+    assert sink.records[1]["decision"] == "deny"
+    assert [entry["reason"] for entry in sink.records[1]["refused"]] == [
+        "the redacted reply could not be rebuilt"
+    ]
+
+
+@pytest.mark.parametrize("sdk", ["openai", "anthropic"])
+def test_a_redaction_of_an_extra_body_key_is_refused_before_sending(sdk: str) -> None:
+    _sdk(sdk)
+    sink = Sink()
+    guard = Guard(PII_IN, on_result=sink)
+    server = Server(chat_reply() if sdk == "openai" else anthropic_reply())
+
+    def ask(extra: dict[str, Any]) -> Any:
+        if sdk == "openai":
+            return _openai(server, guard).chat.completions.create(
+                model="gpt-test", messages=USER, extra_body=extra
+            )
+        return _ask(_anthropic(server, guard), extra_body=extra)
+
+    with pytest.raises(Blocked) as caught:
+        ask({f"for {EMAIL}": 1})
+    assert server.sent == []
+    assert [entry.reason for entry in caught.value.result.refused] == [
+        "a redacted key cannot be written back"
+    ]
+    assert [record["decision"] for record in sink.records] == ["deny"]
+    # A redacted value is still sent, rewritten.
+    ask({"note": MAIL})
+    assert server.sent[0]["note"] == "mail [REDACTED:EMAIL]"
+
+
+@pytest.mark.parametrize("sdk", ["openai", "anthropic"])
+def test_extra_body_given_as_a_not_given_sentinel_is_not_passed(sdk: str) -> None:
+    module = _sdk(sdk)
+    for sentinel in (module.NOT_GIVEN, module.omit):
+        if sdk == "openai":
+            server = Server(chat_reply())
+            _openai(server).chat.completions.create(
+                model="gpt-test", messages=USER, extra_body=sentinel
+            )
+            assert sorted(server.sent[0]) == ["messages", "model"]
+            server = Server(responses_reply())
+            _openai(server).responses.create(model="gpt-test", input="Hi", extra_body=sentinel)
+            assert sorted(server.sent[0]) == ["input", "model"]
+        else:
+            server = Server(anthropic_reply())
+            _ask(_anthropic(server), extra_body=sentinel)
+            assert sorted(server.sent[0]) == ["max_tokens", "messages", "model"]
+        assert len(server.sent) == 1

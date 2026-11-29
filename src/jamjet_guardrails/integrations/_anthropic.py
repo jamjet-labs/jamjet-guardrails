@@ -10,8 +10,12 @@ this call does not carry and this proxy does not read. Every parameter not
 named as checked is sent unread.
 
 Out: every string of the reply is read by ``_proxy.Reader``, as for OpenAI:
-a ``tool_use`` block, whatever the reply's role, takes the ``tool_call`` list,
-and a reply field this call sent, echoed back exactly, is not read.
+a ``tool_use`` or server tool block, whatever the reply's role, takes the
+``tool_call`` list, and a reply field this call sent, echoed back exactly, is
+not read. Not read either: one base64 token under ``signature``,
+``encrypted_content`` or ``encrypted_index``, or as the ``data`` of a
+``redacted_thinking`` block, which the provider signs or encrypts and the
+caller must send back unchanged.
 """
 
 from __future__ import annotations

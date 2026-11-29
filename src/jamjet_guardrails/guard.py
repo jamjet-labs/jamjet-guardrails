@@ -74,6 +74,13 @@ class GuardItem:
     part, field)``. It is ``None`` for the text of a single-string call or a
     tool call's arguments, and ``"name"`` for a tool name that was checked.
 
+    In the record of a reply checked by ``Guard.openai`` or
+    ``Guard.anthropic``, ``field`` is the path inside the reply, such as
+    ``"choices[1].message.content"`` or ``"output[2].content[0].text"``, built
+    the same way. Every item there has ``index`` 0 and role ``assistant``,
+    and ``part`` counts the reply's texts, or its tool-call strings, in the
+    reply's own order.
+
     ``result`` holds the checked content and is left out of ``repr``.
     """
 
@@ -495,7 +502,12 @@ class Guard:
         return self._walked(messages, reply=False)
 
     def _check_reply(
-        self, messages: Sequence[Mapping[str, Any]], *, unappliable: str | None = None
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        unappliable: str | None = None,
+        fields: tuple[Sequence[str], Sequence[str]] | None = None,
+        apply: Callable[[Sequence[Any]], str | None] | None = None,
     ) -> GuardResult:
         """Check a model's reply, given as assistant messages and role-less output items.
 
@@ -505,10 +517,18 @@ class Guard:
         shape is read, as ``check_messages`` reads one. One record, as every
         public method writes. ``unappliable``, when given, says why a
         redaction could not reach everything the reply carries; a redaction is
-        then refused with that reason, which denies. Used by the client
-        proxies in ``jamjet_guardrails.integrations``.
+        then refused with that reason, which denies. ``fields``, when given,
+        names each string by where it sits in the reply: the record's
+        ``field`` for the content part or tool call at index ``n`` is
+        ``fields[0][n]`` or ``fields[1][n]``. ``apply``, when given, is called
+        once when the decision would be ``redact``, with the messages as
+        rewritten; a reason it returns is refused, which denies, so a
+        redaction that cannot be applied is recorded as the caller sees it.
+        Used by the client proxies in ``jamjet_guardrails.integrations``.
         """
-        return self._walked(messages, reply=True, unappliable=unappliable)
+        return self._walked(
+            messages, reply=True, unappliable=unappliable, fields=fields, apply=apply
+        )
 
     def _walked(
         self,
@@ -516,22 +536,29 @@ class Guard:
         *,
         reply: bool,
         unappliable: str | None = None,
+        fields: tuple[Sequence[str], Sequence[str]] | None = None,
+        apply: Callable[[Sequence[Any]], str | None] | None = None,
     ) -> GuardResult:
         walked = walk(messages, check_system=self._check_system or reply)
         items: list[GuardItem] = []
         refused = [Skipped(*note) for note in walked.refused]
         for position in walked.positions:
             where = (position.index, position.part, position.role)
+            placed = position.field
+            if fields is not None and position.part is not None:
+                named = fields[position.slot == "tool_call"]
+                if position.part < len(named):
+                    placed = named[position.part]
             value = position.key if position.kind == "key" else position.holder[position.key]
             decoded = decode_arguments(value) if position.kind == "arguments" else None
             if isinstance(decoded, Refusal):
-                refused.append(Skipped(*where, decoded.reason, position.field))
+                refused.append(Skipped(*where, decoded.reason, placed))
                 continue
             text = value if decoded is None else decoded.text
             slot, origin = position.slot, position.origin
             if reply and slot == "input":
                 slot, origin = "output", "model"
-            found = self._item(slot, origin, text, *where, position.field, position.system)
+            found = self._item(slot, origin, text, *where, placed, position.system)
             if isinstance(found, Skipped):
                 refused.append(found)
                 continue
@@ -550,17 +577,22 @@ class Guard:
             else:
                 rewritten = content
             if isinstance(rewritten, Refusal):
-                refused.append(Skipped(*where, rewritten.reason, position.field))
+                refused.append(Skipped(*where, rewritten.reason, placed))
             elif decoded is not None and decoded.form == "mapping":
                 # In place, so a holder that shares the mapping, and a
                 # position inside it, see the rewrite too.
                 if not overwrite(position.holder[position.key], rewritten):
                     reason = "redacted arguments no longer have the same shape"
-                    refused.append(Skipped(*where, reason, position.field))
+                    refused.append(Skipped(*where, reason, placed))
             else:
                 position.holder[position.key] = rewritten
-        if unappliable is not None and any(item.result.decision == "redact" for item in items):
+        decisions = {item.result.decision for item in items}
+        if unappliable is not None and "redact" in decisions:
             refused.append(Skipped(None, None, None, unappliable))
+        if apply is not None and "redact" in decisions and "deny" not in decisions and not refused:
+            failed = apply(walked.messages)
+            if failed is not None:
+                refused.append(Skipped(None, None, None, failed))
         return self._finish(
             items,
             [Skipped(*note) for note in walked.skipped],
@@ -863,6 +895,8 @@ class Guard:
         message) with ``instructions`` in front as a system message, and every
         string in ``extra_body``, under any key, as user text, go through
         ``messages``: one record, and ``Blocked`` before any request is sent.
+        A redaction of an ``extra_body`` key is refused there, as
+        ``check_messages`` refuses one; a redacted value is sent rewritten.
         ``instructions`` is system text, checked only when the guard was built
         with ``check_system=True``, under the policy's ``system`` list. A
         checked or refused parameter given inside ``extra_body`` (``input``,
@@ -884,27 +918,42 @@ class Guard:
 
         **Out.** Every string of the reply is read, whatever its shape and
         whatever a part's ``role`` says: a reply is the model's, so its text
-        runs the output list, with origin ``model``, and its tool-call text
-        (everything under chat ``tool_calls`` and ``function_call``, a Responses
-        ``function_call`` or ``custom_tool_call`` item, and a server tool's
-        name and arguments) runs the ``tool_call`` list, arguments decoded as
-        ``check_tool_call`` decodes them, whatever their type. One record.
-        Nothing is opaque on this side, encrypted reasoning and signatures
-        included. A value under a label key (ids, ``object``, ``type``,
-        ``role``, ``status``, ``call_id``, ``name``, timestamps, the model
-        name, ``system_fingerprint``, ``service_tier``, ``usage``, finish and
-        stop reasons, ``index`` and the rest of ``REPLY_LABELS``) is left
-        unread only while it holds labels (no whitespace, at most 128 ASCII
-        letters, digits and ``_ . -``), and a mapping key that is a label is
-        not read; anything else there, a URL or an email included, is read. A
-        reply field this call sent, echoed back with exactly the value it
-        sent, is the caller's own and is not read. An echo the call did not
-        send, or one that differs in any way, is read as model output. On
+        runs the output list, with origin ``model``. A call's text runs the
+        ``tool_call`` list: every string under chat ``tool_calls`` and
+        ``function_call``, and in an item or block whose type is ``tool_use``
+        or ends in ``_call``, ``_tool_use`` or ``_approval_request``
+        (``function_call``, ``shell_call``, ``computer_call``,
+        ``apply_patch_call``, ``mcp_approval_request``, a server tool),
+        whatever key it sits under and whatever its type, with ``arguments``
+        and ``input`` decoded as ``check_tool_call`` decodes them. What a
+        call returned runs the output list: strings under the call's own
+        ``output``, ``outputs``, ``result``, ``results``, ``error``, ``logs``
+        or ``content`` key. One record, in which each item's ``field`` is the
+        path of its string in the reply, such as
+        ``choices[1].message.content``. NOT read: the value under
+        ``encrypted_content``, ``signature`` or ``encrypted_index``, and
+        ``data`` in a ``redacted_thinking`` block, while it is one base64
+        token (ASCII letters, digits, ``+ / - _`` and ``=`` padding). The
+        provider signs or encrypts these and the caller must send them back
+        unchanged; the caller's program neither displays nor runs them.
+        Anything else under those keys is read, and inside a call they are
+        read like any other key. A value under a label key (ids, ``object``,
+        ``type``, ``role``, ``status``, ``call_id``, ``name``, timestamps, the
+        model name, ``system_fingerprint``, ``service_tier``, ``usage``,
+        finish and stop reasons, ``index`` and the rest of ``REPLY_LABELS``)
+        is left unread only while it holds labels (no whitespace, at most 128
+        ASCII letters, digits and ``_ . -``), and a mapping key that is a
+        label is not read; anything else there, a URL or an email included,
+        is read. A reply field this call sent, echoed back with exactly the
+        value it sent, is the caller's own and is not read. An echo the call
+        did not send, or one that differs in any way, is read as model
+        output. On
         deny, ``Blocked``; on redact, a rebuilt copy, the SDK's object
         unchanged, so ``output_text`` reads the rewrite. A redaction that
-        cannot reach everything the reply carries (it has logprobs, which
-        repeat its tokens, or audio) raises ``GuardrailUnavailableError``, as
-        does a reply that is not an SDK object; both are recorded as denied.
+        cannot be applied (the reply has logprobs, which repeat its tokens,
+        or audio; two redacted keys of one mapping would become the same key;
+        the copy cannot be rebuilt) raises ``GuardrailUnavailableError``, as
+        does a reply that is not an SDK object; each is recorded as denied.
 
         **Streams.** ``stream=True`` raises ``GuardrailUnavailableError``
         before any request unless ``allow_streaming=True``; then the request is
@@ -912,9 +961,11 @@ class Guard:
         streams come in 0.7.0.
 
         The async client gives coroutine functions that await the async twins
-        and the SDK. The reply is copied and its strings located on the event
-        loop, in time linear in its size; its checks run in a worker thread.
-        No SDK is imported: the client is read by duck typing.
+        and the SDK. On the event loop the call is bound, what it sends is
+        dumped and copied, and the reply is copied and its strings located,
+        each in time linear in the size of what it handles. Every check, the
+        write-back of a redaction and the rebuild of the reply run in a
+        worker thread. No SDK is imported: the client is read by duck typing.
         """
         from jamjet_guardrails.integrations import _openai
 
@@ -946,13 +997,16 @@ class Guard:
         not named here as checked is sent unread.
 
         **Out.** As in ``Guard.openai``: every string of the reply is read,
-        whatever its shape or ``role``; a ``tool_use`` block, and a server
-        tool's name and input, take the ``tool_call`` list; ``thinking``,
-        ``redacted_thinking`` and signatures are read like any other text; the
-        one label rule decides what is left unread. A redacted ``thinking``
-        block keeps its old ``signature``, which then no longer matches.
-        Streams, refusals, echoes and the async client behave as in
-        ``Guard.openai``.
+        whatever its shape or ``role``; every string of a ``tool_use``,
+        ``server_tool_use`` or ``mcp_tool_use`` block takes the ``tool_call``
+        list, and a tool result block the output list; ``thinking`` is read
+        like any other text. NOT read while it is one base64 token, for the
+        reason given there: a ``signature``, the ``data`` of a
+        ``redacted_thinking`` block, ``encrypted_content`` and
+        ``encrypted_index``. The one label rule decides what else is left
+        unread. A redacted ``thinking`` block keeps its old ``signature``,
+        which then no longer matches. Streams, refusals, echoes, the record
+        and the async client behave as in ``Guard.openai``.
         """
         from jamjet_guardrails.integrations import _anthropic
 
