@@ -53,7 +53,10 @@ stdout is written as bytes, UTF-8 whatever the terminal's locale, as one line:
 the characters ``splitlines`` would also break at are escaped, so a reader that
 splits on more than newline still sees one object. Every byte is written: a short
 write, ``None`` or ``EAGAIN`` waits until the descriptor is writable and goes on,
-and anything else is a ``2``.
+and anything else is a ``2``. A reader that is slow is waited on for as long as it
+takes, and one that never reads holds the process until it is killed, as a
+blocking write would. Only a stream with no descriptor to wait on is given up on,
+after ``_STALLS`` rounds in a row that take nothing.
 """
 
 from __future__ import annotations
@@ -85,8 +88,14 @@ _LINE_BREAKS = {"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
 _CHUNK = 1 << 20
 # Seconds to wait when a stream has no descriptor to wait on.
 _POLL = 0.01
-# Rounds in a row in which a stream was waited on and then still took nothing,
-# after which the write is given up as a failure and not retried for ever.
+# Rounds in a row in which a stream that has no descriptor to wait on, and so was
+# only slept for, still took nothing, after which the write is given up as a
+# failure and not retried for ever. A stream with a descriptor is not counted:
+# `select` said it could take bytes, and `BufferedWriter.flush` does not say how
+# much it moved, so a slow reader that keeps moving looks like one that is stuck.
+# The cost is accepted: a descriptor that reports writable for ever and never
+# takes a byte would spin until killed, and it can never produce a verdict or
+# exit 0.
 _STALLS = 100
 # What is kept of a message that comes from a library.
 _MESSAGE_LIMIT = 2000
@@ -264,8 +273,13 @@ def _unknown_name(spec: str) -> str:
     return _bounded(line)
 
 
-def _wait(stream: Any, *, writing: bool) -> None:
-    """Block until the stream's descriptor is ready, or sleep where it has none."""
+def _wait(stream: Any, *, writing: bool) -> bool:
+    """Block until the stream's descriptor is ready, or sleep where it has none.
+
+    ``True`` when it waited on a descriptor and ``select`` reported it ready,
+    ``False`` when it could only sleep. A caller counts a round against the
+    stream's stall limit only in the second case.
+    """
     try:
         fd = stream.fileno()
         if writing:
@@ -274,6 +288,8 @@ def _wait(stream: Any, *, writing: bool) -> None:
             select.select([fd], [], [])
     except (OSError, ValueError, AttributeError):
         time.sleep(_POLL)
+        return False
+    return True
 
 
 def _read_all(source: Any) -> bytes | str:
@@ -353,6 +369,12 @@ def _write_all(stream: Any, data: bytes) -> None:
     one raises ``BlockingIOError`` carrying how many bytes it took before it
     stopped. Neither is the end: take what was taken, wait until the descriptor
     can take more, and go on. Any other ``OSError`` is not waited for.
+
+    A reader that is slow is waited on for as long as it takes, because after
+    ``select`` reports the descriptor writable a round that moved nothing we can
+    see is not proof of a stall (``BufferedWriter.flush`` hides how much it moved).
+    Only a stream with no descriptor to wait on is given up on, after ``_STALLS``
+    rounds that took nothing.
     """
     buffer = getattr(stream, "buffer", None)
     if buffer is None:
@@ -372,10 +394,10 @@ def _write_all(stream: Any, data: bytes) -> None:
         if taken:
             stalls = 0
             continue
-        stalls += 1
-        if stalls > _STALLS:
-            raise OSError("the stream took nothing")
-        _wait(buffer, writing=True)
+        if not _wait(buffer, writing=True):
+            stalls += 1
+            if stalls > _STALLS:
+                raise OSError("the stream took nothing")
     stalls = 0
     while True:
         try:
@@ -386,10 +408,10 @@ def _write_all(stream: Any, data: bytes) -> None:
                 # It took some and stopped: moving, however slowly, is not stalled.
                 stalls = 0
                 continue
-            stalls += 1
-            if stalls > _STALLS:
-                raise OSError("the stream flushed nothing") from None
-            _wait(buffer, writing=True)
+            if not _wait(buffer, writing=True):
+                stalls += 1
+                if stalls > _STALLS:
+                    raise OSError("the stream flushed nothing") from None
 
 
 def _write(data: bytes) -> None:

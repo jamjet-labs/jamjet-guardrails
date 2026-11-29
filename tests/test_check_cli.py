@@ -26,6 +26,7 @@ import re
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -887,6 +888,8 @@ class _Trickle:
         refuse = self.calls % 2 == 0
         if self.mode == "zero":
             return 0
+        if self.mode == "slow-start" and self.calls <= 20:
+            return 0
         if self.mode == "none" and refuse:
             return None
         taken = min(self.step, len(data))
@@ -901,6 +904,9 @@ class _Trickle:
         self.flush_calls += 1
         if self.mode == "slow-flush" and self.flush_calls < 3:
             raise BlockingIOError(errno.EAGAIN, "would block", 0)
+        if self.mode == "hidden-flush" and self.flush_calls <= 20:
+            # What a real BufferedWriter does: it may have moved bytes, and says 0.
+            raise BlockingIOError(errno.EAGAIN, "would block", 0)
         if self.mode == "moving-flush" and self.flush_calls <= 10:
             # A reader that takes a byte at a time: every flush moves, none finishes.
             raise BlockingIOError(errno.EAGAIN, "would block", 1)
@@ -908,6 +914,20 @@ class _Trickle:
             if self.flush_calls > 50:
                 raise OSError(errno.EIO, "the double gives up, so a loop with no limit ends")
             raise BlockingIOError(errno.EAGAIN, "would block", 0)
+
+
+class _Ready(_Trickle):
+    """A `_Trickle` with a real descriptor, one `select` always calls writable.
+
+    That is a pipe with room in it: the stream is ready, and what it takes in the
+    next call is for the call to say."""
+
+    def __init__(self, mode: str, fd: int) -> None:
+        super().__init__(mode)
+        self._fd = fd
+
+    def fileno(self) -> int:
+        return self._fd
 
 
 class _Out:
@@ -964,6 +984,104 @@ def test_a_flush_that_never_moves_is_exit_2_and_not_a_hang(
     assert code == 2
     assert err.count("\n") == 1
     assert sink.flush_calls <= 10, "a flush that moves nothing was tried again and again"
+
+
+@_POSIX
+@pytest.mark.parametrize("mode", ["slow-start", "hidden-flush"])
+def test_a_stream_with_a_descriptor_is_waited_on_and_not_counted_against(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """`select` said it can take bytes. A round after that which moved nothing that can be
+    seen is a reader that has not made room yet, and `BufferedWriter.flush` does not say
+    how much it moved, so such a round is not a stall however many of them there are."""
+    monkeypatch.setattr(check_cli, "_STALLS", 3)
+    read_end, write_end = os.pipe()
+    try:
+        sink = _Ready(mode, write_end)
+        code, _, err = _in_process(monkeypatch, [], b"hello", stdout=_Out(sink))
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    assert (code, err) == (0, "")
+    assert bytes(sink.data).endswith(b"}\n")
+    assert json.loads(bytes(sink.data))["content"] == "hello"
+    assert (sink.calls if mode == "slow-start" else sink.flush_calls) > 20, "nothing was refused"
+
+
+@_POSIX
+def test_wait_says_whether_it_waited_on_a_descriptor_or_could_only_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_cli, "_POLL", 0.0)
+
+    class Unusable:
+        def fileno(self) -> int:
+            raise io.UnsupportedOperation("fileno")
+
+    read_end, write_end = os.pipe()
+    try:
+        assert check_cli._wait(_Ready("short", write_end), writing=True) is True
+        os.write(write_end, b"x")
+        assert check_cli._wait(_Ready("short", read_end), writing=False) is True
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    assert check_cli._wait(_Trickle("short"), writing=True) is False
+    assert check_cli._wait(Unusable(), writing=True) is False
+
+
+def _read_slowly(fd: int, got: bytearray, piece: int, pause: float) -> None:
+    while True:
+        chunk = os.read(fd, piece)
+        if not chunk:
+            return
+        got += chunk
+        time.sleep(pause)
+
+
+@_POSIX
+def test_a_reader_that_is_slow_and_moving_is_never_given_up_on_over_a_real_pipe() -> None:
+    """The case the counter got wrong: a non-blocking stdout pipe that is full when the verdict
+    is ready, a verdict of about 1.1 MB, and a reader that takes 512 bytes a read.
+
+    Nothing here is timed. The reader is slow however loaded the machine is, and the
+    only assertions are on what arrived and on the exit code."""
+    text = "hello friend. " * 80000
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    junk = 0
+    try:
+        while True:
+            junk += os.write(write_end, b"J" * 4096)
+    except BlockingIOError:
+        pass
+    got = bytearray()
+    child = subprocess.Popen(
+        [sys.executable, "-c", _ENTRY, "check"],
+        stdin=subprocess.PIPE,
+        stdout=write_end,
+        stderr=subprocess.PIPE,
+        env=_env(),
+    )
+    os.close(write_end)
+    reader = threading.Thread(target=_read_slowly, args=(read_end, got, 512, 0.001))
+    reader.start()
+    try:
+        _, err = child.communicate(text.encode(), timeout=600)
+    finally:
+        child.kill()
+        child.wait()
+        reader.join()
+        os.close(read_end)
+    assert junk > 0, "the pipe took nothing, so it was never full"
+    assert bytes(got[:junk]) == b"J" * junk
+    body = bytes(got[junk:])
+    assert (child.returncode, err) == (0, b"")
+    assert body.endswith(b"\n")
+    assert body.count(b"\n") == 1
+    verdict = json.loads(body)
+    assert verdict["decision"] == "allow"
+    assert verdict["content"] == text
 
 
 def test_the_exit_code_is_decided_after_the_last_byte_is_written(
