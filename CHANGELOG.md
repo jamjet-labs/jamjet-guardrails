@@ -96,6 +96,12 @@ stated in the entry it belongs to.
   mapping may hold one list or dict in two places while it holds no list or
   dict of its own; one that does is refused, because JSON cannot say that two
   places hold one object and writing it out doubles at every level.
+  Arguments that nest deeper than 64 levels, the bound a message list has,
+  are refused before they are parsed, as a mapping or as a string, and a
+  string is refused whether or not it is JSON. Without that bound the answer
+  was the interpreter's: Python 3.14 read 100,000 levels that 3.13 refused,
+  and 3.12 and 3.13 ended the process at a few thousand levels in a thread
+  with a small stack, such as a default thread on Alpine Linux.
   `Guard.check_tool_result` and `Guard.tool_result` check what a tool
   returned, with origin `tool`.
 - **Async twins and `Guard.wrap`.** Every checking method has an async twin

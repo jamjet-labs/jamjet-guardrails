@@ -5,14 +5,25 @@ as that value written out again with ``ensure_ascii=False``, so a ``\\u``
 escape reaches the checks as the character it stands for. Any other string is
 checked as it is. ``encode_rewrite`` turns a rewritten text back into the form
 the arguments came in, or refuses one that no longer parses.
+
+Arguments that nest deeper than ``MAX_LEVELS``, as a mapping or as a string,
+are refused before they are parsed or written out, a string whether or not it
+is JSON. Without that bound the answer was the interpreter's and the stack's:
+Python 3.14 reads 100,000 levels that 3.13 refuses, and 3.12 and 3.13 end the
+process at a few thousand levels in a thread with a small stack, such as a
+default thread on Alpine Linux, where they should refuse.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any, Literal
+
+from jamjet_guardrails._messages import MAX_LEVELS
 
 Form = Literal["raw", "json", "mapping"]
 
@@ -51,8 +62,61 @@ def _refuse_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 _NOT_JSON = object()
 
 
+_TOO_DEEP = "arguments nest too deeply to read"
+
+# A JSON string from its opening quote to its closing one, or to the end of the
+# text when it has none, so no quote is read twice. The two parts of the loop
+# cannot match the same character, so it cannot backtrack. `.` takes a newline,
+# which `strict=False` reads inside a string.
+_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"?', re.DOTALL)
+_BRACKET = re.compile(r"[\[\]{}]")
+_STEP = {"[": 1, "{": 1, "]": -1, "}": -1}
+
+
+def _text_nests_too_deeply(text: str) -> bool:
+    """True if the brackets outside strings open more than ``MAX_LEVELS`` at once.
+
+    On the part of a text that is JSON this is the depth the parser reaches, and
+    on the rest it is an upper bound, which is what refusing needs. The running
+    depth is summed by ``accumulate``, so no line of Python runs per bracket.
+    """
+    brackets = _BRACKET.findall(_STRING.sub("", text))
+    return max(accumulate(map(_STEP.__getitem__, brackets)), default=0) > MAX_LEVELS
+
+
+def _nests_too_deeply(value: object) -> bool:
+    """True if containers hold containers more than ``MAX_LEVELS`` deep, short of a cycle.
+
+    A cycle is not followed round, and is left for ``_dump`` to name. Sharing is
+    refused before this runs, so the walk is over a tree.
+    """
+    open_: set[int] = set()
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        node, level = pending.pop()
+        if level == 0:
+            open_.discard(id(node))
+            continue
+        if isinstance(node, Mapping):
+            children = list(node.values())
+        elif isinstance(node, (list, tuple)):
+            children = list(node)
+        else:
+            continue
+        if level > MAX_LEVELS:
+            return True
+        if id(node) in open_:
+            continue
+        open_.add(id(node))
+        pending.append((node, 0))
+        pending.extend((child, level + 1) for child in children)
+    return False
+
+
 def _parse(text: str) -> object:
     """The JSON value of ``text``, ``_NOT_JSON`` for a syntax error, or a ``Refusal``."""
+    if _text_nests_too_deeply(text):
+        return Refusal(_TOO_DEEP)
     try:
         # `strict=False` reads a literal newline or tab inside a string, which a
         # model can write. Strict, that is a syntax error, and the raw string
@@ -63,7 +127,8 @@ def _parse(text: str) -> object:
     except json.JSONDecodeError:
         return _NOT_JSON
     except RecursionError:
-        return Refusal("arguments nest too deeply to read")
+        # Not reached under the bound above, and kept in case it is.
+        return Refusal(_TOO_DEEP)
     except ValueError:
         # Not a syntax error: an integer too long to convert, for one. Checking
         # the raw string instead would leave every escape in it undone.
@@ -135,6 +200,12 @@ def decode_arguments(arguments: object) -> Arguments | Refusal:
             return Refusal("arguments are not JSON-safe")
         if shared:
             return Refusal("arguments share an object")
+        try:
+            too_deep = _nests_too_deeply(arguments)
+        except Exception:  # noqa: BLE001 - as for `_shares`
+            return Refusal("arguments are not JSON-safe")
+        if too_deep:
+            return Refusal(_TOO_DEEP)
     if isinstance(arguments, str):
         value = _parse(arguments)
         if value is _NOT_JSON:

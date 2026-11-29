@@ -1186,20 +1186,26 @@ def test_a_long_token_costs_a_policy_what_prose_costs(policy: str, direction: Di
     assert ratio < 20, f"{policy} {direction}: a token costs {ratio:.0f}x what prose costs"
 
 
-def test_nested_tool_call_arguments_are_read_in_linear_time() -> None:
-    """16x the nesting in under 64x the CPU time, at depths Python 3.14 reads.
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(lambda n: "[" + "[]," * n + "[]]", id="many-shallow-lists"),
+        pytest.param(lambda n: '{"q": "' + '[\\"{\\\\' * n + '"}', id="brackets-in-a-string"),
+        pytest.param(lambda n: '"' + "\\" * n, id="an-unclosed-string-of-backslashes"),
+    ],
+)
+def test_the_depth_of_tool_call_arguments_is_measured_in_linear_time(
+    shape: Callable[[int], str],
+) -> None:
+    """16x the input in under 64x the CPU time.
 
-    3.14 reads 96,000 levels of nested arguments that 3.12 and 3.13 refuse past
-    about 10,000, so on 3.14 both sizes are read and checked here. Where the larger
-    one is refused instead, the refusal is quicker still.
+    Every string argument is measured for depth before it is parsed, so the
+    measuring runs on every tool call and must not be the slow part.
     """
     guard = Guard()
 
     def call(text: str) -> object:
         return guard.check_tool_call("search", text)
 
-    def nested(depth: int) -> str:
-        return "[" * depth + '"hello"' + "]" * depth
-
-    growth = _clock_growth(call, nested(6_000), nested(6_000 * _STEP))
-    assert growth < _CLOCK_BOUND, f"{growth:.0f}x for {_STEP}x the nesting"
+    growth = _clock_growth(call, shape(5_000), shape(5_000 * _STEP))
+    assert growth < _CLOCK_BOUND, f"{growth:.0f}x for {_STEP}x the input"
