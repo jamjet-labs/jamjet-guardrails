@@ -263,7 +263,17 @@ escapes inside a string are left as written.
 
 Tool-call arguments that are not valid JSON are checked as the text they are,
 with their `\u` escapes left as written, so a parser that repairs them may read
-more than the checks did.
+more than the checks did. The exception is text with more than 64 brackets open
+at once outside double quotes, which is refused whether it is JSON or not.
+Arguments whose lists and objects nest deeper than 64 levels, counting the
+outermost, are refused as text and as a mapping.
+
+Tool-call arguments given as Python objects are read as if they were plain
+dicts, lists, tuples and scalars. A container type of your own that reports
+different contents depending on how or when it is read is outside what a
+`Guard` can vouch for: text in it can go unchecked, it can nest past the
+64-level bound, or the check may not end. Pass plain containers, such as the
+result of `json.loads`.
 
 A `Guard` and the proxies leave some things unread. In a message, media
 payloads are skipped and listed in `skipped`: image, audio and video data, file

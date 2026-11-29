@@ -18,7 +18,7 @@ or a structural rule.
 
 ### Know this before you rely on 0.6.0
 
-Five behaviours a reader could expect otherwise, in one place. Each is also
+Six behaviours a reader could expect otherwise, in one place. Each is also
 stated in the entry it belongs to.
 
 - `Guard.openai` and `Guard.anthropic` do not pass `batches` through. A batch
@@ -42,6 +42,12 @@ stated in the entry it belongs to.
   whole-item reading: the base64 token of a `data:` URL is left blank, and a
   single base64 run under `file_data`, `data`, `encrypted_content` or
   `signature` is not read.
+- Tool-call arguments given as Python objects are read as if they were plain
+  dicts, lists, tuples and scalars. A container type of your own that reports
+  different contents depending on how or when it is read is outside what a
+  `Guard` can vouch for: text in it can go unchecked, it can nest past the
+  64-level bound, or the check may not end. Pass plain containers, such as the
+  result of `json.loads`.
 
 ### Added
 
@@ -96,12 +102,15 @@ stated in the entry it belongs to.
   mapping may hold one list or dict in two places while it holds no list or
   dict of its own; one that does is refused, because JSON cannot say that two
   places hold one object and writing it out doubles at every level.
-  Arguments that nest deeper than 64 levels, the bound a message list has,
-  are refused before they are parsed, as a mapping or as a string, and a
-  string is refused whether or not it is JSON. Without that bound the answer
+  Arguments whose lists and objects nest deeper than 64 levels, counting the
+  outermost, are refused before they are parsed, as a mapping or as a string,
+  and a string is refused whether or not it is JSON. Without that bound the answer
   was the interpreter's: Python 3.14 read 100,000 levels that 3.13 refused,
   and 3.12 and 3.13 ended the process at a few thousand levels in a thread
-  with a small stack, such as a default thread on Alpine Linux.
+  with a small stack, such as a default thread on Alpine Linux. Arguments
+  given as Python objects are read as if they were plain containers, and a
+  container type of your own that reports different contents depending on how
+  or when it is read is outside what a `Guard` can vouch for.
   `Guard.check_tool_result` and `Guard.tool_result` check what a tool
   returned, with origin `tool`.
 - **Async twins and `Guard.wrap`.** Every checking method has an async twin

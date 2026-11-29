@@ -1286,6 +1286,26 @@ def test_arguments_are_checked_to_64_levels_and_refused_past_them(
         assert (result.refused, clean.refused) == (too_deep, too_deep)
 
 
+def test_the_changelog_says_how_deep_arguments_may_nest() -> None:
+    """The number it states is the one the reader keeps, as text and as a mapping."""
+    stated = re.search(
+        r"Arguments whose lists and objects nest deeper than (\d+) levels, counting the "
+        r"outermost, are refused before they are parsed, as a mapping or as a string, and a "
+        r"string is refused whether or not it is JSON\.",
+        _changelog(),
+    )
+    assert stated is not None
+    levels = int(stated.group(1))
+    guard = Guard()
+    for form in ("text", "mapping"):
+        assert (
+            guard.check_tool_call("f", cast(Any, _arguments_nested(form, levels, "x"))).refused
+            == ()
+        )
+        too_deep = guard.check_tool_call("f", cast(Any, _arguments_nested(form, levels + 1, "x")))
+        assert too_deep.refused == (Skipped(None, None, None, "arguments nest too deeply to read"),)
+
+
 # Each is the inside of one JSON string, as it is written in the JSON text.
 @pytest.mark.parametrize(
     "inside",

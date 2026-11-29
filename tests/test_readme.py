@@ -1448,7 +1448,8 @@ def test_input_and_output_raise_blocked_on_a_deny_as_the_readme_says() -> None:
 
 def test_the_checks_page_says_what_is_read_raw_and_what_is_left_unread() -> None:
     """Two disclosures on the page "every place a `Guard` runs" points at, each
-    run here: arguments that are not valid JSON keep their escapes, and the
+    run here: arguments that are not valid JSON are checked as written, escapes
+    kept, unless they open more brackets at once than the page says, and the
     message walk leaves media, signatures and encrypted reasoning unread."""
     import base64
 
@@ -1488,6 +1489,35 @@ def test_the_checks_page_says_what_is_read_raw_and_what_is_left_unread() -> None
         "their `\\u` escapes left as written, so a parser that repairs them may read more "
         "than the checks did."
     ) in page
+    exception = re.search(
+        r"The exception is text with more than (\d+) brackets open at once outside double "
+        r"quotes, which is refused whether it is JSON or not\.",
+        page,
+    )
+    assert exception is not None
+    levels = int(exception.group(1))
+    key = "AKIAIOSFODNN7EXAMPLE"
+    read = guard.check_tool_call("f", "[" * levels + " not JSON " + key)
+    assert [s.reason for s in read.refused] == ["redaction blocked by policy (secrets)"]
+    refused = guard.check_tool_call("f", "[" * (levels + 1) + " not JSON " + key)
+    assert [s.reason for s in refused.refused] == ["arguments nest too deeply to read"]
+    nesting = re.search(
+        r"Arguments whose lists and objects nest deeper than (\d+) levels, counting the "
+        r"outermost, are refused as text and as a mapping\.",
+        page,
+    )
+    assert nesting is not None
+    levels = int(nesting.group(1))
+    for depth, reasons in (
+        (levels, ["redaction blocked by policy (secrets)"]),
+        (levels + 1, ["arguments nest too deeply to read"]),
+    ):
+        value: Any = [key]
+        for _ in range(depth - 2):
+            value = [value]
+        as_text = "[" * depth + json.dumps(key) + "]" * depth
+        for arguments in (as_text, {"q": value}):
+            assert [s.reason for s in guard.check_tool_call("f", arguments).refused] == reasons
     for sentence in (
         (
             "a base64 file or document whose media type is text included, so text sent that way "
@@ -1505,6 +1535,35 @@ def test_the_checks_page_says_what_is_read_raw_and_what_is_left_unread() -> None
         "`extra_query` and `extra_headers`.",
     ):
         assert sentence in page, sentence
+
+
+_NOT_VOUCHED_FOR = (
+    "Tool-call arguments given as Python objects are read as if they were plain dicts, "
+    "lists, tuples and scalars. A container type of your own that reports different "
+    "contents depending on how or when it is read is outside what a `Guard` can vouch "
+    "for: text in it can go unchecked, it can nest past the 64-level bound, or the check "
+    "may not end. Pass plain containers, such as the result of `json.loads`."
+)
+
+
+def test_a_container_type_of_your_own_is_said_to_be_outside_what_a_guard_vouches_for() -> None:
+    """Run here: one such type has its text go unchecked, and a plain list is read."""
+    from collections.abc import Iterator
+
+    from jamjet_guardrails import Guard
+
+    class ReadsDifferently(list[str]):
+        def __iter__(self) -> Iterator[str]:
+            return iter(())
+
+    key = "AKIAIOSFODNN7EXAMPLE"
+    guard = Guard()
+    plain = guard.check_tool_call("f", {"q": [key]})
+    assert [s.reason for s in plain.refused] == ["redaction blocked by policy (secrets)"]
+    own = guard.check_tool_call("f", {"q": ReadsDifferently([key])})
+    assert (own.decision, own.refused) == ("allow", ())
+    assert _NOT_VOUCHED_FOR in _flat(_text(CHECKS_PAGE))
+    assert _NOT_VOUCHED_FOR in _flat(_text(ROOT / "CHANGELOG.md"))
 
 
 def test_the_readme_names_the_proxies_and_the_checks_page_links_the_adapters() -> None:
