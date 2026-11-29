@@ -119,11 +119,9 @@ def _jamjet_script() -> Path:
     return script
 
 
-def _git_commit() -> str:
+def _src_dirty() -> bool:
+    """Whether the package source differs from the commit checked out."""
     try:
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
-        ).stdout.strip()
         dirty = subprocess.run(
             ["git", "status", "--porcelain", "--", "src"],
             cwd=ROOT,
@@ -132,8 +130,8 @@ def _git_commit() -> str:
             check=True,
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-    return head[:12] + ("+dirty" if dirty else "")
+        return False
+    return bool(dirty)
 
 
 def _sandboxed(argv: list[str]) -> tuple[list[str], bool]:
@@ -199,7 +197,6 @@ def measure(tools_dir: Path | None, only: set[str] | None) -> dict[str, Any]:
         installed = _verify_installed(tools_dir, tools)
     from jamjet_guardrails import __version__
 
-    commit = _git_commit()
     node = shutil.which("node")
     node_version = (
         subprocess.run(
@@ -240,7 +237,10 @@ def measure(tools_dir: Path | None, only: set[str] | None) -> dict[str, Any]:
                     decisions[case["id"]] = "error"
             results[tool["id"]] = decisions
 
-    ours = {"jamjet-guardrails": f"{__version__} at {commit}", "naive-cf-cc": f"run.py at {commit}"}
+    # By version, not by commit: a branch commit does not survive a squash merge,
+    # and CI recomputes both rows from the checkout anyway.
+    mark = "+dirty" if _src_dirty() else ""
+    ours = {"jamjet-guardrails": __version__ + mark, "naive-cf-cc": "run.py" + mark}
     versions = {t["id"]: ours.get(t["id"]) or installed[t["id"]] for t in tools}
     return {
         "measured": dt.date.today().isoformat(),
