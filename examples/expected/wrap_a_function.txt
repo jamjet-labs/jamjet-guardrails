@@ -1,0 +1,5 @@
+model called with: 'Book a table for two.', temperature 0.2
+Booked. The receipt went to [REDACTED:EMAIL]
+model not called: denied by injection-phrases (INSTRUCTION_OVERRIDE)
+model called with 1 message
+Your table is booked.

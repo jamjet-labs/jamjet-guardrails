@@ -15,6 +15,7 @@ script's own output and never read says only that the script is deterministic.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -76,6 +77,33 @@ def test_the_example_prints_what_its_expected_file_holds(script: Path, tmp_path:
     )
 
 
+@pytest.mark.parametrize("script", SCRIPTS, ids=[path.stem for path in SCRIPTS])
+def test_the_example_prints_the_same_when_stdout_is_not_utf8(script: Path, tmp_path: Path) -> None:
+    """The same output when the terminal cannot write anything but ASCII.
+
+    Windows writes redirected stdout in the ANSI code page, and a C locale
+    writes ASCII, so a script that prints a character outside it raises
+    `UnicodeEncodeError` on a reader's machine while passing here. One did:
+    `choose_a_policy.py` printed a Cyrillic letter. `PYTHONIOENCODING=ascii`
+    stands in for both, and the expected file is the same one, so a script that
+    needs a non-ASCII character prints it with `!a`, which also shows the reader
+    which character it is.
+    """
+    env = {**os.environ, "PYTHONIOENCODING": "ascii"}
+    done = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert done.returncode == 0, f"{script.name} exited {done.returncode}:\n{done.stderr!r}"
+    assert done.stderr == b"", f"{script.name} wrote to stderr:\n{done.stderr!r}"
+    assert done.stdout == (EXPECTED / f"{script.stem}.txt").read_bytes(), (
+        f"{script.name} prints something else when stdout is ASCII"
+    )
+
+
 def test_every_script_has_an_expected_file_and_the_reverse() -> None:
     scripts = {path.stem for path in SCRIPTS}
     expected = {path.stem for path in EXPECTED.glob("*.txt")}
@@ -92,6 +120,20 @@ def test_the_examples_readme_names_every_script_and_only_scripts_that_exist() ->
     named = set(re.findall(r"`([A-Za-z0-9_]+\.py)`", text))
     missing = sorted(name for name in named if not (EXAMPLES / name).is_file())
     assert missing == [], f"examples/README.md names scripts that do not exist: {missing}"
+
+
+#: The count `examples/README.md` opens with, as a word. A script added or
+#: removed without the sentence changing fails here.
+_COUNT_WORDS = {12: "Twelve", 13: "Thirteen", 14: "Fourteen", 15: "Fifteen"}
+
+
+def test_the_examples_readme_states_how_many_scripts_there_are() -> None:
+    word = _COUNT_WORDS.get(len(SCRIPTS))
+    assert word is not None, f"{len(SCRIPTS)} scripts; add the word to this table"
+    text = " ".join((EXAMPLES / "README.md").read_text(encoding="utf-8").split())
+    assert f"{word} short scripts for jamjet-guardrails." in text, (
+        f"examples/README.md does not say there are {len(SCRIPTS)} scripts"
+    )
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=[path.stem for path in SCRIPTS])

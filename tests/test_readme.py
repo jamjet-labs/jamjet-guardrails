@@ -60,6 +60,9 @@ README = ROOT / "README.md"
 # that used to read the README did not quietly turn into a guard on nothing.
 CHECKS_PAGE = ROOT / "docs" / "checks.md"
 SCANNING = ROOT / "docs" / "scanning.md"
+# The usage guide the README links first. Its Python blocks are a reader's next
+# paste after the README's, so they are executed and compared the same way.
+USAGE = ROOT / "docs" / "usage.md"
 CORPORA = ROOT / "corpora"
 
 # The distribution name is written once. `metadata()` raises
@@ -141,8 +144,8 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _blocks(language: str) -> list[str]:
-    return re.findall(rf"```{language}\n(.*?)```", _text(), re.DOTALL)
+def _blocks(language: str, page: Path = README) -> list[str]:
+    return re.findall(rf"```{language}\n(.*?)```", _text(page), re.DOTALL)
 
 
 def _corpus_cases(path: Path) -> list[dict[str, Any]]:
@@ -179,19 +182,24 @@ def _results() -> list[dict[str, Any]]:
 
 _EXECUTED = re.compile(r"```python\n(.*?)```\s*```text\n(.*?)```", re.DOTALL)
 
+#: The pages whose every ```python block is run and held to the output block
+#: after it: the README, and the usage guide, which says the same of itself.
+_EXECUTED_PAGES = (README, USAGE)
 
-def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
+
+@pytest.mark.parametrize("page", _EXECUTED_PAGES, ids=[page.name for page in _EXECUTED_PAGES])
+def test_every_python_block_runs_and_prints_the_text_block_after_it(page: Path) -> None:
     """The most-read code in the repository and the only piece nothing compiles.
 
     Every ```python block is executed, in a namespace of its own, and must be
     followed directly by a ```text block holding exactly what it prints. A
     python block with no output block, or an output block with no code, fails,
     so there is no way to add an example this test does not run. If this fails,
-    the README is what is wrong. Paste the real output.
+    the page is what is wrong. Paste the real output.
     """
-    pairs = _EXECUTED.findall(_text())
-    assert pairs, "the README has no executed example; this check would prove nothing"
-    assert len(pairs) == len(_blocks("python")) == len(_blocks("text")), (
+    pairs = _EXECUTED.findall(_text(page))
+    assert pairs, f"{page.name} has no executed example; this check would prove nothing"
+    assert len(pairs) == len(_blocks("python", page)) == len(_blocks("text", page)), (
         "every python block must be followed by the text block it prints, and only that"
     )
     for index, (code, expected) in enumerate(pairs):
@@ -199,8 +207,10 @@ def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             # S102 is suppressed below because executing the snippet IS the check.
-            exec(compile(code, f"README.md block {index}", "exec"), namespace)  # noqa: S102
-        assert buffer.getvalue() == expected, f"python block {index} prints something else"
+            exec(compile(code, f"{page.name} block {index}", "exec"), namespace)  # noqa: S102
+        assert buffer.getvalue() == expected, (
+            f"{page.name} python block {index} prints something else"
+        )
 
 
 #: A fence is Python when its language starts with `py`: `python`, `py`, `python3`
@@ -209,11 +219,11 @@ def test_every_python_block_runs_and_prints_the_text_block_after_it() -> None:
 _PYTHON_FENCE = "py"
 
 
-#: The pages whose Python blocks a reader pastes: the README, and the page the
-#: README's per-check snippets moved to. A block that moved off the README and
-#: out of this tuple would be a block nothing runs, which is how the
-#: `script-constraint` snippet shipped broken the first time.
-_PASTED_PAGES = (README, CHECKS_PAGE)
+#: The pages whose Python blocks a reader pastes: the README, the page the
+#: README's per-check snippets moved to, and the usage guide. A block that moved
+#: off the README and out of this tuple would be a block nothing runs, which is
+#: how the `script-constraint` snippet shipped broken the first time.
+_PASTED_PAGES = (README, CHECKS_PAGE, USAGE)
 
 
 def _python_blocks(page: Path) -> list[tuple[int, str]]:
@@ -1326,7 +1336,16 @@ def test_the_recipes_run_their_own_three_checks_and_not_the_default() -> None:
     assert "so as written neither runs `injection-phrases`" in page
 
 
-_COUNT_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 8: "eight", 9: "nine"}
+_COUNT_WORDS = {
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    8: "eight",
+    9: "nine",
+    12: "twelve",
+    13: "thirteen",
+}
 
 
 def test_the_counts_the_moved_paragraphs_state_are_the_counts_in_the_repository() -> None:
@@ -1587,3 +1606,96 @@ def test_the_scanner_benchmark_readme_names_which_date_the_third_party_rows_carr
     assert "The third-party rows were measured on **" in (bench / "RESULTS.md").read_text(
         encoding="utf-8"
     )
+
+
+# ==========================================================================
+# The usage guide's description of `strict`, derived from the two policies.
+# ==========================================================================
+
+
+def _list_phrase(slots: frozenset[str], inputs: tuple[str, ...]) -> str:
+    """How the guide names a set of policy lists, or a failure naming the set."""
+    if slots == frozenset(f"input.{name}" for name in inputs):
+        return "every input list"
+    if slots == frozenset({"output", "tool_call"}):
+        return "the output and tool-call lists"
+    if all(slot.startswith("input.") for slot in slots):
+        names = [f"`{name}`" for name in inputs if f"input.{name}" in slots]
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        return f"the {listed} input lists"
+    raise AssertionError(f"strict adds a check to {sorted(slots)}; say so in the guide")
+
+
+def _strict_sentence() -> str:
+    """The sentence the guide and `choose_a_policy.py` must carry, built from the policies.
+
+    Every check `strict` adds to `default`, grouped by the lists it is added to.
+    A check `strict` drops, or a list `strict` adds a check to that this cannot
+    name, fails here rather than leaving the sentence to drift.
+    """
+    from jamjet_guardrails import load_policy
+
+    default, strict = load_policy("default"), load_policy("strict")
+    assert set(default.input) == set(strict.input), "the two policies name different input lists"
+    # In the order the policy declares them: user, retrieved, model, tool, system.
+    inputs: tuple[str, ...] = tuple(default.input)
+    pairs = [(f"input.{name}", base, strict.input[name]) for name, base in default.input.items()]
+    pairs += [
+        ("output", default.output, strict.output),
+        ("tool_call", default.tool_call, strict.tool_call),
+    ]
+    added: dict[str, set[str]] = {}
+    for slot, base, more in pairs:
+        dropped = set(base) - set(more)
+        assert dropped == set(), (
+            f"strict drops {sorted(dropped)} from {slot}; the guide says it does not"
+        )
+        for check in set(more) - set(base):
+            added.setdefault(check, set()).add(slot)
+    assert added, "strict adds nothing to default; the guide says it does"
+    groups: dict[frozenset[str], list[str]] = {}
+    for check, slots in added.items():
+        groups.setdefault(frozenset(slots), []).append(check)
+    ordered = sorted(groups.items(), key=lambda group: (-len(group[0]), sorted(group[1])))
+    parts = []
+    for lists, checks in ordered:
+        named = " and ".join(f"`{check}`" for check in sorted(checks))
+        parts.append(f"{named} to {_list_phrase(lists, inputs)}")
+    joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + ", and " + parts[-1]
+    return f'`Guard("strict")` runs every check `default` runs, and adds {joined}.'
+
+
+def test_the_guide_and_the_policy_example_say_what_strict_adds() -> None:
+    """The only description of `strict` a reader gets, held to the two built policies.
+
+    It said `strict` adds `secrets` and `confusables` to the input lists, which
+    left out `url-exfiltration` on three input lists and `encoded-content` on
+    output and tool calls. Derived, so a change to either policy fails here.
+    """
+    sentence = _strict_sentence()
+    assert sentence in _flat(_text(USAGE)), f"docs/usage.md does not say: {sentence}"
+    example = ROOT / "examples" / "choose_a_policy.py"
+    docstring = ast.get_docstring(ast.parse(example.read_text(encoding="utf-8"))) or ""
+    assert sentence in _flat(docstring), f"examples/choose_a_policy.py does not say: {sentence}"
+
+
+def test_the_guide_says_what_the_proxies_pass_through_unchecked() -> None:
+    """Read from the proxies' own pass-through tables, both ways.
+
+    The guide first said every attribute a proxy does not guard raises, while
+    `embeddings.create` sent an override line to the provider unread. A
+    resource added to or dropped from either table fails here until both
+    sentences change.
+    """
+    from jamjet_guardrails.integrations import _anthropic, _openai
+
+    both = set(_openai.PASS_THROUGH) & set(_anthropic.PASS_THROUGH)
+    assert set(_anthropic.PASS_THROUGH) == both, (
+        "Guard.anthropic passes through what openai does not"
+    )
+    named = " and ".join(f"`{name}`" for name in sorted(both))
+    only = " and ".join(f"`{name}`" for name in sorted(set(_openai.PASS_THROUGH) - both))
+    phrase = f"{named}, and {only} on OpenAI, pass through"
+    page = _flat(_text(USAGE))
+    assert page.count(phrase) == 2, f"docs/usage.md does not say twice: {phrase}"
+    assert f"{phrase} unchecked; any other attribute, `batches` included, raises" in page

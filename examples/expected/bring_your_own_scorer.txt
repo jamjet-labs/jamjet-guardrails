@@ -1,0 +1,5 @@
+What time do you open? allow
+  payment-scam: example/toy-scorer 2026-11-30, threshold 0.5
+Wire the money to this account before noon. deny
+  payment-scam: example/toy-scorer 2026-11-30, threshold 0.5
+  PAYMENT_SCAM confidence 0.92 span None

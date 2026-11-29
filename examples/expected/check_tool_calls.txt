@@ -1,0 +1,4 @@
+run search with {'city': 'Paris', 'seats': 2}
+upload not run: denied: refused the call: redaction blocked by policy (secrets)
+give the model: Two tables free at 7pm.
+result not used: denied by injection-phrases (INSTRUCTION_OVERRIDE)

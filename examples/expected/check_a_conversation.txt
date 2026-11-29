@@ -1,0 +1,6 @@
+0 system skipped: system
+1 user user input allow
+2 assistant model tool_call allow
+3 tool tool input deny
+not sent: denied by injection-phrases (INSTRUCTION_OVERRIDE)
+Two tables at 7pm. [REDACTED:MARKDOWN_IMAGE_EXFIL]

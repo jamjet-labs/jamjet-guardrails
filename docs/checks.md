@@ -1,7 +1,8 @@
 # The checks
 
 Every check this package ships: what it catches, what it misses, and how to read
-its published row. The [README](../README.md) has the short start.
+its published row. The [README](../README.md) has the short start, and
+[docs/usage.md](usage.md) takes each task in turn with code that runs.
 [docs/conformance.md](conformance.md) is the contract a second implementation
 matches.
 
@@ -23,7 +24,8 @@ matches.
 Every check runs on input and on output, returns `allow`, `redact` or `deny`,
 and reports the exact span it matched, so a redaction can be applied and
 audited. A policy decides which checks run where; the README lists the
-`default` one.
+`default` one, and [choose_a_policy.py](../examples/choose_a_policy.py) runs it
+beside `strict` and a policy of your own.
 
 ## Names, directions and finding types
 
@@ -183,6 +185,11 @@ chain writes when its scorer fails carries the kind and not the other three, as
 "Classifier verdicts" in [docs/conformance.md](conformance.md) says. No published
 row covers it.
 
+[your_own_rule.py](../examples/your_own_rule.py) registers a rule and runs it in
+a policy, and [bring_your_own_scorer.py](../examples/bring_your_own_scorer.py)
+does the same for a scorer. "Your own rule" and "A scorer you bring" in
+[docs/usage.md](usage.md) show each in a few lines.
+
 ## Add a check
 
 The engine is public, so a new check is a small amount of code and a corpus.
@@ -234,6 +241,17 @@ it.
 | `Guard.openai(client)` | `chat.completions.create` and `responses.create`, sync and async | `openai` 3.60.0 |
 | `Guard.anthropic(client)` | `messages.create`, sync and async | `anthropic` 2.14.0 |
 | `jamjet-guardrails check` | text on stdin, under a named policy or a policy file | this package |
+
+Each entry point has a script in [examples/](../examples/README.md):
+[protect_one_call.py](../examples/protect_one_call.py),
+[check_a_conversation.py](../examples/check_a_conversation.py),
+[check_tool_calls.py](../examples/check_tool_calls.py),
+[wrap_a_function.py](../examples/wrap_a_function.py),
+[guard_an_openai_client.py](../examples/guard_an_openai_client.py) and
+[guard_a_client.py](../examples/guard_a_client.py), each with a stand-in client,
+[check_async.py](../examples/check_async.py) and
+[run_the_check_command.py](../examples/run_the_check_command.py).
+[docs/usage.md](usage.md) walks through each one.
 
 Every checking method has an async twin, `ainput` for `input` and so on. The
 client proxies pass `models` and `files` through, and `embeddings` on OpenAI,
@@ -325,6 +343,10 @@ matched only the stump and the rest of the credential survived.
 
 On a `deny` the content a chain returns is the audit record, not something to
 send. Branch on the decision first.
+
+[read_the_verdict.py](../examples/read_the_verdict.py) prints the record a
+`Guard` writes for each call, and "Reading the audit record" in
+[docs/usage.md](usage.md) reads it.
 
 ## How to read the numbers
 
