@@ -8,27 +8,29 @@ its children live in a closure. A pass-through (``models``, ``files``,
 public methods, each a plain function that calls through, so ``_client``,
 ``_post`` and ``with_raw_response`` raise like any other unguarded path.
 
-What is promised is exactly that: the proxy refuses every attribute path it
-does not guard. Objects the SDK returns (a page from ``models.list()``, a file
-object) are the SDK's own and still carry its client.
-``object.__getattribute__``, closures and the SDK's returned objects are
-outside what the proxy can promise; a caller who goes through them has left it
-on purpose.
+What is promised is exactly that: the proxy refuses every attribute path that
+is not a dunder and that it does not guard. Objects the SDK returns (a page
+from ``models.list()``, a file object) are the SDK's own and still carry its
+client. ``object.__getattribute__``, closures and the SDK's returned objects
+are outside what the proxy can promise; a caller who goes through them has
+left it on purpose.
 
 A guarded ``create`` runs one ``Api``:
 
 1. Bind the call to the SDK method's own signature. A call that does not fit is
    a ``TypeError`` with a fixed message, raised before any request.
-2. Lift a guarded parameter given inside ``extra_body`` out to the parameter,
-   so it is checked or refused as that parameter is.
+2. Lift a checked or refused parameter given inside ``extra_body`` out to the
+   parameter when the call does not also pass it (a ``TypeError`` when it
+   does), so it is checked or refused as that parameter is.
 3. Refuse ``stream=True`` unless streaming was allowed.
 4. Hand the API's text to ``Guard.messages`` (``amessages`` for an async
    client) as one list of messages, with system text in front as a system
-   message and the rest of ``extra_body`` behind as a user message, and send
-   the checked copies, never the caller's objects.
-5. Walk the whole reply through ``Guard._check_reply``, in a worker thread for
-   an async client, except the short ``NEVER_READ`` metadata table. On redact
-   the caller gets a rebuilt copy.
+   message and every other string of ``extra_body`` behind as user text, and
+   send the checked copies, never the caller's objects.
+5. Read the whole reply through ``Guard._check_reply``, in a worker thread for
+   an async client: the content the proxy knows (chat messages, Responses
+   output items, Anthropic content) walked as messages, everything else read
+   flat as leaf strings. On redact the caller gets a rebuilt copy.
 
 Each direction writes one record through the guard's own sink, a reply that
 cannot be read included.
@@ -45,7 +47,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from jamjet_guardrails._messages import _Copy, fresh, type_name
+from jamjet_guardrails._messages import _Copy, fresh, is_identifier, type_name
 from jamjet_guardrails.errors import GuardrailUnavailableError
 from jamjet_guardrails.guard import Blocked, Guard, GuardResult
 
@@ -56,9 +58,9 @@ _DEPTH = 80
 # Attributes the SDKs set on the reply object itself, which a rebuilt copy keeps.
 _KEPT = ("_request_id", "_workspace_id")
 
-#: Reply metadata that is never read, by key, at the top of a reply and of a
-#: chat choice. Everything else in a reply is walked. Short on purpose: a key
-#: left out is read, and an identifier that is read passes the checks.
+#: Reply metadata keys, at the top of a reply and of a chat choice, whose value
+#: is left unread when it is only labels (see ``labels_only``); any other value
+#: under them is read. ``type`` follows the same rule at every depth.
 NEVER_READ: Mapping[str, str] = {
     "id": "an identifier the provider assigns",
     "object": "the name of the object's type",
@@ -76,6 +78,10 @@ NEVER_READ: Mapping[str, str] = {
     "status": "a status label",
 }
 
+# A label: no whitespace, at most 128 characters, ASCII letters, digits and
+# `_ . - : / @ +` only. The one rule for what a never-read key may hold unread.
+_LABEL = re.compile(r"[A-Za-z0-9_.:/@+-]{0,128}")
+
 _LOGPROBS = "a redaction cannot reach the logprobs, which repeat the reply's tokens"
 _AUDIO = "a redaction cannot reach the audio the reply carries"
 
@@ -85,6 +91,12 @@ def shown(name: object) -> str:
     if type(name) is str and _SAFE.fullmatch(name):
         return name
     return "<a name that is not a plain identifier>"
+
+
+def a_type(value: object) -> str:
+    """``value``'s type name with its article: "a Stream", "an APIResponse"."""
+    name = type_name(value)
+    return f"{'an' if name[:1] in 'AEIOUaeiou' else 'a'} {name}"
 
 
 def _join(path: str, name: str) -> str:
@@ -253,8 +265,9 @@ Put = Callable[[list[dict[str, Any]]], dict[str, object]]
 Request = Callable[[dict[str, object]], tuple[list[Any], Put]]
 #: Writes one walked message's checked copy back into the reply's copy.
 Write = Callable[[dict[str, Any]], None]
-#: The reply's copy to the messages to walk, each with its ``Write``.
-Reply = Callable[[dict[str, Any]], list[tuple[dict[str, Any], Write]]]
+#: The reply's copy, and what the call sent (for echoes), to the messages to
+#: walk, each with its ``Write``.
+Reply = Callable[[dict[str, Any], dict[str, Any]], list[tuple[dict[str, Any], Write]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,6 +291,27 @@ class _Call:
         for name, value in self.put(checked).items():
             self.bound.arguments[name] = value
         return self.bound.args, self.bound.kwargs
+
+
+def sent_body(kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    """The body the call sent, each value in its JSON form; a value with none is left out.
+
+    ``extra_body`` is merged over the parameters, as the SDKs merge it.
+    """
+    given = {k: v for k, v in kwargs.items() if k not in _NOT_BODY}
+    extra = kwargs.get("extra_body")
+    if type(extra) is dict:
+        given.update(extra)
+    body: dict[str, Any] = {}
+    for name, value in given.items():
+        try:
+            body[name] = _Copy()(plain(value))
+        except Exception:  # noqa: BLE001 - a value with no JSON form is not an echo of anything
+            body.pop(name, None)
+    return body
+
+
+_NOT_BODY = frozenset({"extra_headers", "extra_query", "extra_body", "timeout"})
 
 
 def _prepare(
@@ -314,18 +348,39 @@ def _prepare(
     messages, put = api.request(given)
     if rest:
         # Behind the API's own messages, so their indices in the record stay put.
-        messages = [*messages, {"role": "user", "extra_body": plain(rest)}]
-        put = _with_extra_body(put)
+        message, put = _with_extra_body(plain(rest), put)
+        messages = [*messages, message]
     return _Call(bound, streaming, messages, put)
 
 
-def _with_extra_body(put: Put) -> Put:
+def _with_extra_body(rest: object, put: Put) -> tuple[dict[str, Any], Put]:
+    """The rest of ``extra_body`` as one user message of its leaf strings, read flat.
+
+    Every string in it is read, under any key, and nothing is read as a part:
+    ``extra_body`` is the provider's options, not a message. A value JSON
+    cannot hold is left for the walk to refuse.
+    """
+    try:
+        body = _Copy()(rest)
+    except Exception:  # noqa: BLE001 - what cannot be copied is refused by the walk
+        body = None
+    if type(body) is not dict:
+
+        def unread(checked: list[dict[str, Any]]) -> dict[str, object]:
+            return put(checked[:-1])
+
+        return {"role": "user", "extra_body": rest}, unread
+    flat = Flat(reply=False)
+    flat.fields(body)
+    message, write = flat.message("user")
+
     def filled(checked: list[dict[str, Any]]) -> dict[str, object]:
         values = put(checked[:-1])
-        values["extra_body"] = checked[-1]["extra_body"]
+        write(checked[-1])
+        values["extra_body"] = body
         return values
 
-    return filled
+    return message, filled
 
 
 def _streaming(api: Api, label: str, stream: object, allow_streaming: bool) -> bool:
@@ -355,78 +410,157 @@ def _extra_body(value: object) -> dict[str, object]:
 # --- the reply ------------------------------------------------------------------
 
 
-def walked(container: dict[str, Any], *also: str) -> dict[str, Any]:
-    """``container`` without its ``NEVER_READ`` keys, or ``also``: the part that is walked."""
-    return {k: v for k, v in container.items() if k not in NEVER_READ and k not in also}
+def labels_only(value: object) -> bool:
+    """True when every leaf of ``value`` is None, a bool, a number or a label.
 
-
-def merge(target: Any, checked: Any) -> Any:
-    """``checked``'s strings written into ``target`` in place, keeping what it left out.
-
-    ``checked`` is a walked copy of part of ``target``: the same shape, with
-    some keys left out (never-read keys and stripped ``type`` keys), which
-    ``target`` keeps. Returns what the holder of ``target`` should now hold.
+    A label is a string with no whitespace, at most 128 characters, of ASCII
+    letters, digits and ``_ . - : / @ +`` only; a mapping's keys are held to
+    the same rule. Only such a value under a never-read key, or under
+    ``type``, is left unread.
     """
-    if type(target) is dict and type(checked) is dict:
-        for key, value in checked.items():
-            target[key] = merge(target[key], value) if key in target else value
-        return target
-    if type(target) is list and type(checked) is list and len(target) == len(checked):
-        for number, value in enumerate(checked):
-            target[number] = merge(target[number], value)
-        return target
-    return checked
+    pending = [value]
+    while pending:
+        current = pending.pop()
+        if current is None or isinstance(current, (bool, int, float)):
+            continue
+        if type(current) is str:
+            if not _LABEL.fullmatch(current):
+                return False
+        elif type(current) is dict:
+            if not all(type(k) is str and _LABEL.fullmatch(k) for k in current):
+                return False
+            pending.extend(current.values())
+        elif type(current) is list:
+            pending.extend(current)
+        else:
+            return False
+    return True
 
 
-def into(target: Any) -> Write:
-    """A ``Write`` that merges a checked copy back into ``target``."""
+def same(left: object, right: object) -> bool:
+    """Equal as JSON, type for type: ``1`` is not ``1.0`` and not ``True``."""
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        assert type(right) is dict
+        return left.keys() == right.keys() and all(same(left[k], right[k]) for k in left)
+    if type(left) is list:
+        assert type(right) is list
+        return len(left) == len(right) and all(map(same, left, right))
+    return left == right
 
-    def write(checked: dict[str, Any]) -> None:
-        merge(target, checked)
 
-    return write
+class Flat:
+    """The leaf strings of everything outside the content the proxy knows.
+
+    Read as plain text parts of one message, so a key named like a message
+    part (``citations``, ``content``, ``text``) is never read as one, and the
+    rewrites go back to the place each string came from. A mapping key that is
+    not a plain identifier is read too; a redaction of one cannot be written
+    back and is refused. For a reply (``reply=True``), a never-read key at the
+    level ``fields`` is told to apply the table at, and ``type`` at every
+    depth, is left unread when it holds only labels.
+    """
+
+    def __init__(self, *, reply: bool) -> None:
+        self.reply = reply
+        self.leaves: list[tuple[Any, Any]] = []
+        self.keys: list[str] = []
+
+    def fields(
+        self,
+        container: dict[str, Any],
+        exclude: frozenset[str] = frozenset(),
+        *,
+        table: bool = False,
+        echoes: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Every field of ``container`` not in ``exclude``, read unless the rules skip it.
+
+        ``echoes`` is what the call sent: a field it sent under the same name,
+        echoed back with exactly the value sent, is the caller's own and is
+        not read.
+        """
+        for name, value in container.items():
+            if name in exclude:
+                continue
+            if echoes is not None and name in echoes and same(echoes[name], value):
+                continue
+            self._key(name)
+            if self._skipped(name, value, table):
+                continue
+            self.value(container, name)
+
+    def value(self, holder: Any, key: Any) -> None:
+        """``holder[key]`` and everything under it."""
+        pending = [(holder, key)]
+        while pending:
+            place, at = pending.pop()
+            current = place[at]
+            if type(current) is str:
+                self.leaves.append((place, at))
+            elif type(current) is dict:
+                for name, item in current.items():
+                    self._key(name)
+                    if not self._skipped(name, item, False):
+                        pending.append((current, name))
+            elif type(current) is list:
+                pending.extend((current, number) for number in range(len(current)))
+
+    def _key(self, name: object) -> None:
+        if type(name) is str and not is_identifier(name):
+            self.keys.append(name)
+
+    def _skipped(self, name: object, value: object, table: bool) -> bool:
+        if not self.reply:
+            return False
+        named = name == "type" or (table and name in NEVER_READ)
+        return named and labels_only(value)
+
+    def message(self, role: str) -> tuple[dict[str, Any], Write]:
+        texts = [place[at] for place, at in self.leaves]
+        message: dict[str, Any] = {"role": role, "content": texts}
+        if self.keys:
+            message["keys"] = dict.fromkeys(self.keys)
+
+        def write(checked: dict[str, Any]) -> None:
+            for (place, at), text in zip(self.leaves, checked["content"], strict=True):
+                place[at] = text
+
+        return message, write
 
 
 def as_message(view: dict[str, Any], target: dict[str, Any]) -> tuple[dict[str, Any], Write]:
-    """``view`` walked as an assistant message, given that role when it has none."""
-    if view.get("role") is not None:
-        return view, into(target)
+    """``view``, a part of ``target``, walked as an assistant message.
 
-    def without_role(checked: dict[str, Any]) -> None:
-        merge(target, {key: value for key, value in checked.items() if key != "role"})
-
-    return {**view, "role": "assistant"}, without_role
-
-
-def _untyped(value: Any) -> Any:
-    """A copy with every ``type`` key left out, at every depth.
-
-    Metadata is read as generic text. With its ``type`` keys in, the walk
-    would read a setting such as ``{"type": "text"}`` as a text part with no
-    text, and refuse it; ``type`` is a discriminator, on the never-read table.
+    Given that role when it has none; the checked copy's fields go back into
+    ``target``.
     """
-    if type(value) is dict:
-        return {key: _untyped(item) for key, item in value.items() if key != "type"}
-    if type(value) is list:
-        return [_untyped(item) for item in value]
-    return value
-
-
-def metadata_message(view: dict[str, Any], target: dict[str, Any]) -> tuple[dict[str, Any], Write]:
-    """The rest of a reply, walked as generic text under one key of an assistant message.
-
-    Under a key, so a field named like a message carrier (``content``,
-    ``tool_calls``) is read as the text it is here, not as a message.
-    """
+    injected = view.get("role") is None
+    walked = {**view, "role": "assistant"} if injected else view
 
     def write(checked: dict[str, Any]) -> None:
-        merge(target, checked["reply"])
+        target.update({k: v for k, v in checked.items() if not (injected and k == "role")})
 
-    return {"role": "assistant", "reply": _untyped(view)}, write
+    return walked, write
 
 
 class UnreadableReply:
     """Stands in, in the output record, for a reply that is not an SDK object."""
+
+
+def _carries(value: object) -> bool:
+    """True when ``value`` holds anything but None and empty containers."""
+    pending = [value]
+    while pending:
+        current = pending.pop()
+        if type(current) is dict:
+            pending.extend(current.values())
+        elif type(current) is list:
+            pending.extend(current)
+        elif current is not None:
+            return True
+    return False
 
 
 def _unappliable(copy: object) -> str | None:
@@ -436,7 +570,7 @@ def _unappliable(copy: object) -> str | None:
         current = pending.pop()
         if type(current) is dict:
             for key, value in current.items():
-                if key == "logprobs" and value not in (None, [], {}):
+                if key == "logprobs" and _carries(value):
                     return _LOGPROBS
                 if key == "audio" and type(value) is dict and value.get("data"):
                     return _AUDIO
@@ -455,7 +589,7 @@ class _Read:
     refusal: str | None
 
 
-def _read(api: Api, reply: object) -> _Read:
+def _read(api: Api, reply: object, sent: dict[str, Any]) -> _Read:
     """The reply's copy, split into messages to walk; or why it cannot be read."""
     if inspect.iscoroutine(reply):
         reply.close()
@@ -463,7 +597,7 @@ def _read(api: Api, reply: object) -> _Read:
     refusal: str | None = None
     copy: object = None
     if not callable(dump):
-        refusal = f"reply is a {type_name(reply)}"
+        refusal = f"reply is {a_type(reply)}"
     else:
         try:
             dumped = dump(reply, mode="json", by_alias=True, exclude_unset=True, warnings=False)
@@ -471,11 +605,11 @@ def _read(api: Api, reply: object) -> _Read:
         except Exception:  # noqa: BLE001 - a reply that cannot be read is not returned
             refusal = "reply could not be read"
         if refusal is None and type(copy) is not dict:
-            refusal = f"reply is a {type_name(copy)}"
+            refusal = f"reply is {a_type(copy)}"
     if refusal is not None or type(copy) is not dict:
         # The walk refuses this stand-in, so the record says the reply was refused.
         return _Read(None, [UnreadableReply()], [], None, refusal)
-    pairs = api.reply(copy)
+    pairs = api.reply(copy, sent)
     return _Read(copy, [m for m, _ in pairs], [w for _, w in pairs], _unappliable(copy), None)
 
 
@@ -536,7 +670,7 @@ def create(
             reply = await real(*send_args, **send_kwargs)
             if call.streaming:
                 return reply
-            read = _read(api, reply)
+            read = _read(api, reply, sent_body(send_kwargs))
             result = await Guard._in_thread(
                 guard._check_reply, read.messages, unappliable=read.unappliable
             )
@@ -552,7 +686,7 @@ def create(
         reply = real(*send_args, **send_kwargs)
         if call.streaming:
             return reply
-        read = _read(api, reply)
+        read = _read(api, reply, sent_body(send_kwargs))
         result = guard._check_reply(read.messages, unappliable=read.unappliable)
         return _finish(api, reply, read, result)
 

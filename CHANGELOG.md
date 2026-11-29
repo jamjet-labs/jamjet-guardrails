@@ -91,19 +91,22 @@ a number that changes quietly is a number nobody can rely on.
   in one line.** The proxy checks `chat.completions.create`,
   `responses.create` and `messages.create`, sync and async. Going in, the
   messages (and the Responses `input`) go through `Guard.messages`, with every
-  other string in `extra_body` read as user text, and the request carries the
+  string in `extra_body` read as user text, and the request carries the
   checked copies, rewritten on redact. `instructions` and the top-level
   `system` are system text: checked only with `check_system=True`, under the
-  policy's `system` list. Coming out, the whole reply is walked, whatever
-  fields a provider or gateway adds: text the model wrote runs the output list
-  and every tool call the `tool_call` list, one record each way. Only a short
-  list of metadata is not read: ids, type names, timestamps, the model name,
-  the fingerprint, the service tier, token counts, finish and stop reasons,
-  choice index and status. On deny the call raises `Blocked`, and on redact
-  the caller gets a rewritten copy while the SDK's object is left as it was.
-  A redaction that cannot reach the reply's logprobs or audio, and a reply
-  that is not an SDK object, raise `GuardrailUnavailableError` and are
-  recorded as denied. Any attribute the proxy does not guard raises
+  policy's `system` list. Coming out, the whole reply is read, whatever fields
+  a provider or gateway adds: the messages and items the proxy knows are
+  walked, so tool calls run the `tool_call` list, and everything else is read
+  as plain text. One record each way. Ids, type names, timestamps, the model
+  name, the fingerprint, the service tier, token counts, finish and stop
+  reasons, choice index and status are left unread only while they hold
+  labels; text there is read. A Responses field the call sent, echoed back
+  exactly as sent, is the caller's own and is not read. On deny the call
+  raises `Blocked`, and on redact the caller gets a rewritten copy while the
+  SDK's object is left as it was. A redaction that cannot reach the reply's
+  logprobs or audio, and a reply that is not an SDK object, raise
+  `GuardrailUnavailableError` and are recorded as denied. Any attribute the
+  proxy does not guard, other than a dunder, raises
   `GuardrailUnavailableError` naming it. `models`, `files` and `embeddings`
   pass through, their listed methods only. `batches` is refused: a batch sends
   prompts and returns model text outside the create calls this proxy checks,
@@ -111,13 +114,14 @@ a number that changes quietly is a number nobody can rely on.
   because its variables would reach the model unread, and so is `stream=True`
   unless `allow_streaming=True`, which checks the request and returns the
   stream unchecked. Not read on the way in: tool and function definitions,
-  response and text format schemas, `prediction`, `metadata`, `user`, `stop`,
-  Anthropic `container` and `output_config`, `extra_query` and
-  `extra_headers`. `previous_response_id`, `conversation` and item references
-  point at text the provider has stored, which the call does not carry. No SDK
-  is imported; two new CI jobs run the tests against the pinned `openai`
-  3.60.0 and `anthropic` 2.14.0, with every request going to a stub
-  transport.
+  `tool_choice`, response and text format schemas, `prediction`,
+  `web_search_options`, `include`, `metadata`, `user`, `stop`,
+  `stop_sequences`, Anthropic `container` and `output_config`, `extra_query`
+  and `extra_headers`. File ids, image URLs, item references,
+  `previous_response_id` and `conversation` point at content the call does not
+  carry. Every parameter not named as checked is sent unread. No SDK is
+  imported; two new CI jobs run the tests against the pinned `openai` 3.60.0
+  and `anthropic` 2.14.0, with every request going to a stub transport.
 
 ### Fixed
 

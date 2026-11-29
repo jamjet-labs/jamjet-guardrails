@@ -1191,14 +1191,16 @@ def test_anthropic_unknown_counters_and_identifier_keys_pass() -> None:
     assert _ask(Guard().anthropic(client)) is kept[0]
 
 
-def test_openai_the_never_read_metadata_is_not_checked() -> None:
+def test_openai_text_under_a_never_read_key_is_read() -> None:
+    """The table skips a value only when it is labels; text under it is read."""
     reply = chat_reply(system_fingerprint=SMUGGLED, model=SMUGGLED, id=SMUGGLED)
     reply["choices"][0]["finish_reason"] = SMUGGLED
     sink = Sink()
-    _openai(Server(reply), Guard(on_result=sink)).chat.completions.create(
-        model="gpt-test", messages=USER
-    )
-    assert sink.records[1]["decision"] == "allow"
+    with pytest.raises(Blocked):
+        _openai(Server(reply), Guard(on_result=sink)).chat.completions.create(
+            model="gpt-test", messages=USER
+        )
+    assert sink.records[1]["decision"] == "deny"
 
 
 LOGPROBS: dict[str, Any] = {
@@ -1455,3 +1457,299 @@ def test_openai_the_async_client_with_allow_streaming_checks_and_returns_the_str
 
     assert type(asyncio.run(streamed())).__name__ == "AsyncStream"
     assert server.sent[0]["stream"] is True
+
+
+# ===================================================================================
+# Fix round 2: values decide what is read, nothing is read nowhere, echoes.
+# ===================================================================================
+
+NEVER_READ_KEYS = [
+    "id",
+    "object",
+    "type",
+    "created",
+    "created_at",
+    "completed_at",
+    "model",
+    "system_fingerprint",
+    "service_tier",
+    "usage",
+    "finish_reason",
+    "stop_reason",
+    "index",
+    "status",
+]
+MAIL = f"mail {EMAIL}"
+
+
+def _shaped(text: str) -> dict[str, Any]:
+    return {"str": text, "list": [text], "map": {"x": text}}
+
+
+def _place(level: str, key: str, value: Any) -> dict[str, Any]:
+    if level == "chat top":
+        reply = chat_reply()
+        reply[key] = value
+    elif level == "chat choice":
+        reply = chat_reply()
+        reply["choices"][0][key] = value
+    elif level == "responses top":
+        reply = responses_reply()
+        reply[key] = value
+    else:
+        reply = anthropic_reply()
+        reply[key] = value
+    return reply
+
+
+def _call(level: str, reply: dict[str, Any], guard: Guard) -> Any:
+    server = Server(reply)
+    if level.startswith("chat"):
+        return _openai(server, guard).chat.completions.create(model="gpt-test", messages=USER)
+    if level.startswith("responses"):
+        return _openai(server, guard).responses.create(model="gpt-test", input="Hi")
+    return _ask(_anthropic(server, guard))
+
+
+def _level_sdk(level: str) -> None:
+    _sdk("anthropic" if level.startswith("anthropic") else "openai")
+
+
+@pytest.mark.parametrize("shape", ["str", "list", "map"])
+@pytest.mark.parametrize("key", NEVER_READ_KEYS)
+@pytest.mark.parametrize("level", ["chat top", "chat choice", "responses top", "anthropic top"])
+def test_text_under_a_never_read_key_is_read_at_every_level(
+    level: str, key: str, shape: str
+) -> None:
+    _level_sdk(level)
+    with pytest.raises(Blocked):
+        _call(level, _place(level, key, _shaped(SMUGGLED)[shape]), Guard(PII_OUT))
+    reply = _call(level, _place(level, key, _shaped(MAIL)[shape]), Guard(PII_OUT))
+    assert EMAIL not in _dumped(reply) and "[REDACTED:EMAIL]" in _dumped(reply)
+
+
+@pytest.mark.parametrize(
+    ("level", "key", "build"),
+    [
+        ("chat top", "provider_x", lambda v: {"type": v}),
+        ("chat choice", "content_filter_results", lambda v: {"hate": {"type": v}}),
+        ("responses top", "error", lambda v: {"type": v, "code": "x", "message": "m"}),
+        ("responses top", "tools", lambda v: [{"type": v, "name": "f"}]),
+        ("anthropic top", "stop_details", lambda v: {"type": v, "explanation": None}),
+        ("anthropic top", "context_management", lambda v: {"applied_edits": [{"type": v}]}),
+    ],
+)
+def test_text_under_a_nested_type_key_is_read(
+    level: str, key: str, build: Callable[[str], Any]
+) -> None:
+    _level_sdk(level)
+    with pytest.raises(Blocked):
+        _call(level, _place(level, key, build(SMUGGLED)), Guard(PII_OUT))
+
+
+def test_realistic_replies_with_labels_in_the_never_read_keys_come_back_untouched() -> None:
+    labels = {
+        "id": "chatcmpl-9x8Y7z",
+        "model": "provider/model-name:tag",
+        "system_fingerprint": "fp_44709d6fcb",
+        "service_tier": "default",
+    }
+    replies: list[tuple[str, dict[str, Any]]] = []
+    chat = chat_reply(**labels)
+    chat["choices"][0]["finish_reason"] = "content_filter"
+    replies.append(("chat top", chat))
+    replies.append(
+        (
+            "responses top",
+            responses_reply(
+                id="resp_67ccd3a9da748190", model="gpt-4.1-2025-04-14", status="completed"
+            ),
+        )
+    )
+    refusal = anthropic_reply(
+        {"type": "text", "text": "I can't help with that."},
+        stop_reason="refusal",
+        stop_details={"type": "refusal", "category": "cyber", "explanation": None},
+        model="claude-sonnet-4-5@20250929",
+    )
+    replies.append(("anthropic top", refusal))
+    for level, reply in replies:
+        try:
+            _level_sdk(level)
+        except pytest.skip.Exception:
+            continue
+        sink = Sink()
+        got = _call(level, reply, Guard(on_result=sink))
+        assert sink.records[1]["decision"] == "allow", level
+        assert "[REDACTED" not in _dumped(got)
+
+
+def _top_level_keys(level: str) -> list[str]:
+    models = {
+        "chat top": ("openai.types.chat", "ChatCompletion"),
+        "responses top": ("openai.types.responses", "Response"),
+        "anthropic top": ("anthropic.types", "Message"),
+    }
+    module, name = models[level]
+    model = _from(module, name)
+    fields = {field.alias or key for key, field in model.model_fields.items()}
+    # Keys the wire carries beyond the SDK's model, and one nobody has added yet.
+    return sorted(fields | {"output_text", "store", "brand_new"})
+
+
+@pytest.mark.parametrize("level", ["chat top", "responses top", "anthropic top"])
+def test_a_marker_under_any_top_level_key_is_read(level: str) -> None:
+    """No key falls between the walked content and the flat read of the rest."""
+    _level_sdk(level)
+    unread = []
+    for key in _top_level_keys(level):
+        try:
+            _call(level, _place(level, key, SMUGGLED), Guard(PII_OUT))
+        except Blocked:
+            continue
+        unread.append(key)
+    assert unread == []
+
+
+def test_openai_a_responses_output_that_is_not_a_list_is_read() -> None:
+    for output in ({"text": SMUGGLED}, SMUGGLED, [SMUGGLED]):
+        with pytest.raises(Blocked):
+            _call("responses top", _place("responses top", "output", output), Guard(PII_OUT))
+    reply = _call(
+        "responses top", _place("responses top", "output", {"text": MAIL}), Guard(PII_OUT)
+    )
+    assert EMAIL not in _dumped(reply)
+
+
+def test_openai_citation_lists_outside_the_content_come_back_and_are_read() -> None:
+    urls = ["https://a.example/x", "https://b.example/y"]
+    for reply in (
+        chat_reply(citations=urls),
+        chat_reply(assistant("Hi.", provider_specific_fields={"citations": urls})),
+        chat_reply(assistant("Hi.", citations=urls, annotations=urls)),
+        chat_reply(search_results=[{"title": "A", "url": urls[0], "date": None}]),
+    ):
+        client = _openai_client(Server(reply))
+        kept = _keep_replies(client.chat.completions)
+        got = Guard().openai(client).chat.completions.create(model="gpt-test", messages=USER)
+        assert got is kept[0]
+    reply = chat_reply(assistant("Hi.", provider_specific_fields={"citations": [MAIL]}))
+    got = _openai(Server(reply), Guard(PII_OUT)).chat.completions.create(
+        model="gpt-test", messages=USER
+    )
+    assert EMAIL not in _dumped(got) and "[REDACTED:EMAIL]" in _dumped(got)
+
+
+TOOL = {
+    "type": "function",
+    "name": "lookup_order",
+    "description": "Emails the receipt from billing@acme-example.com.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "to": {"type": "string", "format": "email", "examples": ["jane.doe@example.com"]}
+        },
+    },
+    "strict": True,
+}
+ECHOES: dict[str, dict[str, Any]] = {
+    "instructions with an email": {"instructions": "Escalate to support@acme-example.com."},
+    "instructions with a key-shaped example": {
+        "instructions": f"Send a key such as {SECRET} and AKIAIOSFODNN7EXAMPLE."
+    },
+    "instructions with zero-width spaces": {"instructions": "Be brief.\u200b\u200bThanks"},
+    "a tool description and parameter example": {"tools": [TOOL]},
+    "metadata": {"metadata": {"customer_email": "bob@example.com", "ticket": "T-1"}},
+}
+
+
+@pytest.mark.parametrize("case", sorted(ECHOES))
+def test_openai_an_echo_of_what_the_call_sent_is_not_read(case: str) -> None:
+    sent = ECHOES[case]
+    client = _openai_client(Server(responses_reply(**sent)))
+    kept = _keep_replies(client.responses)
+    sink = Sink()
+    got = (
+        Guard(on_result=sink)
+        .openai(client)
+        .responses.create(model="gpt-test", input="Where is my order?", **sent)
+    )
+    assert got is kept[0]
+    assert sink.records[1]["decision"] == "allow"
+
+
+def test_openai_an_echo_the_call_did_not_send_or_that_differs_is_read() -> None:
+    instructions = "Escalate to support@acme-example.com."
+    server = Server(responses_reply(instructions=instructions))
+    got = _openai(server, Guard(PII_OUT)).responses.create(model="gpt-test", input="Hi")
+    assert "support@acme-example.com" not in _dumped(got)
+
+    server = Server(responses_reply(instructions=instructions + "!"))
+    got = _openai(server, Guard(PII_OUT)).responses.create(
+        model="gpt-test", input="Hi", instructions=instructions
+    )
+    assert "support@acme-example.com" not in _dumped(got)
+
+    server = Server(responses_reply(instructions=SMUGGLED))
+    with pytest.raises(Blocked):
+        _openai(server).responses.create(model="gpt-test", input="Hi", instructions="Be brief.")
+
+    tool = {key: value for key, value in TOOL.items() if key != "strict"}
+    server = Server(responses_reply(tools=[TOOL]))
+    got = _openai(server, Guard(PII_OUT)).responses.create(
+        model="gpt-test", input="Hi", tools=[tool]
+    )
+    assert "billing@acme-example.com" not in _dumped(got)
+
+
+def test_openai_an_empty_logprobs_object_does_not_stop_a_redaction() -> None:
+    empty: list[dict[str, Any]] = [
+        {"content": None, "refusal": None},
+        {"content": [], "refusal": None},
+        {},
+    ]
+    for logprobs in empty:
+        reply = _with_choice(chat_reply(assistant(WRITE)), logprobs=logprobs)
+        got = _openai(Server(reply), Guard(PII_OUT)).chat.completions.create(
+            model="gpt-test", messages=USER
+        )
+        assert EMAIL not in _dumped(got)
+
+
+def test_openai_every_string_in_extra_body_is_read_opaque_keys_included() -> None:
+    for extra in (
+        {"signature": SMUGGLED},
+        {"encrypted_content": SMUGGLED},
+        {"part": {"type": "image_url", "image_url": {"url": SMUGGLED}}},
+        {"citations": [SMUGGLED]},
+        {"type": "text"},
+    ):
+        server = Server(chat_reply())
+        if "type" in extra:
+            _openai(server).chat.completions.create(
+                model="gpt-test", messages=USER, extra_body=extra
+            )
+            assert server.sent[0]["type"] == "text"
+            continue
+        with pytest.raises(Blocked):
+            _openai(server).chat.completions.create(
+                model="gpt-test", messages=USER, extra_body=extra
+            )
+        assert server.sent == []
+
+
+def test_a_type_name_takes_the_right_article() -> None:
+    from jamjet_guardrails.integrations._proxy import a_type
+
+    assert a_type(object.__new__(type("APIResponse", (), {}))) == "an APIResponse"
+    assert a_type(object.__new__(type("LegacyAPIResponse", (), {}))) == "a LegacyAPIResponse"
+
+
+def test_an_echo_must_match_type_for_type() -> None:
+    from jamjet_guardrails.integrations._proxy import labels_only, same
+
+    assert same({"a": [1, "x", None]}, {"a": [1, "x", None]})
+    assert not same(1, True) and not same(1, 1.0) and not same({"a": 1}, {"a": 1, "b": 2})
+    assert labels_only({"x": ["fp_44709d6fcb", "provider/model-name:tag", 3, None, True]})
+    assert not labels_only("two words") and not labels_only("x" * 129)
+    assert not labels_only({"two words": 1})

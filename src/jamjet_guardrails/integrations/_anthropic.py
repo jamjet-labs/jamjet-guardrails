@@ -1,18 +1,17 @@
 """``Guard.anthropic``: where the Messages API carries text.
 
 In: ``messages``, after the top-level ``system`` (a string or a list of text
-blocks), which goes in front as a system message; and every other string in
-``extra_body``, as user input. Not read: tool definitions (``tools``),
+blocks), which goes in front as a system message; and every string in
+``extra_body``, as user input. Not read: tool definitions, ``tool_choice``,
 ``metadata``, ``stop_sequences``, ``container``, ``output_config``,
-``extra_query`` and ``extra_headers``.
+``extra_query`` and ``extra_headers``. File ids and image URLs point at content
+this call does not carry and this proxy does not read. Every parameter not
+named as checked is sent unread.
 
-Out: the whole reply, walked as ``Guard._check_reply`` walks any shape, as the
-assistant message it is, except the ``NEVER_READ`` metadata at its top. Its
-``content`` blocks of every type are read (text and citations, thinking,
-tool use under the ``tool_call`` list, server tools and their results), and so
-is everything else it carries (``stop_sequence``, ``stop_details``,
-``container``, ``context_management``). A ``redacted_thinking`` block holds no
-readable text and is listed as skipped.
+Out: the ``content`` blocks of every type are walked as the assistant message
+they are (a ``tool_use`` runs the ``tool_call`` list); everything else in the
+reply is read flat (``_proxy.Flat``), with the never-read labels left out. A
+``redacted_thinking`` block holds no readable text and is listed as skipped.
 """
 
 from __future__ import annotations
@@ -56,14 +55,13 @@ def _request(given: dict[str, object]) -> tuple[list[Any], _proxy.Put]:
     return [*front, *messages], put
 
 
-def _reply(copy: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
+def _reply(copy: dict[str, Any], sent: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
     # The content as an assistant message, so its blocks keep their types (a
-    # tool use runs the tool_call list); the rest as generic text.
+    # tool use runs the tool_call list); everything else read flat.
+    flat = _proxy.Flat(reply=True)
+    flat.fields(copy, frozenset({"role", "content"}), table=True, echoes=sent)
     content = {"role": copy.get("role"), "content": copy.get("content")}
-    return [
-        _proxy.as_message(content, copy),
-        _proxy.metadata_message(_proxy.walked(copy, "role", "content"), copy),
-    ]
+    return [_proxy.as_message(content, copy), flat.message("assistant")]
 
 
 MESSAGES = Api("messages.create", frozenset({"messages", "system", "stream"}), _request, _reply)

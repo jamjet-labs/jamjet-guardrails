@@ -2,21 +2,23 @@
 
 In: ``chat.completions.create`` ``messages``; ``responses.create`` ``input``
 (a string is one user message) after ``instructions``, which goes in front as a
-system message; and every other string in ``extra_body``, as user input.
-Refused: Responses ``prompt``, whose variables are text this guard would not
-read. Not read: tool and function definitions (``tools``, ``functions``),
-``response_format`` and ``text`` format schemas, ``prediction``, ``metadata``,
-``user``, ``stop``, ``extra_query`` and ``extra_headers``.
-``previous_response_id``, ``conversation`` and item references point at text
-the provider has stored, which this call does not carry and this proxy does
-not read.
+system message; and every string in ``extra_body``, as user input. Refused:
+Responses ``prompt``, whose variables are text this guard would not read. Not
+read: tool and function definitions, ``tool_choice``, ``response_format`` and
+``text`` format schemas, ``prediction``, ``web_search_options``, ``include``,
+``metadata``, ``user``, ``stop``, ``extra_query`` and ``extra_headers``. File
+ids, image URLs, item references, ``previous_response_id`` and
+``conversation`` point at content this call does not carry and this proxy does
+not read. Every parameter not named as checked is sent unread.
 
-Out: the whole reply, walked as ``Guard._check_reply`` walks any shape, except
-the ``NEVER_READ`` metadata at the top of the reply and of each chat choice.
-Each chat choice's ``message`` is walked as an assistant message, so its tool
-calls run the ``tool_call`` list; each Responses ``output`` item is walked as
-an item; everything else in the reply (filter results, provider fields,
-``error``, the echoed request, the wire ``output_text``) is walked as text.
+Out: each chat choice's message fields in ``_MESSAGE`` are walked as an
+assistant message, so its tool calls run the ``tool_call`` list, and each
+Responses ``output`` item is walked as an item. Everything else in the reply is
+read flat (``_proxy.Flat``), with the never-read labels left out.
+
+A Responses field this call sent, echoed back with exactly the value it sent,
+is the caller's own and is not read. An echo the call did not send, or one that
+differs in any way, is read as model output.
 """
 
 from __future__ import annotations
@@ -100,31 +102,56 @@ def _responses_request(given: dict[str, object]) -> tuple[list[Any], _proxy.Put]
 # --- out ------------------------------------------------------------------------
 
 
-def _chat_reply(copy: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
+# The fields of a chat message the walk reads as a message, the way a request
+# message is read; every other field of it is read flat.
+_MESSAGE = frozenset(
+    {"role", "content", "refusal", "tool_calls", "function_call", "reasoning_content"}
+)
+
+
+def _chat_reply(copy: dict[str, Any], sent: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
     pairs: list[tuple[dict[str, Any], Write]] = []
-    top = _proxy.walked(copy)
-    choices = copy.get("choices")
-    if type(choices) is list:
-        rests: list[Any] = []
-        for choice in choices:
+    flat = _proxy.Flat(reply=True)
+    choices: Any = copy.get("choices")
+    known = type(choices) is list
+    if known:
+        for number, choice in enumerate(choices):
             if type(choice) is dict and type(choice.get("message")) is dict:
-                pairs.append(_proxy.as_message(choice["message"], choice["message"]))
-                rests.append(_proxy.walked(choice, "message"))
+                message = choice["message"]
+                view = {k: v for k, v in message.items() if k in _MESSAGE}
+                pairs.append(_proxy.as_message(view, message))
+                flat.fields(message, _MESSAGE)
+                flat.fields(choice, frozenset({"message"}), table=True)
             else:
-                rests.append(choice)
-        top["choices"] = rests
-    pairs.append(_proxy.metadata_message(top, copy))
+                flat.value(choices, number)
+    flat.fields(copy, frozenset({"choices"} if known else ()), table=True, echoes=sent)
+    pairs.append(flat.message("assistant"))
     return pairs
 
 
-def _responses_reply(copy: dict[str, Any]) -> list[tuple[dict[str, Any], Write]]:
+def _responses_reply(
+    copy: dict[str, Any], sent: dict[str, Any]
+) -> list[tuple[dict[str, Any], Write]]:
     pairs: list[tuple[dict[str, Any], Write]] = []
-    output = copy.get("output")
-    if type(output) is list:
-        # An item that is not a mapping is walked too, and the walk refuses it.
-        pairs = [(item, _proxy.into(item)) for item in output]
-    pairs.append(_proxy.metadata_message(_proxy.walked(copy, "output"), copy))
+    flat = _proxy.Flat(reply=True)
+    output: Any = copy.get("output")
+    known = type(output) is list
+    if known:
+        for number, item in enumerate(output):
+            if type(item) is dict:
+                pairs.append((item, _replace(output, number)))
+            else:
+                flat.value(output, number)
+    flat.fields(copy, frozenset({"output"} if known else ()), table=True, echoes=sent)
+    pairs.append(flat.message("assistant"))
     return pairs
+
+
+def _replace(holder: list[Any], number: int) -> Write:
+    def write(checked: dict[str, Any]) -> None:
+        holder[number] = checked
+
+    return write
 
 
 CHAT = Api("chat.completions.create", frozenset({"messages", "stream"}), _chat_request, _chat_reply)

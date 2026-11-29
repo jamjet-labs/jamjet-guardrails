@@ -851,46 +851,57 @@ class Guard:
         through: ``models`` (``list``, ``retrieve``, ``delete``), ``files``
         (``create``, ``retrieve``, ``list``, ``delete``, ``content``,
         ``retrieve_content``, ``wait_for_processing``) and ``embeddings``
-        (``create``), those methods only. Every other attribute, at every level
-        (``beta``, ``completions``, ``with_options``, ``with_raw_response``,
-        ``chat.completions.parse``, ``responses.stream``, ``models._client``
-        and the rest), raises ``GuardrailUnavailableError`` naming its path.
-        ``batches`` is refused too: a batch sends prompts and returns model
-        text outside the create calls this proxy checks; use the unwrapped
-        client for batches.
+        (``create``), those methods only. Every other attribute that is not a
+        dunder, at every level (``beta``, ``completions``, ``with_options``,
+        ``with_raw_response``, ``chat.completions.parse``, ``responses.stream``,
+        ``models._client`` and the rest), raises ``GuardrailUnavailableError``
+        naming its path. ``batches`` is refused too: a batch sends prompts and
+        returns model text outside the create calls this proxy checks; use the
+        unwrapped client for batches.
 
         **In.** ``messages``, or the Responses ``input`` (a string is one user
         message) with ``instructions`` in front as a system message, and every
-        other string in ``extra_body`` as user text, go through ``messages``:
-        one record, and ``Blocked`` before any request is sent.
+        string in ``extra_body``, under any key, as user text, go through
+        ``messages``: one record, and ``Blocked`` before any request is sent.
         ``instructions`` is system text, checked only when the guard was built
         with ``check_system=True``, under the policy's ``system`` list. A
-        checked parameter given inside ``extra_body`` is read as that
-        parameter, and one given in both places is a ``TypeError``. Typed SDK
-        objects are dumped as the SDK would send them, and the request carries
-        the checked copies, rewritten on redact; the caller's objects are not
+        checked or refused parameter given inside ``extra_body`` (``input``,
+        ``instructions``, ``prompt``, ``stream``) is read as that parameter
+        when the call does not also pass it; given in both places, or
+        ``messages`` there for chat, it is a ``TypeError``. Typed SDK objects
+        are dumped as the SDK would send them, and the request carries the
+        checked copies, rewritten on redact; the caller's objects are not
         changed. Responses ``prompt`` is refused: its variables would reach the
         model unread. NOT read: tool and function definitions,
-        ``response_format`` and ``text`` format schemas, ``prediction``,
-        ``metadata``, ``user``, ``stop``, ``extra_query`` and
-        ``extra_headers``. ``previous_response_id``, ``conversation`` and item
-        references point at text the provider has stored, which this call does
-        not carry and this proxy does not read.
+        ``tool_choice``, ``response_format`` and ``text`` format schemas,
+        ``prediction``, ``web_search_options``, ``include``, ``metadata``,
+        ``user``, ``stop``, ``extra_query`` and ``extra_headers``. File ids,
+        image URLs, item references, ``previous_response_id`` and
+        ``conversation`` point at content this call does not carry and this
+        proxy does not read. Every parameter not named here as checked is sent
+        unread.
 
-        **Out.** The whole reply is walked as ``check_messages`` walks any
-        shape: each choice's message as an assistant message (its tool calls
-        run the ``tool_call`` list), each Responses ``output`` item as an item,
-        and everything else (filter results, provider fields, ``error``, the
-        echoed request, the wire ``output_text``) as text, all with origin
-        ``model``: one record. Not read: ids, ``object`` and ``type``,
-        timestamps, the model name, ``system_fingerprint``, ``service_tier``,
-        ``usage``, finish and stop reasons, choice ``index`` and ``status``;
-        and, as in ``check_messages``, encrypted reasoning. On deny,
-        ``Blocked``; on redact, a rebuilt copy, the SDK's object unchanged, so
-        ``output_text`` reads the rewrite. A redaction that cannot reach
-        everything the reply carries (it has logprobs, which repeat its
-        tokens, or audio) raises ``GuardrailUnavailableError``, as does a reply
-        that is not an SDK object; both are recorded as denied.
+        **Out.** The whole reply is read, with origin ``model``, in one record.
+        The content the proxy knows is walked as ``check_messages`` walks it:
+        each choice message's ``content``, ``refusal``, ``reasoning_content``
+        and tool calls (which run the ``tool_call`` list), and each Responses
+        ``output`` item. Everything else (filter results, provider fields,
+        ``error``, the wire ``output_text``, an ``output`` that is not a list)
+        is read flat, as its leaf strings, so no field is mistaken for a
+        message part. Ids, ``object`` and ``type``, timestamps, the model name,
+        ``system_fingerprint``, ``service_tier``, ``usage``, finish and stop
+        reasons, choice ``index`` and ``status`` are left unread only while
+        they hold labels (no whitespace, at most 128 ASCII letters, digits and
+        ``_ . - : / @ +``); text there is read. Encrypted reasoning is not
+        read, as in ``check_messages``. A Responses field this call sent,
+        echoed back with exactly the value it sent, is the caller's own and is
+        not read. An echo the call did not send, or one that differs in any
+        way, is read as model output. On deny, ``Blocked``; on redact, a
+        rebuilt copy, the SDK's object unchanged, so ``output_text`` reads the
+        rewrite. A redaction that cannot reach everything the reply carries
+        (it has logprobs, which repeat its tokens, or audio) raises
+        ``GuardrailUnavailableError``, as does a reply that is not an SDK
+        object; both are recorded as denied.
 
         **Streams.** ``stream=True`` raises ``GuardrailUnavailableError``
         before any request unless ``allow_streaming=True``; then the request is
@@ -909,30 +920,35 @@ class Guard:
 
         Passed through: ``models`` (``list``, ``retrieve``) and ``files``
         (``list``, ``retrieve_metadata``, ``upload``, ``download``,
-        ``delete``), those methods only. Every other attribute, at every level
-        (``beta``, ``completions``, ``with_options``, ``messages.stream``,
-        ``messages.count_tokens``, ``messages.batches``, ``models._client``
-        and the rest), raises ``GuardrailUnavailableError`` naming its path;
-        ``batches`` for the reason ``Guard.openai`` gives.
+        ``delete``), those methods only. Every other attribute that is not a
+        dunder, at every level (``beta``, ``completions``, ``with_options``,
+        ``messages.stream``, ``messages.count_tokens``, ``messages.batches``,
+        ``models._client`` and the rest), raises ``GuardrailUnavailableError``
+        naming its path; ``batches`` for the reason ``Guard.openai`` gives.
 
         **In.** ``messages``, with the top-level ``system`` (a string or a list
-        of text blocks) in front as a system message, and every other string
-        in ``extra_body``, go through ``messages``, as ``Guard.openai``
+        of text blocks) in front as a system message, and every string in
+        ``extra_body``, go through ``messages``, as ``Guard.openai``
         describes: ``system`` is checked only with ``check_system=True``, under
-        the policy's ``system`` list. NOT read: tool definitions, ``metadata``,
-        ``stop_sequences``, ``container``, ``output_config``, ``extra_query``
-        and ``extra_headers``.
+        the policy's ``system`` list. ``system`` or ``stream`` inside
+        ``extra_body`` is read as that parameter when the call does not also
+        pass it; ``messages`` there is always a ``TypeError``. NOT read: tool
+        definitions, ``tool_choice``, ``metadata``, ``stop_sequences``,
+        ``container``, ``output_config``, ``extra_query`` and
+        ``extra_headers``. File ids and image URLs point at content this call
+        does not carry and this proxy does not read. Every parameter not named
+        here as checked is sent unread.
 
-        **Out.** The whole reply is walked: its ``content`` blocks of every
-        type (text and citations, thinking, ``tool_use`` under ``tool_call``,
-        server tools and their results) as an assistant message, and the rest
+        **Out.** The whole reply is read: its ``content`` blocks of every type
+        (text and citations, thinking, ``tool_use`` under ``tool_call``, server
+        tools and their results) walked as an assistant message, and the rest
         (``stop_sequence``, ``stop_details``, ``container``,
-        ``context_management``, any new field) as text. Not read: the
-        metadata ``Guard.openai`` lists, and a ``redacted_thinking`` block,
-        which holds no readable text and is listed as skipped. A redacted
-        ``thinking`` block keeps its old ``signature``, which then no longer
-        matches. Streams, refusals and the async client behave as in
-        ``Guard.openai``.
+        ``context_management``, any new field) read flat, as its leaf strings.
+        The metadata ``Guard.openai`` lists is left unread only while it holds
+        labels. A ``redacted_thinking`` block holds no readable text and is
+        listed as skipped. A redacted ``thinking`` block keeps its old
+        ``signature``, which then no longer matches. Streams, refusals and the
+        async client behave as in ``Guard.openai``.
         """
         from jamjet_guardrails.integrations import _anthropic
 
