@@ -2206,6 +2206,37 @@ def test_ctrl_c_mid_write_is_130_whatever_the_descriptor_does(
     assert "interrupted" in err
 
 
+class _CountsDescriptorCalls:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def fileno(self) -> int:
+        self.calls += 1
+        raise SystemExit(0)
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["--policy", "strict", "--direction", "output"], ["--direction", "sideways"]]
+)
+def test_the_parser_never_asks_stdout_for_its_descriptor(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    """Python 3.14's argparse asks, to decide on colour, before anything in `main` is guarded."""
+    stdout = _CountsDescriptorCalls()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    try:
+        check_cli._parser().parse_args(argv)
+    except check_cli._Refusal:
+        pass
+    assert stdout.calls == 0
+
+
 @_POSIX
 def test_a_stdout_whose_descriptor_was_closed_is_exit_2_and_not_120() -> None:
     """The null device then takes the closed number itself, and must be left open there."""

@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import argparse
 import builtins
+import functools
 import json
 import os
 import select
@@ -196,16 +197,27 @@ class _Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+# From Python 3.14 argparse colours its help on a terminal, and to find out it calls
+# `sys.stdout.fileno()` while the parser is being built: once in each formatter's
+# `__init__` and again for the parser's own `color`. That runs before anything is
+# guarded, and a stdout whose `fileno` raises (`SystemExit(0)` among the rest)
+# would end the run there. Both are turned off, so the parser never touches stdout
+# and the help is the same plain text on every version. Older versions take no
+# `color` argument.
+_NO_COLOUR: dict[str, Any] = {"color": False} if sys.version_info >= (3, 14) else {}
+
+
 def _parser() -> _Parser:
     named = ", ".join(sorted(POLICIES))
     parser = _Parser(
         prog=_PROG,
         description=_DESCRIPTION,
         epilog=_EPILOG,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=functools.partial(argparse.RawDescriptionHelpFormatter, **_NO_COLOUR),
         # An abbreviation that is unique today stops being one the day an option
         # is added, and a script that used it would then fail.
         allow_abbrev=False,
+        **_NO_COLOUR,
     )
     parser.add_argument(
         "--policy",
