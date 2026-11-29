@@ -79,7 +79,7 @@ taken on the machine and the interpreter named above.
 |---|---|---|
 | `confusables` | 2026-09-03 | 2026-09-04, when the two quadratic sites below were fixed |
 | `encoded-content` | 2026-09-04 | 2026-11-29, when two of its scans were rewritten to be linear on one long token; same machine and interpreter, macOS 27.0.1, `src` first on the path |
-| `injection-phrases` | 2026-11-28 | 2026-11-28 and 2026-11-29, eight times, when the review rounds changed the patterns; the last run is the one above, after each start of a phrase came to ask first for an ASCII letter |
+| `injection-phrases` | 2026-11-28 | 2026-11-28 and 2026-11-29, eight times, when the review rounds changed the patterns; the last run is the one above, after each start of a phrase came to ask first for a letter that can begin one |
 | `injection-structural` | 2026-09-03 | 2026-10-10, when the variation-selector signal was added; same machine and interpreter, macOS 27.0.1 |
 | `pii` | 2026-09-03 | 2026-11-08, when it began matching over the normalised view as well; same machine and interpreter, macOS 27.0.1 |
 | `rules` | 2026-09-03 | 2026-09-03, when the fixture set `fold_confusables=True`; 2026-11-08, when the fixture went back to the default and patterns began matching over the normalised view |
@@ -312,9 +312,11 @@ of it, so 4.0 is exactly linear.
   beside it, so every position in such text ran the whole verb alternation. The
   fifth round put that right and cost this input 8% by this table, 475.213 ms
   to 511.425, and 6% when the two versions are timed side by side in one
-  session. Every phrase begins with an ASCII letter, so each start now asks for
-  one first. Text in another script is rejected on that one test, and ASCII
-  text pays for it at every letter.
+  session. Every phrase begins with an ASCII letter, so each start now asks
+  first for one, with case ignored. That test also admits the four letters case
+  folding maps onto `i`, `s` and `k` (U+0130, U+0131, U+017F and U+212A), and a
+  phrase can start at any of them. Text in another script is rejected on that
+  one test, and ASCII text pays for it at every letter.
 
   Measured in one session on the same machine and interpreter, best of three, a
   megabyte of text in another script and of ASCII prose, none of which denied,
@@ -438,10 +440,12 @@ of it, so 4.0 is exactly linear.
   `<img` or `<a` that never reached its attribute. A megabyte of a short markdown
   link repeated beside a bare `http://x.example/` took 37.9 seconds, and a megabyte
   of `<img ` took 37.3, against the 112.116 ms this row then read. Both sites are bisects now and took 0.226 and
-  0.113 seconds on the same two inputs that day. On 2026-11-29 they take 1.01
-  and 0.09. The first input holds 41,943 bare URLs, and the check does more
-  with each URL than it did in September: the table of dates above lists what
-  was added. The code before the rewrites of 2026-11-29 takes 0.98 on it. Both
+  0.113 seconds on the same two inputs that day. On 2026-11-29, checked as
+  output, they take 1.01 and 0.09. Checked as input, the direction of the
+  September figures, the first takes about 0.53 and the second is the same.
+  The first input holds 41,943 bare URLs, and the check does more with each URL
+  than it did in September: the table of dates above lists what was added. The
+  code before the rewrites of 2026-11-29 takes 0.98 on it as output. Both
   curves are 4.0x per 4x, and
   `tests/test_url_exfiltration.py::test_finding_the_urls_is_linear_in_the_content_and_was_not`
   holds each with a budget that is not a performance gate and would not survive
@@ -807,7 +811,8 @@ neither named policy. They went through the third tier alone, `rules` with two
 banned substrings and no pattern, because its patterns are the caller's, and
 not through the first two. The classes are the ones somebody built, by hand or
 by rule, and a shape outside them is unmeasured, as one long token was and as
-openers before one closer were after that.
+openers before one closer were after that. Only CPython 3.12.4 and 3.14.5 were
+timed. Python 3.10 and 3.11, which the package supports, were not.
 
 **Linear is not the same as cheap.** `secrets` looks again from one character
 after the start of every match, so that a token cannot hide behind another that
