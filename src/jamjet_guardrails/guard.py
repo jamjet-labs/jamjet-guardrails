@@ -326,13 +326,18 @@ class Guard:
     checks in the list still do. A gateway whose callers are not trusted to write
     system messages sets ``system`` to the same list as ``user`` in its policy.
 
-    ``on_result`` is called exactly once per call to any public method, however
-    many strings the call checked, with ``GuardResult.to_dict()``, after the
-    decision and before
-    ``Blocked`` is raised, so a denied call is recorded too. **If it raises,
-    the exception propagates out of the call and the text is not returned.** A
-    guard that cannot record its decision does not pass text through; treat
-    any exception from a ``Guard`` call as a deny.
+    ``on_result`` is called once per call of a checking method that returns or
+    raises ``Blocked``, however many strings the call checked, with
+    ``GuardResult.to_dict()``, after the decision and before ``Blocked`` is
+    raised, so a denied call is recorded too. A call refused before anything
+    is checked, such as one given text that is not a ``str`` (``TypeError``),
+    does not call it. ``wrap`` and the client proxies check the request and
+    the reply as two such calls, so one call through them calls it up to
+    twice, once for each of the two that ran, and can then raise something
+    other than ``Blocked``. **If it raises, the exception propagates out of
+    the call and the text is not returned.** A guard that cannot record its
+    decision does not pass text through; treat any exception from a ``Guard``
+    call as a deny.
 
     Text is read as the characters it holds: a ``str`` subclass is converted to
     an exact ``str`` before anything looks at it, so its own ``__str__``,

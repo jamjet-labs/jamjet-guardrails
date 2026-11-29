@@ -1403,6 +1403,44 @@ def test_batches_are_refused_with_the_reason(sdk: str) -> None:
     assert "`batches` is refused because a batch sends prompts" in _checks_page()
 
 
+class FailingServer(Server):
+    """Answers every request with HTTP 500, as a provider that is down does."""
+
+    def __call__(self, request: Any) -> Any:
+        httpx2 = importlib.import_module("httpx2")
+        self.sent.append(json.loads(request.content) if request.content else None)
+        body = {"type": "error", "error": {"type": "api_error", "message": "boom"}}
+        return httpx2.Response(500, json=body)
+
+
+@pytest.mark.parametrize("sdk", ["openai", "anthropic"])
+def test_a_proxy_call_writes_a_record_for_each_check_that_ran(sdk: str) -> None:
+    """docs/conformance.md: the request and the reply are two checked calls, so
+    one call through a proxy writes up to two records, and can raise something
+    other than `Blocked` after one was written, here the provider's own error."""
+
+    def call(proxy: Any) -> Any:
+        if sdk == "openai":
+            return proxy.chat.completions.create(model="gpt-test", messages=USER)
+        return _ask(proxy)
+
+    make = _openai if sdk == "openai" else _anthropic
+    fine = Server(chat_reply() if sdk == "openai" else anthropic_reply())
+    sink = Sink()
+    call(make(fine, Guard(on_result=sink)))
+    assert [record["decision"] for record in sink.records] == ["allow", "allow"]
+
+    down = Sink()
+    with pytest.raises(_from(sdk, "InternalServerError")):
+        call(make(FailingServer(chat_reply()), Guard(on_result=down)))
+    assert [record["decision"] for record in down.records] == ["allow"]
+    section = " ".join((ROOT / "docs" / "conformance.md").read_text(encoding="utf-8").split())
+    assert (
+        "so one call through them writes up to two records, one for each of the two that "
+        "ran, and can then raise something other than `Blocked`"
+    ) in section
+
+
 def _checks_page() -> str:
     """docs/checks.md, whitespace collapsed, for the sentences it says of the proxies."""
     return " ".join((ROOT / "docs" / "checks.md").read_text(encoding="utf-8").split())
@@ -2226,8 +2264,42 @@ def test_a_server_tools_arguments_take_the_tool_call_list_and_its_results_the_ou
     assert EMAIL not in _dumped(got)
     assert (
         "Text a server tool runs, such as a web search query or code for a code "
-        "interpreter, takes the `tool_call` list."
+        "interpreter, takes the `tool_call` list in a reply."
     ) in _checks_page()
+
+
+def test_server_tool_text_in_a_requests_history_takes_the_tool_input_list() -> None:
+    """docs/checks.md: in a reply that text is call text, and in a request's
+    history a Responses `web_search_call` query and `code_interpreter_call`
+    code are read as tool input. No SDK is needed for the request side."""
+    search = {
+        "type": "web_search_call",
+        "id": "ws_1",
+        "status": "completed",
+        "action": {"type": "search", "query": INJECTION},
+    }
+    code = {
+        "type": "code_interpreter_call",
+        "id": "ci_1",
+        "status": "completed",
+        "code": INJECTION,
+        "container_id": "cntr_1",
+        "outputs": [],
+    }
+    for item, field in ((search, "action.query"), (code, "code")):
+        result = Guard().check_messages([item])
+        (read,) = [i for i in result.items if i.field == field]
+        assert (read.slot, read.origin, read.result.decision) == ("input", "tool", "deny")
+    assert (
+        "In a request's history, the query of a Responses `web_search_call` and the code "
+        "of a `code_interpreter_call` take the `tool` input list instead."
+    ) in _checks_page()
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    assert (
+        "takes the `tool_call` list in a reply. In a request's history, the query of a "
+        "Responses `web_search_call` and the code of a `code_interpreter_call` take the "
+        "`tool` input list instead."
+    ) in changelog
 
 
 def _every_string_under_a_carrier() -> dict[str, tuple[str, dict[str, Any]]]:

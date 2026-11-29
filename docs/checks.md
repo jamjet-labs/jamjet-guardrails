@@ -177,9 +177,11 @@ handing back a check that quietly passes everything.
 A policy names a check by its registry name. `register("my-check", factory)`
 adds one of your own at runtime, and a package can declare one under the entry
 point group `jamjet_guardrails.checks`. `ClassifierGuardrail` turns a scoring
-function into a check, a model of your own included. Its verdicts carry `kind`
-`classifier`, the model, the revision and the threshold, and no published row
-covers it.
+function into a check, a model of your own included. The verdicts it returns
+carry `kind` `classifier`, the model, the revision and the threshold. A deny the
+chain writes when its scorer fails carries the kind and not the other three, as
+"Classifier verdicts" in [docs/conformance.md](conformance.md) says. No published
+row covers it.
 
 ## Add a check
 
@@ -240,7 +242,9 @@ because a batch sends prompts and returns model text outside the create calls
 the proxy checks. `stream=True` is refused unless the guard is given
 `allow_streaming=True`, and then the stream comes back unchecked. Text a server
 tool runs, such as a web search query or code for a code interpreter, takes the
-`tool_call` list. The `default` and `strict` policies have no `pii` in that
+`tool_call` list in a reply. In a request's history, the query of a Responses
+`web_search_call` and the code of a `code_interpreter_call` take the `tool`
+input list instead. The `default` and `strict` policies have no `pii` in either
 list, so they do not redact personal data in a tool call's arguments or in call
 text.
 

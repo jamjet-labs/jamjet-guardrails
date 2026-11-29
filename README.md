@@ -92,8 +92,8 @@ A policy is a dict in code or a JSON file, or TOML on Python 3.11 and later.
 A check that raises becomes `deny`, never `allow`, with its error recorded and
 the exception's message left out. A policy that names a check that is not
 installed raises `GuardrailUnavailableError` when the `Guard` is built. An empty
-list of checks is refused the same way. A call that raises anything but
-`Blocked` writes no record, so treat any exception from a `Guard` as a deny.
+list of checks is refused the same way. A call refused before anything is
+checked writes no record. Treat any exception from a `Guard` as a deny.
 
 ## Measured, not asserted
 

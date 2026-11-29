@@ -1232,6 +1232,30 @@ def test_the_classifier_section_lists_every_parameter_classifier_guardrail_takes
     assert _rows(CLASSIFIER, "Building one") == params
 
 
+def test_a_classifier_threshold_is_a_float_as_the_row_says() -> None:
+    """The row said "one number in `[0, 1]`", and `threshold=1` is refused."""
+    from jamjet_guardrails import ClassifierGuardrail
+
+    def make(threshold: object) -> object:
+        return ClassifierGuardrail(
+            name="scored",
+            version="0.0.1",
+            score=lambda text: 0.1,
+            finding_type="X",
+            threshold=threshold,  # type: ignore[arg-type]
+        )
+
+    make(1.0)
+    make({"user": 0.5, "retrieved": 0.5, "model": 0.5, "tool": 1.0})
+    for refused in (1, True, {"user": 0.5, "retrieved": 0.5, "model": 0.5, "tool": 1}):
+        with pytest.raises(ValueError, match="a bool or an int is not a probability"):
+            make(refused)
+    assert _cells(CLASSIFIER, "Building one")["threshold"] == (
+        "one float in `[0, 1]`, or one per origin, naming all four and no other; "
+        "an `int` or a `bool` is refused"
+    )
+
+
 def _cells(heading: str, sub: str) -> dict[str, str]:
     """One H3 table under one H2, as first column -> second column."""
     section = _section(heading)
@@ -1400,6 +1424,31 @@ def test_the_sink_is_called_once_per_call_that_returns_or_raises_blocked() -> No
     )
     assert "an unknown direction (`ValueError`), writes no record" in section
     assert "Every `check*` method of a `Guard` answers in one shape, `GuardResult`" in section
+
+    # A wrapped call is two checked calls: two records when it returns, and one
+    # when the function's reply cannot be checked and the call raises after
+    # its input was recorded. tests/test_integrations.py holds the proxies.
+    assert (
+        "`Guard.wrap` and the client proxies check the request and the reply as two such "
+        "calls, so one call through them writes up to two records, one for each of the two "
+        "that ran, and can then raise something other than `Blocked`"
+    ) in section
+    wrapped: list[dict[str, Any]] = []
+    guard = Guard(on_result=wrapped.append)
+    assert guard.wrap(lambda prompt: "fine")("hi") == "fine"
+    assert [record["decision"] for record in wrapped] == ["allow", "allow"]
+    with pytest.raises(ZeroDivisionError):
+        guard.wrap(lambda prompt: 1 / 0)("hi")
+    assert len(wrapped) == 3
+    with pytest.raises(TypeError):
+        guard.wrap(lambda prompt: None)("hi")
+    assert len(wrapped) == 4
+    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    assert (
+        "`Guard.wrap` and the client proxies check the request and the reply as two such "
+        "calls, so one call through them writes up to two records, one for each of the two "
+        "that ran."
+    ) in changelog
 
 
 def test_every_refusal_the_load_section_lists_is_one_load_policy_makes() -> None:

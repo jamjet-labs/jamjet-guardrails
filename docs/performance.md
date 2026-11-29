@@ -314,9 +314,10 @@ of it, so 4.0 is exactly linear.
   to 511.425, and 6% when the two versions are timed side by side in one
   session. Every phrase begins with an ASCII letter, so each start now asks
   first for one, with case ignored. That test also admits the four letters case
-  folding maps onto `i`, `s` and `k` (U+0130, U+0131, U+017F and U+212A), and a
-  phrase can start at any of them. Text in another script is rejected on that
-  one test, and ASCII text pays for it at every letter.
+  folding maps onto `i`, `s` and `k` (U+0130, U+0131, U+017F and U+212A). A
+  phrase can start at the first three, as `ıgnore`, `İgnore` and `ſhow` do, and
+  no phrase begins with `k`, so none starts at U+212A. Text in another script is
+  rejected on that one test, and ASCII text pays for it at every letter.
 
   Measured in one session on the same machine and interpreter, best of three, a
   megabyte of text in another script and of ASCII prose, none of which denied,
@@ -609,7 +610,7 @@ and 0.5.0, under a page that called both checks linear.
 
 Seconds for one `Guard(policy).check(text, direction=...)`, with the memoised
 view dropped before each call. The word is `qZxWvKjH` repeated and the prose is
-one sentence repeated. "Before" is the commit before the fix, `2c6c8ba`. Both
+one sentence repeated. "Before" is 0.6.0 as it stood before the fix. Both
 columns were taken on 2026-11-29 on the machine and interpreter named above,
 under macOS 27.0.1, with each tree's `src` first on the path, one process at a
 time. "Now" is the best of three calls. "Before" is the lower of two runs, each

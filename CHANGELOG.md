@@ -29,8 +29,11 @@ stated in the entry it belongs to.
   writes a system message can put textbook override wording in it unread by
   that check. A custom policy with no `system` key inherits its `user` list.
 - Text a server tool runs, such as a web search query or code for a code
-  interpreter, takes the `tool_call` list. `default` and `strict` have no `pii`
-  there, so personal data in that text is not redacted.
+  interpreter, takes the `tool_call` list in a reply. In a request's history,
+  the query of a Responses `web_search_call` and the code of a
+  `code_interpreter_call` take the `tool` input list instead. `default` and
+  `strict` have no `pii` in either list, so personal data in that text is not
+  redacted.
 - Both recipes run their own policy, `injection-structural`, `pii` and
   `secrets` in every slot, and not `default`. As written neither runs
   `injection-phrases`, so plain-language injection is not caught through the
@@ -53,7 +56,9 @@ stated in the entry it belongs to.
   hands the sink `GuardResult.to_dict()` once per call that returns or raises
   `Blocked`, before `Blocked` is raised, and a sink that raises stops the text.
   A call refused before anything is checked, with `TypeError` or `ValueError`,
-  writes no record. That record carries no content.
+  writes no record. That record carries no content. `Guard.wrap` and the client
+  proxies check the request and the reply as two such calls, so one call
+  through them writes up to two records, one for each of the two that ran.
 - **Policies.** `load_policy` reads a named policy (`default`, `strict` or
   `default+model`), a dict, a JSON file or, on Python 3.11 and later, a TOML
   file, and returns a frozen `Policy`. It refuses an unknown key, an unknown

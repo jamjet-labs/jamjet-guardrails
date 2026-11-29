@@ -2206,8 +2206,11 @@ carrying that result. `GuardResult.to_dict()` is the record of the call, and it
 is what a `Guard` built with `on_result` hands the sink: once per call that
 returns or raises `Blocked`, and before `Blocked` is raised. A call refused
 before anything is checked, such as text that is not a `str` (`TypeError`) or
-an unknown direction (`ValueError`), writes no record. The corpora do not
-exercise this section.
+an unknown direction (`ValueError`), writes no record. `Guard.wrap` and the
+client proxies check the request and the reply as two such calls, so one call
+through them writes up to two records, one for each of the two that ran, and
+can then raise something other than `Blocked`, such as the wrapped function's
+own error or the provider's. The corpora do not exercise this section.
 
 ### `GuardResult`
 
@@ -2341,7 +2344,7 @@ deny carries no finding, and its provenance holds only `kind`, `detector` and
 | `version` | the check's version |
 | `score` | a function from the text, exactly as the check received it, to a probability |
 | `finding_type` | the type of the one finding a deny carries |
-| `threshold` | one number in `[0, 1]`, or one per origin, naming all four and no other |
+| `threshold` | one float in `[0, 1]`, or one per origin, naming all four and no other; an `int` or a `bool` is refused |
 | `model` | recorded in the provenance as given, or absent |
 | `revision` | recorded in the provenance as given, or absent |
 | `directions` | the directions it runs in; both by default |

@@ -409,7 +409,8 @@ def _call(item_type: str, **fields: Any) -> list[dict[str, Any]]:
 
 
 # The single source for what the Agents input guardrail must read: every shape
-# the input guardrail at ffb2616 tripped on in the review's probes, and every
+# the input guardrail of 0.5.0, the recipe as it stood before it was built on
+# `Guard`, tripped on in the review's probes, and every
 # place a media URL, id or name can sit, given the text to hide there. Each row
 # trips with a key, an email address, a zero-width run and a tag smuggle in it.
 TRIPS: dict[str, Callable[[str], list[Any]]] = {
@@ -836,7 +837,7 @@ def test_the_page_and_the_changelog_say_what_passes_under_a_payload_key(document
 
 
 def _old_input_trips(items: list[Any]) -> bool:
-    """The input guardrail at ffb2616, reimplemented here: its `_texts` and
+    """The input guardrail of 0.5.0, reimplemented here: its `_texts` and
     `_plain`, then its chain over each text with origin `user`. A value with no
     JSON form raised there, which halts the run, so it counts as a trip."""
     from jamjet_guardrails import Context, build_chain
