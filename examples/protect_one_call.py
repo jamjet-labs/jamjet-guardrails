@@ -6,9 +6,9 @@ through. A reply that holds an email address and a key comes back redacted.
 Run it with `python examples/protect_one_call.py`.
 """
 
-from jamjet_guardrails import Context, build_chain
+from jamjet_guardrails import Blocked, Guard
 
-guard = build_chain(["injection-structural", "pii", "secrets"])
+guard = Guard()  # the default policy
 
 
 def call_your_model(prompt: str) -> str:
@@ -18,17 +18,16 @@ def call_your_model(prompt: str) -> str:
 
 def protected_call(prompt: str) -> str | None:
     """The reply to use, or None when the prompt or the reply was denied."""
-    before = guard.run(prompt, Context(direction="input", origin="user"))
-    if before.decision == "deny":
-        print("prompt denied, not sent")
-        return None  # the content of a deny is an audit record, not something to send
-    reply = call_your_model(before.content)  # the prompt, redacted if a check said so
-    after = guard.run(reply, Context(direction="output", origin="model"))
-    if after.decision == "deny":
-        print("reply denied, not used")
+    try:
+        checked = guard.input(prompt)  # the prompt, redacted if a check said so
+    except Blocked as blocked:
+        print(f"prompt not sent: {blocked}")
         return None
-    print(f"prompt {before.decision}, reply {after.decision}")
-    return after.content
+    try:
+        return guard.output(call_your_model(checked))
+    except Blocked as blocked:
+        print(f"reply not used: {blocked}")
+        return None
 
 
 # Unicode tag characters mirror ASCII invisibly, so the first prompt reads as

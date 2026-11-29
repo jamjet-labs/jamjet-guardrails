@@ -77,11 +77,12 @@ a number that changes quietly is a number nobody can rely on.
   `injection-structural`, which reads the encoding; `injection-phrases` is held
   to the two plainly worded positives the classifiers are held to.
 
-- **An `examples/` folder with four runnable scripts.** `protect_one_call.py`
-  checks a prompt before a model call and the reply after it,
-  `retrieved_text.py` checks text from a web page and a reply that carries data
-  out in a Markdown image, `your_own_rule.py` adds a rule of your own beside
-  `pii`, and `read_the_verdict.py` prints what a chain returns for an audit log.
+- **An `examples/` folder with four runnable scripts, all on `Guard`.**
+  `protect_one_call.py` checks a prompt before a model call and the reply after
+  it, `retrieved_text.py` checks text from a web page and a reply that carries
+  data out in a Markdown image, `your_own_rule.py` registers a rule of your own
+  and runs it beside `pii` in a policy, and `read_the_verdict.py` prints the
+  record a `Guard` writes for an audit log.
   Each uses only the standard library and this package and makes no network
   call. `tests/test_examples.py` runs every script and compares its output with
   `examples/expected/`. The folder is in the source distribution and not in the
