@@ -228,9 +228,14 @@ def test_an_async_twin_raises_what_its_sync_method_raises(
     assert records == []
 
 
+# Public, and not checking methods: they build or wrap, and check through the
+# methods that have twins. `anthropic` starts with "a" and is not a twin either.
+_NOT_CHECKING = frozenset({"from_file", "policy", "wrap", "openai", "anthropic"})
+
+
 def _public_checking_methods() -> Iterator[str]:
     for name, member in vars(Guard).items():
-        if name.startswith("_") or name in {"from_file", "policy", "wrap"}:
+        if name.startswith("_") or name in _NOT_CHECKING:
             continue
         if callable(member) and not name.startswith("a"):
             yield name
@@ -252,7 +257,11 @@ def test_every_public_checking_method_has_an_async_twin_with_the_same_parameters
 
         assert shape(twin) == shape(getattr(Guard, name)), name
     # And the other way: a twin whose sync method is gone is a leftover.
-    twins = [n for n in vars(Guard) if n.startswith("a") and not n.startswith("_")]
+    twins = [
+        n
+        for n in vars(Guard)
+        if n.startswith("a") and not n.startswith("_") and n not in _NOT_CHECKING
+    ]
     assert sorted(twins) == sorted("a" + name for name in names)
 
 

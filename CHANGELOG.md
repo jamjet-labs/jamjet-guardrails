@@ -87,6 +87,38 @@ a number that changes quietly is a number nobody can rely on.
   `examples/expected/`. The folder is in the source distribution and not in the
   wheel, and `tests/test_packaging.py` holds both.
 
+- **`Guard.openai(client)` and `Guard.anthropic(client)` guard an SDK client
+  in one line.** The proxy checks `chat.completions.create`,
+  `responses.create` and `messages.create`, sync and async. Going in, the
+  messages (and the Responses `input`) go through `Guard.messages`, with every
+  other string in `extra_body` read as user text, and the request carries the
+  checked copies, rewritten on redact. `instructions` and the top-level
+  `system` are system text: checked only with `check_system=True`, under the
+  policy's `system` list. Coming out, the whole reply is walked, whatever
+  fields a provider or gateway adds: text the model wrote runs the output list
+  and every tool call the `tool_call` list, one record each way. Only a short
+  list of metadata is not read: ids, type names, timestamps, the model name,
+  the fingerprint, the service tier, token counts, finish and stop reasons,
+  choice index and status. On deny the call raises `Blocked`, and on redact
+  the caller gets a rewritten copy while the SDK's object is left as it was.
+  A redaction that cannot reach the reply's logprobs or audio, and a reply
+  that is not an SDK object, raise `GuardrailUnavailableError` and are
+  recorded as denied. Any attribute the proxy does not guard raises
+  `GuardrailUnavailableError` naming it. `models`, `files` and `embeddings`
+  pass through, their listed methods only. `batches` is refused: a batch sends
+  prompts and returns model text outside the create calls this proxy checks,
+  so use the unwrapped client for batches. Responses `prompt` is refused,
+  because its variables would reach the model unread, and so is `stream=True`
+  unless `allow_streaming=True`, which checks the request and returns the
+  stream unchecked. Not read on the way in: tool and function definitions,
+  response and text format schemas, `prediction`, `metadata`, `user`, `stop`,
+  Anthropic `container` and `output_config`, `extra_query` and
+  `extra_headers`. `previous_response_id`, `conversation` and item references
+  point at text the provider has stored, which the call does not carry. No SDK
+  is imported; two new CI jobs run the tests against the pinned `openai`
+  3.60.0 and `anthropic` 2.14.0, with every request going to a stub
+  transport.
+
 ### Fixed
 
 - **A README snippet failed when pasted.** The `script-constraint` example

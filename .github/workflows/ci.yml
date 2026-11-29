@@ -185,3 +185,38 @@ jobs:
       - run: pip install -e ".[dev]" "litellm[proxy]==1.104.2"
       - run: mypy docs/recipes/litellm_guardrail.py
       - run: pytest -q tests/test_recipes.py
+
+  # `Guard.openai` and `Guard.anthropic`, run against the SDKs' own client
+  # classes. Separate jobs for the same reason as the recipes: `check` installs
+  # neither SDK, so there every SDK test in tests/test_integrations.py skips and
+  # the test that the integrations import with neither installed runs. Every
+  # request goes to an in-process transport stub, so these jobs need no network
+  # beyond the install and no API key.
+  #
+  # Each version below is the one `jamjet_guardrails.integrations` names as
+  # verified, and tests/test_integrations.py reads these lines to hold the two to
+  # each other. JAMJET_INTEGRATION_SDK turns a missing import into a failure
+  # rather than a skip, as JAMJET_RECIPE_FRAMEWORK does above.
+  integration-openai:
+    runs-on: ubuntu-latest
+    env:
+      JAMJET_INTEGRATION_SDK: openai
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" "openai==3.60.0"
+      - run: pytest -q tests/test_integrations.py
+
+  integration-anthropic:
+    runs-on: ubuntu-latest
+    env:
+      JAMJET_INTEGRATION_SDK: anthropic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" "anthropic==2.14.0"
+      - run: pytest -q tests/test_integrations.py

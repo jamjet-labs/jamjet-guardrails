@@ -492,7 +492,32 @@ class Guard:
         Raises ``TypeError`` for anything that is not a sequence of messages,
         a single message included.
         """
-        walked = walk(messages, check_system=self._check_system)
+        return self._walked(messages, reply=False)
+
+    def _check_reply(
+        self, messages: Sequence[Mapping[str, Any]], *, unappliable: str | None = None
+    ) -> GuardResult:
+        """Check a model's reply, given as assistant messages and role-less output items.
+
+        The walk and the loop of ``check_messages``, with one difference:
+        text it would check in the input slot runs in the output slot with
+        origin ``model``, and tool-call text keeps the ``tool_call`` slot. Any
+        shape is read, as ``check_messages`` reads one. One record, as every
+        public method writes. ``unappliable``, when given, says why a
+        redaction could not reach everything the reply carries; a redaction is
+        then refused with that reason, which denies. Used by the client
+        proxies in ``jamjet_guardrails.integrations``.
+        """
+        return self._walked(messages, reply=True, unappliable=unappliable)
+
+    def _walked(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        reply: bool,
+        unappliable: str | None = None,
+    ) -> GuardResult:
+        walked = walk(messages, check_system=self._check_system or reply)
         items: list[GuardItem] = []
         refused = [Skipped(*note) for note in walked.refused]
         for position in walked.positions:
@@ -503,9 +528,10 @@ class Guard:
                 refused.append(Skipped(*where, decoded.reason, position.field))
                 continue
             text = value if decoded is None else decoded.text
-            found = self._item(
-                position.slot, position.origin, text, *where, position.field, position.system
-            )
+            slot, origin = position.slot, position.origin
+            if reply and slot == "input":
+                slot, origin = "output", "model"
+            found = self._item(slot, origin, text, *where, position.field, position.system)
             if isinstance(found, Skipped):
                 refused.append(found)
                 continue
@@ -517,7 +543,7 @@ class Guard:
             content = found.result.content
             if position.kind == "key":
                 rewritten = Refusal("a redacted key cannot be written back")
-            elif position.slot == "tool_call":
+            elif slot == "tool_call":
                 rewritten = self._arguments_after(found, "raw" if decoded is None else decoded.form)
             elif decoded is not None:
                 rewritten = encode_rewrite(decoded.form, content)
@@ -533,6 +559,8 @@ class Guard:
                     refused.append(Skipped(*where, reason, position.field))
             else:
                 position.holder[position.key] = rewritten
+        if unappliable is not None and any(item.result.decision == "redact" for item in items):
+            refused.append(Skipped(None, None, None, unappliable))
         return self._finish(
             items,
             [Skipped(*note) for note in walked.skipped],
@@ -810,6 +838,105 @@ class Guard:
             return self.output(_reply(fn(*call_args, **call_kwargs)))
 
         return guarded
+
+    # --- SDK clients ---------------------------------------------------------------
+
+    def openai(self, client: Any, *, allow_streaming: bool = False) -> Any:
+        """An OpenAI client, sync or async, whose create calls are checked in and out.
+
+            client = guard.openai(OpenAI())
+            reply = client.chat.completions.create(model=..., messages=...)
+
+        Guarded: ``chat.completions.create`` and ``responses.create``. Passed
+        through: ``models`` (``list``, ``retrieve``, ``delete``), ``files``
+        (``create``, ``retrieve``, ``list``, ``delete``, ``content``,
+        ``retrieve_content``, ``wait_for_processing``) and ``embeddings``
+        (``create``), those methods only. Every other attribute, at every level
+        (``beta``, ``completions``, ``with_options``, ``with_raw_response``,
+        ``chat.completions.parse``, ``responses.stream``, ``models._client``
+        and the rest), raises ``GuardrailUnavailableError`` naming its path.
+        ``batches`` is refused too: a batch sends prompts and returns model
+        text outside the create calls this proxy checks; use the unwrapped
+        client for batches.
+
+        **In.** ``messages``, or the Responses ``input`` (a string is one user
+        message) with ``instructions`` in front as a system message, and every
+        other string in ``extra_body`` as user text, go through ``messages``:
+        one record, and ``Blocked`` before any request is sent.
+        ``instructions`` is system text, checked only when the guard was built
+        with ``check_system=True``, under the policy's ``system`` list. A
+        checked parameter given inside ``extra_body`` is read as that
+        parameter, and one given in both places is a ``TypeError``. Typed SDK
+        objects are dumped as the SDK would send them, and the request carries
+        the checked copies, rewritten on redact; the caller's objects are not
+        changed. Responses ``prompt`` is refused: its variables would reach the
+        model unread. NOT read: tool and function definitions,
+        ``response_format`` and ``text`` format schemas, ``prediction``,
+        ``metadata``, ``user``, ``stop``, ``extra_query`` and
+        ``extra_headers``. ``previous_response_id``, ``conversation`` and item
+        references point at text the provider has stored, which this call does
+        not carry and this proxy does not read.
+
+        **Out.** The whole reply is walked as ``check_messages`` walks any
+        shape: each choice's message as an assistant message (its tool calls
+        run the ``tool_call`` list), each Responses ``output`` item as an item,
+        and everything else (filter results, provider fields, ``error``, the
+        echoed request, the wire ``output_text``) as text, all with origin
+        ``model``: one record. Not read: ids, ``object`` and ``type``,
+        timestamps, the model name, ``system_fingerprint``, ``service_tier``,
+        ``usage``, finish and stop reasons, choice ``index`` and ``status``;
+        and, as in ``check_messages``, encrypted reasoning. On deny,
+        ``Blocked``; on redact, a rebuilt copy, the SDK's object unchanged, so
+        ``output_text`` reads the rewrite. A redaction that cannot reach
+        everything the reply carries (it has logprobs, which repeat its
+        tokens, or audio) raises ``GuardrailUnavailableError``, as does a reply
+        that is not an SDK object; both are recorded as denied.
+
+        **Streams.** ``stream=True`` raises ``GuardrailUnavailableError``
+        before any request unless ``allow_streaming=True``; then the request is
+        still checked and the stream is returned UNCHECKED. Output checks on
+        streams come in 0.7.0.
+
+        The async client gives coroutine functions that await the async twins
+        and the SDK. No SDK is imported: the client is read by duck typing.
+        """
+        from jamjet_guardrails.integrations import _openai
+
+        return _openai.guard_client(self, client, allow_streaming=allow_streaming)
+
+    def anthropic(self, client: Any, *, allow_streaming: bool = False) -> Any:
+        """An Anthropic client, sync or async, whose ``messages.create`` is checked in and out.
+
+        Passed through: ``models`` (``list``, ``retrieve``) and ``files``
+        (``list``, ``retrieve_metadata``, ``upload``, ``download``,
+        ``delete``), those methods only. Every other attribute, at every level
+        (``beta``, ``completions``, ``with_options``, ``messages.stream``,
+        ``messages.count_tokens``, ``messages.batches``, ``models._client``
+        and the rest), raises ``GuardrailUnavailableError`` naming its path;
+        ``batches`` for the reason ``Guard.openai`` gives.
+
+        **In.** ``messages``, with the top-level ``system`` (a string or a list
+        of text blocks) in front as a system message, and every other string
+        in ``extra_body``, go through ``messages``, as ``Guard.openai``
+        describes: ``system`` is checked only with ``check_system=True``, under
+        the policy's ``system`` list. NOT read: tool definitions, ``metadata``,
+        ``stop_sequences``, ``container``, ``output_config``, ``extra_query``
+        and ``extra_headers``.
+
+        **Out.** The whole reply is walked: its ``content`` blocks of every
+        type (text and citations, thinking, ``tool_use`` under ``tool_call``,
+        server tools and their results) as an assistant message, and the rest
+        (``stop_sequence``, ``stop_details``, ``container``,
+        ``context_management``, any new field) as text. Not read: the
+        metadata ``Guard.openai`` lists, and a ``redacted_thinking`` block,
+        which holds no readable text and is listed as skipped. A redacted
+        ``thinking`` block keeps its old ``signature``, which then no longer
+        matches. Streams, refusals and the async client behave as in
+        ``Guard.openai``.
+        """
+        from jamjet_guardrails.integrations import _anthropic
+
+        return _anthropic.guard_client(self, client, allow_streaming=allow_streaming)
 
     # --- the two steps every method is made of ------------------------------------
 
