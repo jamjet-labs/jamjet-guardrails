@@ -79,9 +79,10 @@ stated in the entry it belongs to.
   the walk cannot read faithfully is refused, which denies the call. A value
   under `signature` or `encrypted_content` is left unread only while it is one
   string; a dict or a list there is read. Call text in a message the model
-  wrote takes the `tool_call` list, and call-shaped text inside a result part
-  there, such as an `mcp_tool_result`, takes the `tool` input list, because a
-  tool wrote it.
+  wrote takes the `tool_call` list, and text inside a result there, call-shaped
+  or not, takes the `tool` input list, because a tool wrote it: in a result
+  part such as an `mcp_tool_result`, and under a call's own result keys, such
+  as a `file_search_call`'s `results` or an `mcp_call`'s `output` and `error`.
   `Guard.check_tool_call` and `Guard.tool_call` check the arguments a model
   wrote, JSON escapes undone first, and a redaction there denies the call
   unless the policy's `on_redact` rewrites tool calls. Arguments given as a

@@ -39,12 +39,14 @@ Every key of every mapping is one of three kinds, and there is no fourth:
 
 Call text (the arguments, input and name of a tool call) runs in the
 ``tool_call`` slot only in a message the model wrote: an assistant message or
-a role-less call item, and not inside a result part there, whose text a tool
+a role-less call item, and not inside a result there, whose text a tool
 wrote. Anywhere else it runs in the input slot, with the origin its position
 has, so text a user wrote does not get the tool-call lists by looking like a
-call. A role-less call item's own result keys (an ``mcp_call``'s ``output``,
-say) are not result parts: call-shaped text under them still runs in the
-``tool_call`` slot.
+call. Text inside a result is tool text, with origin ``tool``: in a result
+part, and under a call's own result keys (an ``mcp_call``'s ``output``, a
+``file_search_call``'s ``results``), the keys of the call itself only. The
+same key names deeper in a call, inside a ``computer_call``'s ``action`` say,
+are the call's own.
 
 A ``name`` and a mapping key are not text when they are a plain identifier;
 any other is checked where it stands. A key's redaction cannot be written
@@ -167,6 +169,13 @@ _OPAQUE_SOURCES = ("base64", "url", "file")
 _RESULT_SUFFIXES = ("_result", "_output")
 _CALL_SUFFIXES = ("_call", "_tool_use")
 _CALL_KEYS = ("arguments", "input")
+# What a call returned, under these keys of the call itself (an `mcp_call`'s
+# `output`, a `file_search_call`'s `results`): a tool wrote it. The reply
+# side's `RESULT_KEYS`, kept equal by a test, since `integrations._proxy`
+# imports this module.
+_CALL_RESULT_KEYS = frozenset(
+    {"output", "outputs", "result", "results", "error", "logs", "content"}
+)
 _TOO_DEEP = f"nests deeper than {MAX_LEVELS} levels"
 _NOT_FINITE = "holds a number that is not finite"
 
@@ -455,7 +464,8 @@ class _Ctx(NamedTuple):
     inside: str | None
     # In a message the model wrote (assistant, or a role-less call item):
     # call text runs in the tool_call slot. Anywhere else, in the input slot,
-    # and inside a result part, whose text a tool wrote, wherever the part sits.
+    # and inside a result part or under a call's own result keys, whose text a
+    # tool wrote, wherever the result sits.
     by_model: bool
     # In an assistant message or a reasoning item, where encrypted thinking
     # (`OPAQUE_PARTS`) is opaque.
@@ -543,7 +553,7 @@ class _Walker:
             self._optional(None, key, message, key, model, key)
         function_call = message.get("function_call")
         if type(function_call) is dict:
-            self._function(None, "function_call", function_call, ctx._replace(call=True))
+            self._function(None, "function_call", function_call, ctx._replace(call=True), own=True)
         elif function_call is not None:
             self._refuse(None, f"function_call is a {type_name(function_call)}", "function_call")
         self._sweep(None, "", message, ctx, _MESSAGE)
@@ -559,7 +569,7 @@ class _Walker:
         if kind == "function_call":
             ctx = ctx._replace(call=True)
             self._arguments(None, "arguments", item, "arguments", ctx, "arguments are")
-            self._sweep(None, "", item, ctx, _ARGUMENTS)
+            self._sweep(None, "", item, ctx, _ARGUMENTS, own=True)
         elif kind == "function_call_output":
             output = ctx._replace(inside=kind)
             self._text_or_parts(None, "output", item, "output", output, "output")
@@ -632,6 +642,12 @@ class _Walker:
             return
         claimed: frozenset[str] = _NONE
         media = False
+        # A call entered from outside call text: its own result keys are a tool's.
+        own = (
+            not ctx.call
+            and kind is not None
+            and (kind == "tool_use" or kind.endswith(_CALL_SUFFIXES))
+        )
         if kind in MEDIA_TYPES:
             # Opaque only for the media keys of its holders.
             self._skip(part, kind, where)
@@ -669,7 +685,7 @@ class _Walker:
             if kind.endswith(_CALL_SUFFIXES):
                 ctx = ctx._replace(call=True)
         self._citations(part, where, value, ctx)
-        self._sweep(part, where, value, ctx, claimed | _CITED, media)
+        self._sweep(part, where, value, ctx, claimed | _CITED, media, own)
 
     def _holders(
         self, part: int | None, where: str, value: dict[Any, Any], ctx: _Ctx, kind: str
@@ -767,13 +783,15 @@ class _Walker:
                 self._refuse(
                     number, f"function is a {type_name(function)}", _join(where, "function")
                 )
-            self._sweep(number, where, call, ctx, frozenset({"function"}))
+            self._sweep(number, where, call, ctx, frozenset({"function"}), own=True)
 
-    def _function(self, part: int | None, where: str, function: dict[Any, Any], ctx: _Ctx) -> None:
+    def _function(
+        self, part: int | None, where: str, function: dict[Any, Any], ctx: _Ctx, own: bool = False
+    ) -> None:
         if self._enter(function, ctx):
             at = _join(where, "arguments")
             self._arguments(part, at, function, "arguments", ctx, "arguments are")
-            self._sweep(part, where, function, ctx, _ARGUMENTS)
+            self._sweep(part, where, function, ctx, _ARGUMENTS, own=own)
 
     def _arguments(
         self, part: int | None, where: str, holder: Any, key: str, ctx: _Ctx, what: str
@@ -796,10 +814,13 @@ class _Walker:
         ctx: _Ctx,
         claimed: frozenset[str],
         media: bool = False,
+        own: bool = False,
     ) -> None:
         """Every key a handler did not read: opaque, a label, or checked generically.
 
         ``media`` makes ``MEDIA_KEYS`` of this mapping opaque, and of no other.
+        ``own`` says this mapping is a call itself: under its ``_CALL_RESULT_KEYS``
+        is what a tool returned, read as a result part is.
         The copy holds only JSON keys: a str, a number, a bool or None.
         """
         for ordinal, (key, value) in enumerate(holder.items()):
@@ -824,6 +845,9 @@ class _Walker:
                 self._text(part, at, holder, key, _tool(ctx), "arguments")
             elif ctx.call and key in _CALL_KEYS:
                 self._value(part, at, holder, key, value, _tool(ctx))
+            elif own and key in _CALL_RESULT_KEYS:
+                returned = ctx._replace(origin="tool", call=False, by_model=False)
+                self._value(part, at, holder, key, value, returned)
             else:
                 self._value(part, at, holder, key, value, ctx)
 

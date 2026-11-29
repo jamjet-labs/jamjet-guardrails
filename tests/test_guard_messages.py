@@ -3006,9 +3006,174 @@ def test_call_shaped_text_inside_a_result_is_not_the_models_own(text: str, resul
     (read,) = found.items
     assert (read.slot, read.origin, read.field) == ("input", "tool", "content[0].content[0].input")
     assert (
-        "call-shaped text inside a result part there, such as an `mcp_tool_result`, takes the "
-        "`tool` input list, because a tool wrote it."
+        "Call text in a message the model wrote takes the `tool_call` list, and text inside a "
+        "result there, call-shaped or not, takes the `tool` input list, because a tool wrote "
+        "it: in a result part such as an `mcp_tool_result`, and under a call's own result "
+        "keys, such as a `file_search_call`'s `results` or an `mcp_call`'s `output` and "
+        "`error`."
     ) in _changelog()
+
+
+def test_the_walkers_page_says_a_calls_own_result_keys_are_tool_text() -> None:
+    """The module docstring's rule, held to what the walk does in the tests beside it."""
+    from jamjet_guardrails import _messages
+
+    assert (
+        "Text inside a result is tool text, with origin ``tool``: in a result part, and under "
+        "a call's own result keys (an ``mcp_call``'s ``output``, a ``file_search_call``'s "
+        "``results``), the keys of the call itself only. The same key names deeper in a "
+        "call, inside a ``computer_call``'s ``action`` say, are the call's own."
+    ) in " ".join(str(_messages.__doc__).split())
+
+
+def _file_search(attributes: dict[str, Any]) -> dict[str, Any]:
+    """A Responses `file_search_call` as the provider returns it, replayed in a request."""
+    result = {"file_id": "file_1", "filename": "a.txt", "score": 0.5, "text": "ok"}
+    return {
+        "type": "file_search_call",
+        "id": "fs_1",
+        "status": "completed",
+        "queries": ["q"],
+        "results": [{**result, "attributes": attributes}],
+    }
+
+
+@pytest.mark.parametrize("text", [_TEMPLATE, _INJECTION], ids=["template", "override"])
+@pytest.mark.parametrize("key", ["name", "input", "arguments"])
+def test_call_shaped_keys_in_a_call_items_own_results_are_the_tools_text(
+    text: str, key: str
+) -> None:
+    """N7: under a call item's own result keys, a key named `name`, `input` or
+    `arguments` was read as call text, so `default` let a chat-template marker or
+    an override line in a file's attributes through, and denied it one key over.
+    What the call returned is the tool's text, and it takes the `tool` input list."""
+    from jamjet_guardrails import Guard
+
+    found = Guard().check_messages([_file_search({key: text})])
+    assert found.decision == "deny"
+    read = [(i.slot, i.origin, i.field, i.result.decision) for i in found.items]
+    assert ("input", "tool", f"results[0].attributes.{key}", "deny") in read
+    # The same text one key over, which was denied already: the two now agree.
+    sibling = Guard().check_messages([_file_search({"note": text})])
+    assert sibling.decision == "deny"
+    assert ("input", "tool", "results[0].attributes.note", "deny") in [
+        (i.slot, i.origin, i.field, i.result.decision) for i in sibling.items
+    ]
+
+
+def test_a_resource_link_name_in_an_mcp_calls_error_is_the_tools_text() -> None:
+    from jamjet_guardrails import Guard
+
+    link = {"type": "resource_link", "uri": "https://docs.example.com/a", "name": _TEMPLATE}
+    item = {
+        "type": "mcp_call",
+        "id": "mcp_1",
+        "name": "lookup",
+        "server_label": "docs",
+        "arguments": "{}",
+        "error": {"type": "mcp_tool_execution_error", "content": [link]},
+    }
+    found = Guard().check_messages([item])
+    assert found.decision == "deny"
+    read = {i.field: (i.slot, i.origin, i.result.decision) for i in found.items}
+    assert read["error.content[0].name"] == ("input", "tool", "deny")
+
+
+_CALL_PARTS_THAT_RETURNED = {
+    "tool_use": (
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t", "name": "f", "input": {}, "result": {"input": "T"}}
+            ],
+        },
+        "content[0].result.input",
+    ),
+    "server_tool_use": (
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "server_tool_use",
+                    "id": "s",
+                    "name": "web_search",
+                    "input": {},
+                    "content": {"name": "T"},
+                }
+            ],
+        },
+        "content[0].content.name",
+    ),
+    "tool_calls": (
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "c",
+                    "type": "function",
+                    "function": {"name": "f", "arguments": "{}"},
+                    "result": {"name": "T"},
+                }
+            ],
+        },
+        "tool_calls[0].result.name",
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_CALL_PARTS_THAT_RETURNED))
+def test_what_a_call_part_in_a_model_message_returned_is_the_tools_text(shape: str) -> None:
+    """The same rule for a call part or a chat tool call: origin `tool`, not `model`."""
+    from jamjet_guardrails import Guard
+
+    message, field = _CALL_PARTS_THAT_RETURNED[shape]
+    message = json.loads(json.dumps(message).replace('"T"', json.dumps(_TEMPLATE)))
+    found = Guard().check_messages([message])
+    assert found.decision == "deny"
+    read = [(i.field, i.slot, i.origin, i.result.decision) for i in found.items]
+    assert (field, "input", "tool", "deny") in read, read
+
+
+@pytest.mark.parametrize(
+    ("item", "field"),
+    [
+        (
+            {
+                "type": "computer_call",
+                "call_id": "c",
+                "action": {"type": "x", "output": {"input": _TEMPLATE}},
+            },
+            "action.output.input",
+        ),
+        (
+            {
+                "type": "local_shell_call",
+                "call_id": "c",
+                "action": {"type": "exec", "content": {"name": _TEMPLATE}},
+            },
+            "action.content.name",
+        ),
+    ],
+    ids=["computer_call", "local_shell_call"],
+)
+def test_a_result_key_name_deeper_in_a_call_is_still_call_text(
+    item: dict[str, Any], field: str
+) -> None:
+    """Only a call's own result keys hold what a tool returned, as on the reply
+    side: the same name inside `action` is the call's, in the `tool_call` slot."""
+    from jamjet_guardrails import Guard
+
+    found = Guard().check_messages([item])
+    assert [(i.field, i.slot, i.origin) for i in found.items] == [(field, "tool_call", "model")]
+
+
+def test_the_walker_and_the_reply_reader_agree_on_what_a_call_returned() -> None:
+    """The request walker keeps its own copy of the reply side's result keys,
+    because the reply side imports the walker."""
+    from jamjet_guardrails import _messages
+    from jamjet_guardrails.integrations import _proxy
+
+    assert _messages._CALL_RESULT_KEYS == _proxy.RESULT_KEYS
 
 
 def _real_result_shapes() -> dict[str, list[Any]]:
