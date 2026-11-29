@@ -83,6 +83,13 @@ stated in the entry it belongs to.
   or not, takes the `tool` input list, because a tool wrote it: in a result
   part such as an `mcp_tool_result`, and under a call's own result keys, such
   as a `file_search_call`'s `results` or an `mcp_call`'s `output` and `error`.
+  A `refusal` or `thinking` part inside a result keeps origin `model`, and a
+  document part or a citation there takes origin `retrieved`. Under a call's
+  own result keys an `input` or `arguments` mapping is read field by field as
+  tool text, not as one set of call arguments, so, as in any tool result, a
+  `signature` or `encrypted_content` string and an identifier-shaped value
+  under a label key are left unread, a media payload is skipped and listed,
+  and JSON escapes inside a string are left as written.
   `Guard.check_tool_call` and `Guard.tool_call` check the arguments a model
   wrote, JSON escapes undone first, and a redaction there denies the call
   unless the policy's `on_redact` rewrites tool calls. Arguments given as a

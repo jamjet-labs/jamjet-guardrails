@@ -2799,10 +2799,61 @@ def test_openai_a_marker_in_a_replayed_file_search_results_name_is_blocked_and_n
     # output list redacts an email.
     replied = {**item, "results": [{**result, "attributes": {"name": MAIL}}]}
     assert EMAIL not in _dumped(_call("responses top", responses_reply(replied), Guard(TOOL_ONLY)))
+    # Except call-shaped content nested there, which takes the tool_call list: no `pii`
+    # there, so the email comes back.
+    mcp = {"type": "mcp_call", "id": "m", "name": "f", "server_label": "s", "arguments": "{}"}
+    for nested in (
+        {"type": "y_call", "input": MAIL},
+        {"type": "tool_use", "id": "u", "name": "f", "input": {"q": MAIL}},
+        {"tool_calls": [{"function": {"arguments": MAIL}}]},
+        {"function_call": {"name": "f", "arguments": MAIL}},
+    ):
+        sink = Sink()
+        reply = _call(
+            "responses top",
+            responses_reply({**mcp, "output": nested}),
+            Guard(TOOL_ONLY, on_result=sink),
+        )
+        assert EMAIL in _dumped(reply), nested
+        slots = {
+            i["slot"] for i in sink.records[-1]["items"] if "output[0].output" in str(i["field"])
+        }
+        assert slots == {"tool_call"}, nested
+    # In a request: the tool input list, except a refusal or thinking part (origin
+    # model) and a document part or a citation (origin retrieved).
+    document = {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": MAIL},
+    }
+    for value, origin in (
+        ({"note": MAIL}, "tool"),
+        ({"type": "refusal", "refusal": MAIL}, "model"),
+        ({"type": "thinking", "thinking": MAIL, "signature": "abc"}, "model"),
+        (document, "retrieved"),
+        (
+            {
+                "type": "text",
+                "text": "ok",
+                "citations": [{"type": "char_location", "cited_text": MAIL}],
+            },
+            "retrieved",
+        ),
+    ):
+        found = Guard().check_messages([{**mcp, "output": value}])
+        origins = {
+            i.origin
+            for i in found.items
+            if str(i.field).startswith("output.") and i.field != "output.text"
+        }
+        assert origins == {origin}, value
     assert (
         "Text under a call's own result keys, such as a `file_search_call`'s `results` or an "
-        "`mcp_call`'s `output` and `error`, is what a tool returned: it takes the `output` list "
-        "in a reply and the `tool` input list in a request's history."
+        "`mcp_call`'s `output` and `error`, is what a tool returned. In a reply it takes the "
+        "`output` list, except call-shaped content nested there (a call or `tool_use` part, a "
+        "`tool_calls` list or a `function_call`), which takes the `tool_call` list. In a "
+        "request's history it takes the `tool` input list, as the text of a result part does, "
+        "except a `refusal` or `thinking` part, which keeps origin `model`, and a document part "
+        "or a citation, which takes origin `retrieved`."
     ) in _checks_page()
 
 

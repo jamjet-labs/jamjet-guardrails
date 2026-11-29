@@ -244,12 +244,22 @@ the proxy checks. `stream=True` is refused unless the guard is given
 tool runs, such as a web search query or code for a code interpreter, takes the
 `tool_call` list in a reply. In a request's history, the query of a Responses
 `web_search_call` and the code of a `code_interpreter_call` take the `tool`
-input list instead. Text under a call's own result keys, such as a
-`file_search_call`'s `results` or an `mcp_call`'s `output` and `error`, is what
-a tool returned: it takes the `output` list in a reply and the `tool` input
-list in a request's history. The `default` and `strict` policies have no `pii`
-in either list, so they do not redact personal data in a tool call's arguments
-or in call text.
+input list instead. The `default` and `strict` policies have no `pii` in either
+list, so they do not redact personal data in a tool call's arguments or in call
+text.
+
+Text under a call's own result keys, such as a `file_search_call`'s `results` or
+an `mcp_call`'s `output` and `error`, is what a tool returned. In a reply it
+takes the `output` list, except call-shaped content nested there (a call or
+`tool_use` part, a `tool_calls` list or a `function_call`), which takes the
+`tool_call` list. In a request's history it takes the `tool` input list, as the
+text of a result part does, except a `refusal` or `thinking` part, which keeps
+origin `model`, and a document part or a citation, which takes origin
+`retrieved`. There an `input` or `arguments` mapping is read field by field as
+tool text, not as one set of call arguments, so, as in any tool result, a
+`signature` or `encrypted_content` string and an identifier-shaped value under
+a label key are left unread, a media payload is skipped and listed, and JSON
+escapes inside a string are left as written.
 
 Tool-call arguments that are not valid JSON are checked as the text they are,
 with their `\u` escapes left as written, so a parser that repairs them may read

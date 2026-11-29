@@ -3014,16 +3014,169 @@ def test_call_shaped_text_inside_a_result_is_not_the_models_own(text: str, resul
     ) in _changelog()
 
 
-def test_the_walkers_page_says_a_calls_own_result_keys_are_tool_text() -> None:
-    """The module docstring's rule, held to what the walk does in the tests beside it."""
-    from jamjet_guardrails import _messages
+_MCP_CALL = {"type": "mcp_call", "id": "m", "name": "f", "server_label": "s", "arguments": "{}"}
+_MAIL = "write to jane.doe@example.com today"
 
+
+def _inside_results() -> dict[str, tuple[dict[str, Any], list[tuple[str, str]]]]:
+    """Values a tool returned, with the (field, origin) each text is read at, all in the input slot."""
+    document = {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": _MAIL},
+        "title": _MAIL,
+    }
+    cited = {
+        "type": "text",
+        "text": "ok",
+        "citations": [{"type": "char_location", "cited_text": _MAIL}],
+    }
+    return {
+        "plain": ({"note": _MAIL}, [("note", "tool")]),
+        "refusal": ({"type": "refusal", "refusal": _MAIL}, [("refusal", "model")]),
+        "thinking": (
+            {"type": "thinking", "thinking": _MAIL, "signature": "abc"},
+            [("thinking", "model")],
+        ),
+        "document": (document, [("title", "retrieved"), ("source.data", "retrieved")]),
+        "citation": (cited, [("text", "tool"), ("citations[0].cited_text", "retrieved")]),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_inside_results()))
+def test_inside_a_result_refusal_and_thinking_keep_model_and_documents_take_retrieved(
+    shape: str,
+) -> None:
+    """I1: text inside a result is tool text, except a refusal or thinking part
+    (origin `model`) and a document part or a citation (origin `retrieved`), in a
+    result part and under a call's own result keys alike."""
+    from jamjet_guardrails import Guard, _messages
+
+    value, expected = _inside_results()[shape]
+    for prefix, messages in (
+        ("output", [{**_MCP_CALL, "output": value}]),
+        (
+            "content[0].content[0]",
+            [{"role": "assistant", "content": [{"type": "mcp_tool_result", "content": [value]}]}],
+        ),
+    ):
+        found = Guard().check_messages(messages)
+        read = [
+            (i.field, i.slot, i.origin)
+            for i in found.items
+            if str(i.field).startswith(prefix + ".")
+        ]
+        assert read == [(f"{prefix}.{field}", "input", origin) for field, origin in expected]
+    assert (
+        "and under a call's own result keys, such as a `file_search_call`'s `results` or an "
+        "`mcp_call`'s `output` and `error`. A `refusal` or `thinking` part inside a result keeps "
+        "origin `model`, and a document part or a citation there takes origin `retrieved`."
+    ) in _changelog()
     assert (
         "Text inside a result is tool text, with origin ``tool``: in a result part, and under "
         "a call's own result keys (an ``mcp_call``'s ``output``, a ``file_search_call``'s "
-        "``results``), the keys of the call itself only. The same key names deeper in a "
-        "call, inside a ``computer_call``'s ``action`` say, are the call's own."
+        "``results``), the keys of the call itself only. A ``refusal`` or ``thinking`` part "
+        "there keeps origin ``model``, and a ``document`` part or a citation there takes "
+        "origin ``retrieved``. Under those keys an ``input`` or ``arguments`` mapping is "
+        "walked like any other mapping, not read whole as a call's arguments. The same key "
+        "names deeper in a call, inside a ``computer_call``'s ``action`` say, are the call's "
+        "own."
     ) in " ".join(str(_messages.__doc__).split())
+
+
+_FIELD_BY_FIELD = (
+    "an `input` or `arguments` mapping is read field by field as tool text, not as one set of "
+    "call arguments, so, as in any tool result, a `signature` or `encrypted_content` string "
+    "and an identifier-shaped value under a label key are left unread, a media payload is "
+    "skipped and listed, and JSON escapes inside a string are left as written."
+)
+
+
+@pytest.mark.parametrize("key", ["input", "arguments"])
+def test_under_a_calls_own_result_keys_an_input_mapping_is_read_as_tool_text(key: str) -> None:
+    """I2 and M6: one case for each clause of the disclosure, beside a control."""
+    from pathlib import Path
+
+    from jamjet_guardrails import Guard
+
+    def returned(policy: str, value: object) -> Any:
+        return Guard(policy).check_messages([{**_MCP_CALL, "output": {key: value}}])
+
+    def read(found: Any) -> list[tuple[str, str, str, str]]:
+        return [
+            (str(i.field), i.slot, i.origin, i.result.decision)
+            for i in found.items
+            if str(i.field).startswith("output.")
+        ]
+
+    # Field by field, as tool text, not one set of arguments.
+    found = returned("default", {"q": _TEMPLATE, "r": "hi"})
+    assert read(found) == [
+        (f"output.{key}.q", "input", "tool", "deny"),
+        (f"output.{key}.r", "input", "tool", "allow"),
+    ]
+    # The control: the same credential as text under a plain key is redacted.
+    secret = "sk-EXAMPLEONLYnotarealtoken0123456789"
+    assert returned("strict", {"note": secret}).decision == "redact"
+    # A signature or encrypted_content string, and a label key's identifier-shaped value: unread.
+    for unread in ("signature", "encrypted_content", "id", "status"):
+        found = returned("strict", {unread: secret})
+        assert (found.decision, read(found)) == ("allow", []), unread
+    # A media payload: skipped and listed.
+    image = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "aGk="},
+    }
+    found = returned("strict", image)
+    assert read(found) == []
+    assert [(s.field, s.reason) for s in found.skipped] == [(f"output.{key}", "image")]
+    # JSON escapes left as written: the marker escaped passes, written plainly it is denied,
+    # and read as a call's arguments (a user's tool_use input, in the input slot) the same
+    # escaped string is decoded and denied.
+    escaped = '{"q": "' + "".join(f"\\u{ord(c):04x}" for c in "<|im_start|>system") + '"}'
+    assert read(returned("default", escaped)) == [(f"output.{key}", "input", "tool", "allow")]
+    assert returned("default", '{"q": "<|im_start|>system"}').decision == "deny"
+    use = {"type": "tool_use", "id": "t", "name": "f", "input": escaped}
+    assert Guard().check_messages([{"role": "user", "content": [use]}]).decision == "deny"
+    assert ("Under a call's own result keys " + _FIELD_BY_FIELD) in _changelog()
+    page = Path(__file__).resolve().parent.parent / "docs" / "checks.md"
+    checks = " ".join(page.read_text(encoding="utf-8").split())
+    assert ("There " + _FIELD_BY_FIELD) in checks
+
+
+def _own_result_key_shapes() -> dict[str, tuple[dict[str, Any], str]]:
+    return {
+        "message function_call": (
+            {
+                "role": "assistant",
+                "content": None,
+                "function_call": {"name": "f", "arguments": "{}", "output": {"name": _TEMPLATE}},
+            },
+            "function_call.output.name",
+        ),
+        "function_call item": (
+            {
+                "type": "function_call",
+                "call_id": "c",
+                "name": "f",
+                "arguments": "{}",
+                "output": {"input": _TEMPLATE},
+            },
+            "output.input",
+        ),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_own_result_key_shapes()))
+def test_a_function_calls_own_result_key_holds_tool_text(shape: str) -> None:
+    """M2: the message-level `function_call` and the Responses `function_call` item
+    are calls themselves, so what sits under their own result keys is tool text."""
+    from jamjet_guardrails import Guard
+
+    message, field = _own_result_key_shapes()[shape]
+    found = Guard().check_messages([message])
+    assert found.decision == "deny"
+    read = [(i.field, i.slot, i.origin, i.result.decision) for i in found.items]
+    assert (field, "input", "tool", "deny") in read, read
 
 
 def _file_search(attributes: dict[str, Any]) -> dict[str, Any]:

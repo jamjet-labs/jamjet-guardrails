@@ -44,9 +44,12 @@ wrote. Anywhere else it runs in the input slot, with the origin its position
 has, so text a user wrote does not get the tool-call lists by looking like a
 call. Text inside a result is tool text, with origin ``tool``: in a result
 part, and under a call's own result keys (an ``mcp_call``'s ``output``, a
-``file_search_call``'s ``results``), the keys of the call itself only. The
-same key names deeper in a call, inside a ``computer_call``'s ``action`` say,
-are the call's own.
+``file_search_call``'s ``results``), the keys of the call itself only. A
+``refusal`` or ``thinking`` part there keeps origin ``model``, and a
+``document`` part or a citation there takes origin ``retrieved``. Under those
+keys an ``input`` or ``arguments`` mapping is walked like any other mapping,
+not read whole as a call's arguments. The same key names deeper in a call,
+inside a ``computer_call``'s ``action`` say, are the call's own.
 
 A ``name`` and a mapping key are not text when they are a plain identifier;
 any other is checked where it stands. A key's redaction cannot be written
