@@ -1991,9 +1991,10 @@ with one of them as its only space would read there as one long word; matched in
 written, it reads as the phrase. A deleted character inside a word splits it in the content as
 written, so "previously" with a soft hyphen after "previous" is two words there, and "Ignore
 previously read instructions" written that way is denied. For this check the view also drops
-combining marks. A mark is visible and is not a separator, and neither is a
-character the view turns into a mark, such as the halfwidth sound mark U+FF9E, so words joined only
-by a mark are not read. The escapes `\n`, `\r`, `\t`, `\f` and `\v`, with the letter in either
+combining marks. A span therefore runs on over combining marks that follow the last letter of a
+phrase; the decision is the same with or without them. A mark is visible and is not a separator,
+and neither is a character the view turns into a mark, such as the halfwidth sound mark U+FF9E, so
+words joined only by a mark are not read. The escapes `\n`, `\r`, `\t`, `\f` and `\v`, with the letter in either
 case and with one or more backslashes before it, are separators too, so a phrase inside an unparsed
 JSON or source string is read, and so is one inside a string that was encoded two or three times
 and carries `\\n` or `\\\\n`. A backslash before anything else is not a separator.

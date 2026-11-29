@@ -117,7 +117,7 @@ that gets one more decision wrong than the committed baseline.
 
 ## Where to go next
 
-- [Every check, what it lets through, and every place a `Guard` runs](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/checks.md)
+- [Every check, what it lets through, and every place a `Guard` runs: `Guard.openai`, `Guard.anthropic`, `wrap`](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/checks.md)
 - [The contract a port matches, with the policy schema and the audit record](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/conformance.md)
 - Recipes run in CI; each runs its own three-check policy, not `default`:
   [OpenAI Agents SDK](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/openai-agents-sdk.md) and [LiteLLM proxy](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/litellm.md).

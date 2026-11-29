@@ -44,8 +44,8 @@ the benchmark is rerun and committed.
 
 The other four rows are not recomputed by CI, because CI does not install
 those scanners. They are measured at the versions pinned in `tools.json`, on
-the date in `RESULTS.md`, and the test checks only that the versions that ran
-are the versions pinned.
+the date `RESULTS.md` gives for the third-party rows, and the test checks only
+that the versions that ran are the versions pinned.
 
 ## How a case is scored
 

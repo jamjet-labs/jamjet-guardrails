@@ -248,6 +248,26 @@ input list instead. The `default` and `strict` policies have no `pii` in either
 list, so they do not redact personal data in a tool call's arguments or in call
 text.
 
+Tool-call arguments that are not valid JSON are checked as the text they are,
+with their `\u` escapes left as written, so a parser that repairs them may read
+more than the checks did.
+
+A `Guard` and the proxies leave some things unread. In a message, media
+payloads are skipped and listed in `skipped`: image, audio and video data, file
+data and file URLs, a base64 file or document whose media type is text
+included, so text sent that way is not checked. A `signature` or
+`encrypted_content` that is one string, and the `data` of a `redacted_thinking`
+block the model wrote, are left unread with no entry, because the provider
+signs or encrypts them; in a reply the proxies leave such a value unread only
+while it is one base64 token. The proxies send these request parameters
+unread: tool and function definitions, `tool_choice`, response and text format
+schemas, `prediction`, `web_search_options`, `include`, `metadata`, `user`,
+`stop`, `stop_sequences`, Anthropic `container` and `output_config`,
+`extra_query` and `extra_headers`. File ids, image URLs, item references,
+`previous_response_id` and `conversation` point at content the call does not
+carry, and every parameter not named as checked is sent unread. The 0.6.0 entry
+in [CHANGELOG.md](../CHANGELOG.md) has the whole rule.
+
 `jamjet-guardrails check` prints one JSON object, the record `Guard.check`
 writes plus the text to use. Each check in it carries `saw`, an unsalted
 SHA-256 of the text, so a short value such as one card number can be confirmed
@@ -257,7 +277,10 @@ Two recipes put a `Guard` in an agent framework:
 [OpenAI Agents SDK](recipes/openai-agents-sdk.md) and
 [LiteLLM proxy](recipes/litellm.md). Each runs its own policy, the three checks
 `injection-structural`, `pii` and `secrets` in every slot, and not the
-`default` one, so as written neither runs `injection-phrases`.
+`default` one, so as written neither runs `injection-phrases`. Two adapter
+packages put the checks behind other frameworks:
+[NeMo Guardrails rails](../packages/jamjet-guardrails-nemo/README.md) and
+[Guardrails AI validators](../packages/jamjet-guardrails-validators/README.md).
 
 ## How a chain decides
 
