@@ -12,8 +12,8 @@ be written whole, or a fault inside this command. That last is a ``2`` and not a
 ``1`` so that a script cannot read a crash as a deny, and never a ``0``: a run
 that did not decide must not look like one that allowed. ``130`` is Ctrl-C. On
 ``2`` stdout is empty (or, if the write failed part way, holds no newline) and
-stderr is one plain line. The code is decided only after the whole object and its
-newline have been written and flushed.
+stderr gets one plain line if it is ready to take one. The code is decided only
+after the whole object and its newline have been written and flushed.
 
 That is structural. Once the arguments are parsed, ``main`` returns ``0`` or ``1``
 only from the end of ``_run``, which is after the write. Anything else that ends
@@ -21,12 +21,20 @@ the run before then is a ``2``, whatever it is and wherever it comes from: loadi
 the policy, loading a plugin's module, a check's factory, a check, reading, or
 writing. That includes ``SystemExit`` with any code, ``0`` and ``None`` among
 them, which a plugin can raise from code the library does not guard and which the
-interpreter would turn into an exit code of its own. Only the class is named on
-stderr, never the exception's code or message, and the step that names it and
-writes the line cannot change the code either: a class name that will not be read
-becomes a fixed word, and whatever writing the line raises is dropped, Ctrl-C
-excepted. The parser's own exit for ``--help`` is raised before that and is left
+interpreter would turn into an exit code of its own. The exception's code and
+message are never printed, and its class is named only when it is one of
+Python's own built-in exception classes; any other class is a fixed word, because
+whoever raised it chose its name, and the name can be the text it was raised
+over. The parser's own exit for ``--help`` is raised before that and is left
 alone.
+
+The line on stderr is best effort, and it cannot change the exit code or hold up
+the exit. It is written only if ``select`` says stderr can take data now, or
+where stderr has no descriptor ``select`` can wait on, as on Windows. If it is
+not written, or writing it fails in any way, stderr's descriptor is pointed at the
+null device and ``sys.stderr`` is set to ``None``, so that the interpreter's flush
+as it exits has nothing to block on or fail at. Ctrl-C while the line is built or
+written makes the code ``130``.
 
 Once the write has started, a run that ends without having finished it, Ctrl-C
 included, points stdout at the null device before it returns, so that the
@@ -69,6 +77,7 @@ after ``_STALLS`` rounds in a row that take nothing.
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import os
 import select
@@ -105,8 +114,13 @@ _POLL = 0.01
 _STALLS = 100
 # What is kept of a message that comes from a library.
 _MESSAGE_LIMIT = 2000
-# What is kept of the name of a class a plugin raised.
-_NAME_LIMIT = 200
+# Python's own exception classes, taken when this module is imported and before any
+# plugin is loaded. Only these are named on stderr.
+_BUILT_IN_FAULTS = tuple(
+    found
+    for found in vars(builtins).values()
+    if isinstance(found, type) and issubclass(found, BaseException)
+)
 
 _DESCRIPTION = """\
 Read text on stdin, check it under a policy, and print the verdict as one JSON
@@ -146,9 +160,9 @@ exit codes:
   2  no verdict: bad invocation, stdin that is not UTF-8 text, a verdict that
      could not be written whole, or a fault inside the command
 
-  On 2, stderr is one line and stdout is empty or, if a write failed part way,
-  holds a cut-off line with no newline. 130 is Ctrl-C. Treat any exit code other
-  than 0 as not allowed.
+  On 2, stderr gets one line if it is ready to take one, and stdout is empty or,
+  if a write failed part way, holds a cut-off line with no newline. 130 is
+  Ctrl-C. Treat any exit code other than 0 as not allowed.
 """
 
 
@@ -230,30 +244,83 @@ def _parser() -> _Parser:
     return parser
 
 
-def _say(message: str) -> None:
-    """One line on stderr, made safe for a log, and never a reason to stop."""
-    # With stderr gone, or replaced by something that raises, there is nothing to
-    # report to and the exit code stands. Only Ctrl-C is the operator's to keep.
+def _say(message: str) -> bool:
+    """One line on stderr, made safe for a log, if stderr can take it now.
+
+    Whatever is raised while it builds, writes or drops the line is caught, so it
+    cannot change the exit code, and it does not wait on a stderr that has no room,
+    so it cannot hold up the exit. ``True`` when Ctrl-C came while it was at it,
+    which the caller makes a ``130``.
+
+    ``select`` says a descriptor can take some bytes, not how many. So a blocking
+    stderr pipe with less free room than the line can still block the write: a
+    caller in that state gets no line at all in the common case, a pipe that is
+    full, and a wait in the rare one.
+
+    A line that is not written, or not all of it, is dropped: stderr's descriptor
+    is pointed at the null device and ``sys.stderr`` is set to ``None``. Like the
+    redirect of stdout, that is one way, and a caller that runs ``main`` in its own
+    process must not expect to print to stderr after it.
+    """
+    stream: Any = None
+    interrupted = False
     try:
-        sys.stderr.write(f"{_PROG}: {safe_line(message)}\n")
-        sys.stderr.flush()
+        stream = sys.stderr
+        if stream is None:
+            return False
+        line = f"{_PROG}: {safe_line(message)}\n"
+        if _ready(stream):
+            stream.write(line)
+            stream.flush()
+            return False
     except KeyboardInterrupt:
-        raise
-    except BaseException:  # noqa: BLE001 - reporting must not change the exit code
-        return
+        interrupted = True
+    except BaseException:  # noqa: BLE001, S110 - reporting must not change the exit code
+        pass
+    try:
+        # What is left in stderr's buffer would be flushed at exit, and could block
+        # there or fail there.
+        _discard_the_rest(stream)
+        if sys.stderr is stream:
+            # The flush at exit calls `sys.stderr.flush()`, which a stream that is not
+            # ours can make fail whatever its descriptor now is. It skips None.
+            sys.stderr = None
+    except KeyboardInterrupt:
+        interrupted = True
+    except BaseException:  # noqa: BLE001, S110 - nothing here may change the exit code
+        pass
+    return interrupted
+
+
+def _ready(stream: Any) -> bool:
+    """``False`` only when ``select`` says the stream's descriptor cannot take data now.
+
+    A stream with no descriptor, or one ``select`` cannot wait on (a file on Windows,
+    a descriptor that is closed or out of range), is written to as before, and if
+    that write fails the caller drops the line.
+    """
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError, AttributeError):
+        return True
+    try:
+        _, writable, _ = select.select([], [fd], [], 0)
+    except (OSError, ValueError, TypeError):
+        return True
+    return bool(writable)
 
 
 def _fault(exc: BaseException) -> str:
     # The class only. The message of an exception raised while a text is being
-    # checked can hold that text. The class is somebody else's object and its name
-    # is one more thing that can raise, so a fixed word stands in for it then.
+    # checked can hold that text, and so can the name of a class a check made. So
+    # only a built-in class is named, matched by identity: `type()` cannot be
+    # misled by a `__class__` property, and `is` runs no code of the class's.
+    kind = type(exc)
     name = "unknown"
-    try:
-        found: object = type(exc).__name__
-        if type(found) is str:
-            name = found[:_NAME_LIMIT]
-    except BaseException:  # noqa: BLE001 - the name is not worth a different exit code
-        name = "unknown"
+    for known in _BUILT_IN_FAULTS:
+        if kind is known:
+            name = known.__name__
+            break
     return f"internal error ({name}); nothing was decided"
 
 
@@ -453,26 +520,35 @@ def _write(data: bytes) -> None:
 
 
 def _discard_the_rest(stream: Any) -> None:
-    """Point stdout at the null device, so the flush at interpreter exit cannot fail.
+    """Point a stream's descriptor at the null device, so the flush at exit cannot fail.
 
     A reader that went away, or a file that is full, leaves bytes in the buffer,
     and the interpreter's own flush at exit would then print an ``Exception
     ignored`` message of its own and exit 120, which is neither of ours. Ctrl-C
     while the write waits on a reader that never reads leaves the same bytes, and
-    on a blocking pipe the flush at exit would wait on them for ever.
+    on a blocking pipe the flush at exit would wait on them for ever. The same goes
+    for the line on stderr, which is why ``_say`` uses this too.
 
-    The redirect is one way and is not undone: after it, this process's stdout is
-    the null device. That is right for a command that is about to exit. A caller
-    that runs ``main`` in its own process and sees a write fail or stop must not
-    expect to print to that stream again.
+    It never raises, whatever the stream does, so it cannot replace the exception
+    or the exit code of the run it ends. A stream with no usable descriptor is left
+    as it is.
+
+    The redirect is one way and is not undone: after it, the descriptor is the
+    null device. That is right for a command that is about to exit. A caller that
+    runs ``main`` in its own process and sees a write fail or stop must not expect
+    to print to that stream again.
     """
     try:
+        fd = stream.fileno()
         null = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(null, stream.fileno())
-        finally:
-            os.close(null)
-    except (OSError, ValueError, AttributeError):
+        # With the descriptor already closed, the null device can be given that very
+        # number, and is then left open in its place.
+        if null != fd:
+            try:
+                os.dup2(null, fd)
+            finally:
+                os.close(null)
+    except BaseException:  # noqa: BLE001, S110 - discarding must not change the exit code
         pass
 
 
@@ -501,23 +577,33 @@ def _ended_by(exc: BaseException) -> int:
 
     Working out what to say is separate from saying it, and the code is settled
     first, so that nothing raised by the reporting can change it: `exc` came from
-    code that is not ours and so can be asked nothing without risk.
+    code that is not ours and so can be asked nothing without risk. Its class is
+    read with `type()`, which a `__class__` property cannot change, so a check
+    cannot pass off its own exception as a refusal with a message of its choosing.
     """
     code = 2
     message = "internal error; nothing was decided"
     try:
-        if isinstance(exc, _Refusal):
+        kind = type(exc)
+        if kind is _Refusal:
             message = str(exc)
-        elif isinstance(exc, KeyboardInterrupt):
+        elif issubclass(kind, KeyboardInterrupt):
             code = 130
             message = "interrupted; nothing was decided"
         else:
             # `SystemExit` among the rest, whatever its code. Its code could be a
-            # string that holds text, so only the class is named.
+            # string that holds text, so it is not printed.
             message = _fault(exc)
+    except KeyboardInterrupt:
+        code, message = 130, "interrupted; nothing was decided"
     except BaseException:  # noqa: BLE001 - the fixed words stand in for what was lost
         code, message = 2, "internal error; nothing was decided"
-    _say(message)
+    try:
+        if _say(message):
+            code = 130
+    except KeyboardInterrupt:
+        # Ctrl-C as `_say` was entered, before its own guard.
+        code = 130
     return code
 
 

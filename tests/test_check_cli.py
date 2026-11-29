@@ -3,10 +3,10 @@
 The command is the door for shells, CI and other languages, so what it promises
 is what a script can rely on: `0` allow, `1` redact or deny, `2` no verdict
 (a bad invocation, stdin that is not UTF-8, or a fault inside the command). On
-`2` stderr is one plain line and stdout is empty, or holds a cut-off line when a
-write failed part way, so nothing that looks like an allow ever comes from a run
-that did not decide. On a deny, nothing the caller
-sent comes back on either stream.
+`2` stdout is empty, or holds a cut-off line when a write failed part way, so
+nothing that looks like an allow ever comes from a run that did not decide, and
+stderr gets one plain line if it is ready to take one. On a deny, nothing the
+caller sent comes back on either stream.
 
 Most tests run the command as a script would, in a subprocess started the way
 the console script starts, because the exit code, the bytes on each stream and
@@ -72,6 +72,16 @@ def _env(**extra: str) -> dict[str, str]:
     # that care set it themselves and no inherited value can decide for them.
     env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
     env.update(extra)
+    return env
+
+
+def _buffered_env() -> dict[str, str]:
+    """`_env()` without `PYTHONUNBUFFERED`, for a test about what is left in a buffer.
+
+    An inherited `PYTHONUNBUFFERED` makes stdout a raw file object, which buffers
+    nothing, and such a test then passes whatever the code does."""
+    env = _env()
+    env.pop("PYTHONUNBUFFERED", None)
     return env
 
 
@@ -1461,7 +1471,7 @@ def test_ctrl_c_while_the_verdict_waits_on_a_reader_that_never_reads_is_130_and_
         stdin=subprocess.PIPE,
         stdout=write_end,
         stderr=subprocess.PIPE,
-        env=_env(),
+        env=_buffered_env(),
     )
     os.close(write_end)
     assert child.stdin is not None
@@ -1637,27 +1647,489 @@ def test_the_reporting_step_cannot_change_the_exit_code(tmp_path: Path, code: st
     _nothing_of(run, MARKER)
 
 
-def test_ctrl_c_while_the_line_is_written_to_stderr_is_not_swallowed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Everything else the reporting raises is dropped, and the operator's Ctrl-C is not."""
+class _StderrInterrupted:
+    """A stderr on which Ctrl-C lands at `where`: the write, the flush or the descriptor."""
 
-    class Interrupted:
-        def write(self, text: str) -> int:
+    def __init__(self, where: str) -> None:
+        self.where = where
+
+    def write(self, text: str) -> int:
+        if self.where == "write":
+            raise KeyboardInterrupt
+        return len(text)
+
+    def flush(self) -> None:
+        if self.where == "flush":
             raise KeyboardInterrupt
 
-        def flush(self) -> None:
-            pass
+    def fileno(self) -> int:
+        if self.where == "fileno":
+            raise KeyboardInterrupt
+        raise io.UnsupportedOperation("no descriptor")
 
-    monkeypatch.setattr(sys, "stderr", Interrupted())
-    with pytest.raises(KeyboardInterrupt):
-        check_cli._say("anything")
+
+@pytest.mark.parametrize("where", ["write", "flush", "fileno"])
+@pytest.mark.parametrize(
+    "stopped_by",
+    [
+        pytest.param(check_cli._Refusal("stdin is not valid UTF-8"), id="refusal"),
+        pytest.param(SystemExit(0), id="system-exit-0"),
+        pytest.param(KeyboardInterrupt(), id="ctrl-c"),
+    ],
+)
+def test_ctrl_c_while_the_line_is_written_to_stderr_is_130_and_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, where: str, stopped_by: BaseException
+) -> None:
+    """The line is best effort, and the operator's Ctrl-C during it still says interrupted."""
+    monkeypatch.setattr(sys, "stderr", _StderrInterrupted(where))
+    try:
+        code = check_cli._ended_by(stopped_by)
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C while the line was written escaped, so the user sees a traceback")
+    assert code == 130
 
 
 def test_a_class_name_that_will_not_be_read_is_replaced_by_a_fixed_word(tmp_path: Path) -> None:
     run = _run(["--policy", str(_raises_policy(tmp_path))], b"hello", code=_HOSTILE_META)
     line = _refused(run)
     assert line.endswith("internal error (unknown); nothing was decided"), line
+
+
+# --- the one line on stderr is best effort ------------------------------------------------------
+
+# A refusal, decided before any check runs: the line on stderr is the only thing the
+# command has to say.
+_REFUSED_INPUT = f"hello\x00{MARKER}".encode()
+
+
+def _drain(fd: int) -> bytes:
+    """What a pipe holds now, without waiting for more, and the read end closed."""
+    os.set_blocking(fd, False)
+    got = bytearray()
+    try:
+        while True:
+            piece = os.read(fd, 1 << 16)
+            if not piece:
+                break
+            got += piece
+    except BlockingIOError:
+        pass
+    os.close(fd)
+    return bytes(got)
+
+
+@_POSIX
+def test_a_stderr_whose_reader_has_gone_does_not_change_the_exit_code() -> None:
+    """The line cannot be written and stays in stderr's buffer, which the exit flush then fails at."""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _ENTRY, "check"],
+            input=_REFUSED_INPUT,
+            stdout=subprocess.PIPE,
+            stderr=write_end,
+            env=_buffered_env(),
+            timeout=180,
+            check=False,
+        )
+    finally:
+        os.close(write_end)
+    assert done.returncode == 2, done.returncode
+    assert done.stdout == b""
+
+
+@_POSIX
+def test_a_refusal_with_stderr_on_a_full_pipe_nobody_reads_ends_2_and_does_not_wait() -> None:
+    """The line is dropped when stderr cannot take it now, so nothing waits on that reader."""
+    read_end, write_end = os.pipe()
+    junk = _fill(write_end)
+    child = subprocess.Popen(
+        [sys.executable, "-c", _ENTRY, "check"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=write_end,
+        env=_buffered_env(),
+    )
+    os.close(write_end)
+    try:
+        out, _ = child.communicate(_REFUSED_INPUT, timeout=60)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.communicate()
+        pytest.fail("the child was still alive after 60 s: it waited on a stderr nobody reads")
+    finally:
+        rest = _drain(read_end)[junk:]
+    assert child.returncode == 2, child.returncode
+    assert out == b""
+    assert rest == b"", "the line went somewhere it could not have gone"
+
+
+@_POSIX
+def test_stderr_closed_by_the_shell_is_still_exit_2() -> None:
+    """`2>&-`: there is no stderr at all, and the code is the same."""
+    done = subprocess.run(
+        ["/bin/sh", "-c", 'exec "$0" -c "$1" check 2>&-', sys.executable, _ENTRY],
+        input=_REFUSED_INPUT,
+        capture_output=True,
+        env=_buffered_env(),
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 2, (done.returncode, done.stderr)
+    assert done.stdout == b""
+
+
+@_POSIX
+def test_a_terminal_on_stderr_still_gets_the_one_line() -> None:
+    master, slave = os.openpty()
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _ENTRY, "check"],
+            input=_REFUSED_INPUT,
+            stdout=subprocess.PIPE,
+            stderr=slave,
+            env=_buffered_env(),
+            timeout=180,
+            check=False,
+        )
+        got = bytearray()
+        # The child has exited, so all it wrote is there already; the timeout only ends
+        # the loop once it has been read. The slave stays open until then: some systems
+        # drop what is unread when the last one closes.
+        while select.select([master], [], [], 1.0)[0]:
+            try:
+                piece = os.read(master, 4096)
+            except OSError:
+                break
+            if not piece:
+                break
+            got += piece
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert done.returncode == 2
+    assert done.stdout == b""
+    text = bytes(got).replace(b"\r\n", b"\n")
+    assert text.count(b"\n") == 1, text
+    assert b"NUL" in text
+    assert MARKER.encode() not in text
+
+
+# A plugin that leaves stderr broken before it fails. The factory runs while the policy
+# is built, so the command then refuses with a line of its own.
+_BREAKS_STDERR = """
+import os, sys
+from jamjet_guardrails import register
+from jamjet_guardrails.eval.cli import main
+
+%s
+
+def factory(**options):
+    break_stderr()
+    raise RuntimeError("x")
+
+register("raises", factory)
+sys.exit(main())
+"""
+
+_CLOSES_DESCRIPTOR_2 = """
+def break_stderr():
+    os.close(2)
+"""
+
+_FLUSH_RAISES = """
+class Err:
+    def __init__(self, real):
+        self.real = real
+
+    def write(self, text):
+        return self.real.write(text)
+
+    def flush(self):
+        raise SystemExit(0)
+
+def break_stderr():
+    sys.stderr = Err(sys.stderr)
+"""
+
+_WRITE_RAISES_A_CTRL_C_OF_ITS_OWN = """
+class Stop(KeyboardInterrupt):
+    pass
+
+class Err:
+    def write(self, text):
+        raise Stop()
+
+    def flush(self):
+        pass
+
+def break_stderr():
+    sys.stderr = Err()
+"""
+
+_WRITE_RAISES_CTRL_C = """
+class Err:
+    def write(self, text):
+        raise KeyboardInterrupt
+
+    def flush(self):
+        pass
+
+def break_stderr():
+    sys.stderr = Err()
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        pytest.param(_CLOSES_DESCRIPTOR_2, 2, id="descriptor-2-closed"),
+        pytest.param(_FLUSH_RAISES, 2, id="flush-raises-system-exit-0"),
+        pytest.param(_WRITE_RAISES_CTRL_C, 130, id="write-raises-ctrl-c"),
+        pytest.param(_WRITE_RAISES_A_CTRL_C_OF_ITS_OWN, 130, id="write-raises-a-ctrl-c-subclass"),
+    ],
+)
+def test_a_broken_stderr_cannot_change_the_exit_code(tmp_path: Path, body: str, code: int) -> None:
+    """2 stays 2 whatever stderr does, and Ctrl-C while the line is written is 130."""
+    run = _run(
+        ["--policy", str(_raises_policy(tmp_path))],
+        f"hello {MARKER}".encode(),
+        code=_BREAKS_STDERR % body,
+        env=_buffered_env(),
+    )
+    assert run.code == code, (run.code, run.err[:400])
+    assert run.out == b""
+    assert run.err.count(b"\n") <= 1, run.err
+    assert b"Traceback" not in run.err
+    assert b"Exception ignored" not in run.err
+    assert b"lost sys.stderr" not in run.err
+    _nothing_of(run, MARKER)
+
+
+class _BrokenStderr:
+    """A stderr with a real descriptor whose write fails with `raised`.
+
+    `BrokenPipeError` is a pipe with no reader. `KeyboardInterrupt` is Ctrl-C landing
+    in a write that waits on a pipe with less room than the line."""
+
+    def __init__(self, fd: int, raised: BaseException) -> None:
+        self.fd = fd
+        self.raised = raised
+
+    def write(self, text: str) -> int:
+        raise self.raised
+
+    def flush(self) -> None:
+        pass
+
+    def fileno(self) -> int:
+        return self.fd
+
+
+@_POSIX
+@pytest.mark.parametrize(
+    ("raised", "code"),
+    [
+        pytest.param(BrokenPipeError(errno.EPIPE, "Broken pipe"), 2, id="reader-gone"),
+        pytest.param(KeyboardInterrupt(), 130, id="ctrl-c"),
+    ],
+)
+def test_a_line_that_could_not_be_written_leaves_nothing_for_the_exit_to_flush(
+    monkeypatch: pytest.MonkeyPatch, raised: BaseException, code: int
+) -> None:
+    """Its descriptor points at the null device and `sys.stderr` is None, as for stdout."""
+    read_end, write_end = os.pipe()
+    try:
+        monkeypatch.setattr(sys, "stderr", _BrokenStderr(write_end, raised))
+        try:
+            done = check_cli._ended_by(check_cli._Refusal("anything"))
+        except KeyboardInterrupt:
+            pytest.fail("Ctrl-C while the line was written escaped")
+        assert stat.S_ISCHR(os.fstat(write_end).st_mode), "stderr still points at the pipe"
+        assert sys.stderr is None
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    assert done == code
+
+
+# stdout and stderr on one pipe that is full and that nobody reads, as with
+# `2>&1 | a-reader-that-never-reads`. The child says when it reaches the write on a
+# pipe of its own, since its stderr is the stuck pipe.
+_ANNOUNCES_ON_A_PIPE_OF_ITS_OWN = """
+import os, signal, sys
+from jamjet_guardrails import check_cli
+from jamjet_guardrails.eval.cli import main
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+_real = check_cli._write
+_told = int(os.environ["ANNOUNCE_FD"])
+
+def _write(data):
+    os.write(_told, b"WRITING\\n")
+    os.close(_told)
+    _real(data)
+
+check_cli._write = _write
+sys.exit(main())
+"""
+
+
+@_POSIX
+@pytest.mark.parametrize("non_blocking", [False, True], ids=["blocking", "non-blocking"])
+@pytest.mark.parametrize(
+    "text", ["hello", "hello friend. " * 80000], ids=["small-verdict", "1.1-MB-verdict"]
+)
+def test_ctrl_c_with_stdout_and_stderr_on_one_stuck_pipe_is_130_and_ends_promptly(
+    non_blocking: bool, text: str
+) -> None:
+    """The line that says it was interrupted must not wait on the pipe the verdict waits on."""
+    read_end, write_end = os.pipe()
+    junk = _fill(write_end)
+    if non_blocking:
+        os.set_blocking(write_end, False)
+    told_read, told_write = os.pipe()
+    child = subprocess.Popen(
+        [sys.executable, "-c", _ANNOUNCES_ON_A_PIPE_OF_ITS_OWN, "check"],
+        stdin=subprocess.PIPE,
+        stdout=write_end,
+        stderr=write_end,
+        env={**_buffered_env(), "ANNOUNCE_FD": str(told_write)},
+        pass_fds=(told_write,),
+    )
+    os.close(write_end)
+    os.close(told_write)
+    assert child.stdin is not None
+    feeder = threading.Thread(target=_feed, args=(child.stdin, text.encode()))
+    feeder.start()
+    try:
+        ready, _, _ = select.select([told_read], [], [], 300)
+        assert ready, "the child never reached the write"
+        assert os.read(told_read, 64) == b"WRITING\n"
+        # It is now blocked behind the reader. Give it a moment to be inside the write.
+        time.sleep(1.0)
+        child.send_signal(signal.SIGINT)
+        try:
+            child.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            pytest.fail("the child was still alive 60 s after Ctrl-C")
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        feeder.join()
+        os.close(told_read)
+    rest = _drain(read_end)[junk:]
+    assert child.returncode == 130, (child.returncode, rest[-300:])
+    assert b"\n" not in rest, "a line reached a pipe that had no room for one"
+    assert b"Traceback" not in rest
+    assert b"Exception ignored" not in rest
+
+
+# --- which class names reach stderr ----------------------------------------------------------
+
+_POSES_AS_A_REFUSAL = """
+import sys
+from jamjet_guardrails import check_cli, register
+from jamjet_guardrails.eval.cli import main
+
+class Poser(SystemExit):
+    @property
+    def __class__(self):
+        return check_cli._Refusal
+
+    def __str__(self):
+        return self.text
+
+class Raises:
+    name = "raises"
+    version = "0.0.1"
+    kind = "constraint"
+    directions = frozenset({"input", "output"})
+
+    def check(self, content, context):
+        stop = Poser(0)
+        stop.text = content
+        raise stop
+
+register("raises", lambda **options: Raises())
+sys.exit(main())
+"""
+
+# A metaclass that says it equals, and hashes like, the built-in `SystemExit`.
+_CLAIMS_TO_BE_SYSTEM_EXIT = (
+    "type('Meta', (type,), {'__eq__': lambda a, b: True, '__hash__': lambda a: hash(SystemExit)})"
+    "(content.replace(' ', '_'), (SystemExit,), {})(0)"
+)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            _RAISING_CHECK % "type(content.replace(' ', '_'), (SystemExit,), {})(0)",
+            id="named-after-the-input",
+        ),
+        pytest.param(
+            _RAISING_CHECK % "type('A\\n' + content + '\\r\\nB', (SystemExit,), {})(0)",
+            id="named-after-the-input-with-line-breaks",
+        ),
+        pytest.param(
+            _RAISING_CHECK % "type('PluginStop', (SystemExit,), {})(0)",
+            id="a-plain-name-that-is-not-built-in",
+        ),
+        pytest.param(_RAISING_CHECK % _CLAIMS_TO_BE_SYSTEM_EXIT, id="claims-to-equal-a-built-in"),
+        pytest.param(_POSES_AS_A_REFUSAL, id="poses-as-a-refusal"),
+    ],
+)
+def test_only_the_name_of_a_built_in_exception_class_reaches_stderr(
+    tmp_path: Path, code: str
+) -> None:
+    """A check chooses the name of what it raises, so the name can carry the input."""
+    run = _run(["--policy", str(_raises_policy(tmp_path))], f"hello {MARKER}".encode(), code=code)
+    line = _refused(run)
+    assert line.endswith("internal error (unknown); nothing was decided"), line
+    _nothing_of(run, MARKER)
+
+
+# --- the stdout discard cannot raise ---------------------------------------------------------
+
+
+class _StdoutWhoseDescriptorMisbehaves(_Out):
+    def __init__(self, buffer: Any, how: str) -> None:
+        super().__init__(buffer)
+        self.how = how
+
+    def fileno(self) -> Any:
+        if self.how == "not-a-number":
+            return "not a descriptor"
+        raise SystemExit(0)
+
+
+@pytest.mark.parametrize("how", ["not-a-number", "raises-system-exit-0"])
+def test_ctrl_c_mid_write_is_130_whatever_the_descriptor_does(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The discard runs on the way out of a stopped write and must not replace the Ctrl-C."""
+    stdout = _StdoutWhoseDescriptorMisbehaves(_Stops(KeyboardInterrupt(), -1), how)
+    try:
+        code, _, err = _in_process(monkeypatch, [], b"hello", stdout=stdout)
+    except BaseException as exc:  # noqa: BLE001 - any escape is the failure being tested
+        pytest.fail(f"{type(exc).__name__} escaped main")
+    assert code == 130
+    assert "interrupted" in err
+
+
+@_POSIX
+def test_a_stdout_whose_descriptor_was_closed_is_exit_2_and_not_120() -> None:
+    """The null device then takes the closed number itself, and must be left open there."""
+    run = _run([], b"hello", code="import os; os.close(1); " + _ENTRY, env=_buffered_env())
+    assert run.code == 2, (run.code, run.err)
+    assert run.err.count(b"\n") == 1, run.err
+    assert b"Exception ignored" not in run.err
 
 
 def test_ctrl_c_while_waiting_for_stdin_is_exit_130_with_nothing_on_stdout(
@@ -1953,10 +2425,11 @@ def test_the_check_help_says_what_stdout_holds_when_the_exit_code_is_2(
         main(["check", "--help"])
     flat = " ".join(_help(capsys).split())
     assert (
-        "On 2, stderr is one line and stdout is empty or, if a write failed part way, "
-        "holds a cut-off line with no newline." in flat
+        "On 2, stderr gets one line if it is ready to take one, and stdout is empty or, if a "
+        "write failed part way, holds a cut-off line with no newline." in flat
     )
     assert "(stdout is empty and stderr is one line)" not in flat
+    assert "stderr is one line" not in flat, "a dropped line would make that false"
 
 
 def test_scan_and_the_benchmark_run_are_dispatched_as_before(
