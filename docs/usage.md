@@ -1,12 +1,11 @@
 # Using jamjet-guardrails
 
 From `pip install jamjet-guardrails` to each task a `Guard` does, in the order
-you are likely to need them. Each section has the smallest code that works,
+you are likely to need them. Most sections have the smallest code that works,
 what it prints, a script in [examples/](../examples/README.md) and where the
-detail is, with two exceptions: the client proxy has scripts and no code,
-because its code needs an SDK, and what to do when a `Guard` raises has no
-script. "Where a Guard runs" in [docs/checks.md](checks.md) covers every entry
-point. Every Python block on this page is executed in CI and its output
+detail is. The client proxy has scripts and no code here, because its code
+needs an SDK. "Where a Guard runs" in [docs/checks.md](checks.md) covers every
+entry point. Every Python block on this page is executed in CI and its output
 is compared with the block after it.
 
 ## One call
@@ -319,10 +318,10 @@ Script: [run_the_check_command.py](../examples/run_the_check_command.py).
 ## When a `Guard` raises
 
 `Blocked` is a deny, and its message names the checks that denied without
-quoting the text. Anything else a `Guard` raises is not an allow either:
-`TypeError` for text that is not a `str`, `GuardrailUnavailableError` for a
-policy that cannot be built or a redaction a proxy cannot apply, or a sink's own
-error. Treat any exception from a `Guard` as a deny.
+quoting the text. Anything else a `Guard` raises is not an allow either, for
+example `TypeError` for text that is not a `str`, `GuardrailUnavailableError`
+for a policy that cannot be built or a redaction a proxy cannot apply, or a
+sink's own error. Treat any exception from a `Guard` as a deny.
 
 ```python
 from jamjet_guardrails import Blocked, Guard
@@ -359,7 +358,6 @@ Detail: "How it fails" in the [README](../README.md).
 - Both recipes run their own three-check policy, not `default`.
 - Treat any exception from a `Guard` as a deny.
 
-Each comes from "What it does not catch" in the [README](../README.md), "Where
-a Guard runs" in [docs/checks.md](checks.md) or the 0.6.0 entry in
-[CHANGELOG.md](../CHANGELOG.md), whose "Know this before you rely on 0.6.0"
-says more.
+The [README](../README.md), "Where a Guard runs" in [docs/checks.md](checks.md)
+and "Know this before you rely on 0.6.0" in [CHANGELOG.md](../CHANGELOG.md) say
+more.
