@@ -8,7 +8,7 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-11-30
 
 0.6.0 adds `Guard`: one object, built from a policy, that checks text going in
 to a model and coming out, conversations, tool calls and SDK clients included.
