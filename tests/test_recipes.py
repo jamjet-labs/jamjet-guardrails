@@ -411,7 +411,7 @@ def _call(item_type: str, **fields: Any) -> list[dict[str, Any]]:
 # The single source for what the Agents input guardrail must read: every shape
 # the input guardrail at ffb2616 tripped on in the review's probes, and every
 # place a media URL, id or name can sit, given the text to hide there. Each row
-# trips with a key, an email address and a zero-width run in it.
+# trips with a key, an email address, a zero-width run and a tag smuggle in it.
 TRIPS: dict[str, Callable[[str], list[Any]]] = {
     "input_image.image_url": lambda h: _user({"type": "input_image", "image_url": _url(h)}),
     "input_image.image_url is data: with no base64 marker": lambda h: _user(
@@ -422,6 +422,15 @@ TRIPS: dict[str, Callable[[str], list[Any]]] = {
     ),
     "input_image.image_url is base64 data: with a space": lambda h: _user(
         {"type": "input_image", "image_url": f"data:image/png;base64,iVBOR {h}"}
+    ),
+    "input_image.image_url is a base64 data: URL with text in its media type": lambda h: _user(
+        {"type": "input_image", "image_url": f"data:{h};base64,{BLOB}"}
+    ),
+    "input_image.image_url is a base64 data: URL with text in a parameter": lambda h: _user(
+        {"type": "input_image", "image_url": f"data:image/png;{h};base64,{BLOB}"}
+    ),
+    "input_image.image_url is a base64 data: URL with text in a parameter value": lambda h: _user(
+        {"type": "input_image", "image_url": f"data:image/png;name={h};base64,AAAA"}
     ),
     "input_image.file_id": lambda h: _user({"type": "input_image", "file_id": f"file-{h}"}),
     "input_image.url": lambda h: _user({"type": "input_image", "url": _url(h)}),
@@ -544,7 +553,12 @@ TRIPS: dict[str, Callable[[str], list[Any]]] = {
     "OrderedDict item": _ordered_dict_item,
     "pydantic item": _pydantic_item,
 }
-HIDDEN = {"key": OPENAI_KEY, "email": EMAIL, "zero-width": "hello" + "\u200b" * 4 + "world"}
+HIDDEN = {
+    "key": OPENAI_KEY,
+    "email": EMAIL,
+    "zero-width": "hello" + "\u200b" * 4 + "world",
+    "tag-smuggle": SMUGGLED,
+}
 
 # One unbroken base64 token, real-shaped, with a run in it that `secrets` reads
 # as an AWS key: read as text, it would trip by chance.
@@ -633,6 +647,79 @@ def test_agents_the_payload_tokens_would_trip_if_they_were_read(
     assert recipe.GUARD.check(URL_SAFE_BLOB).decision != "allow"
 
 
+# Every place `check_messages` leaves a string unread, each given the string to
+# put there. The text in a payload's prefix has to be read at all of them.
+SKIPPED: dict[str, Callable[[str], list[Any]]] = {
+    "input_image.image_url": lambda v: _user({"type": "input_image", "image_url": v}),
+    "input_file.file_id": lambda v: _user({"type": "input_file", "file_id": v}),
+    "input_file.file_url": lambda v: _user({"type": "input_file", "file_url": v}),
+    "input_file.file_data": lambda v: _user({"type": "input_file", "file_data": v}),
+    "input_audio.input_audio.data": lambda v: _user(
+        {"type": "input_audio", "input_audio": {"data": v, "format": "wav"}}
+    ),
+    "image_url.url": lambda v: _user({"type": "image_url", "image_url": {"url": v}}),
+    "video_url.url": lambda v: _user({"type": "video_url", "video_url": {"url": v}}),
+    "file.file.file_id": lambda v: _user({"type": "file", "file": {"file_id": v}}),
+    "file.file.file_data": lambda v: _user({"type": "file", "file": {"file_data": v}}),
+    "image.source.url": lambda v: _user({"type": "image", "source": {"type": "url", "url": v}}),
+    "image.source.data": lambda v: _user(
+        {"type": "image", "source": {"type": "base64", "data": v}}
+    ),
+    "thinking.signature": lambda v: [
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "x", "signature": v}]}
+    ],
+    "redacted_thinking.data": lambda v: [
+        {"role": "assistant", "content": [{"type": "redacted_thinking", "data": v}]}
+    ],
+    "reasoning.encrypted_content": lambda v: [
+        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": v},
+        {"role": "user", "content": "hi"},
+    ],
+    "function_call_output[].image_url": lambda v: _in_tool_output(
+        {"type": "input_image", "image_url": v}
+    ),
+    "code_interpreter_call.outputs[].url": lambda v: _call(
+        "code_interpreter_call",
+        id="ci_1",
+        code="x",
+        container_id="c",
+        status="completed",
+        outputs=[{"type": "image", "url": v}],
+    ),
+}
+
+# The text a base64 data URL carries before its token, in the three slots the
+# URL grammar gives it: the media type, a parameter, a parameter's value.
+DATA_URL_PREFIXES: dict[str, Callable[[str], str]] = {
+    "media type": lambda h: f"data:{h};base64,{BLOB}",
+    "parameter": lambda h: f"data:image/png;{h};base64,{BLOB}",
+    "parameter value": lambda h: f"data:image/png;name={h};base64,AAAA",
+}
+
+
+@pytest.mark.parametrize("slot", sorted(DATA_URL_PREFIXES))
+@pytest.mark.parametrize("hidden", sorted(HIDDEN))
+@pytest.mark.parametrize("position", sorted(SKIPPED))
+def test_agents_the_text_before_a_data_url_token_is_read_at_every_skipped_position(
+    agents: ModuleType, recipe: ModuleType, position: str, hidden: str, slot: str
+) -> None:
+    """Only the token after `;base64,` is blanked. A credential, an email
+    address or hidden characters before it go to the provider as text, so they
+    trip the guardrail wherever `check_messages` itself reads nothing."""
+    items = SKIPPED[position](DATA_URL_PREFIXES[slot](HIDDEN[hidden]))
+    assert _input_guardrail_output(agents, recipe, items).tripwire_triggered is True
+
+
+@pytest.mark.parametrize("position", sorted(SKIPPED))
+def test_agents_a_data_url_with_a_plain_prefix_still_passes_at_every_skipped_position(
+    agents: ModuleType, recipe: ModuleType, position: str
+) -> None:
+    """The other half: reading the prefix does not cost the blanking. The token
+    would trip if it were read, and the plain prefix does not."""
+    items = SKIPPED[position](f"data:image/png;base64,{BLOB}")
+    assert _input_guardrail_output(agents, recipe, items).tripwire_triggered is False
+
+
 def _payload_rules_in_code() -> set[str]:
     """The blanking rules, read out of the recipe file without importing it."""
     tree = ast.parse((RECIPES / "openai_agents_guardrail.py").read_text(encoding="utf-8"))
@@ -668,8 +755,84 @@ def test_agents_every_blanking_rule_has_a_payload_row(
     for key in recipe.PAYLOAD_KEYS:
         assert recipe.blanked({key: BLOB, "other": BLOB}) == {key: "", "other": BLOB}
     original = {"x": [f"data:image/png;base64,{BLOB}", "kept"]}
-    assert recipe.blanked(original) == {"x": ["", "kept"]}
+    assert recipe.blanked(original) == {"x": ["data:image/png;base64,", "kept"]}
     assert original == {"x": [f"data:image/png;base64,{BLOB}", "kept"]}
+    # Only the token goes. Everything before it, a leading space included, stays.
+    assert recipe.blanked(f" \nDATA:{EMAIL};base64,{BLOB}") == f" \nDATA:{EMAIL};base64,"
+
+
+def _payload_keys_in_code() -> tuple[str, ...]:
+    """`PAYLOAD_KEYS` in the order the recipe writes it, read without importing it."""
+    tree = ast.parse((RECIPES / "openai_agents_guardrail.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "PAYLOAD_KEYS"
+        ):
+            return _literal_strings(node.value)
+    raise AssertionError("PAYLOAD_KEYS is gone from the agents recipe")
+
+
+# What the page says passes under a payload key, and one position for each key.
+BARE = {
+    "AWS access key": "AKIAIOSFODNN7EXAMPLE",
+    "GitHub token": "ghp_EXAMPLEONLYnotarealtoken0123456789abcd",
+    "card number": "4111111111111111",
+    "single word": "hello",
+    "digit run": "1234567890",
+}
+BARE_CREDENTIALS = ("AWS access key", "GitHub token", "card number")
+KEYED = {
+    "file_data": "input_file.file_data",
+    "data": "input_audio.input_audio.data",
+    "encrypted_content": "reasoning.encrypted_content",
+    "signature": "thinking.signature",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BARE))
+@pytest.mark.parametrize("key", sorted(KEYED))
+def test_agents_one_bare_token_under_a_payload_key_passes_unread(
+    agents: ModuleType, recipe: ModuleType, key: str, name: str
+) -> None:
+    """Published gap: a value that is one unbroken run of base64 characters is
+    not read, so a bare credential or card number passes under these keys. The
+    same value with a space and a word after it is read, and trips."""
+    value = BARE[name]
+    build = SKIPPED[KEYED[key]]
+    assert _input_guardrail_output(agents, recipe, build(value)).tripwire_triggered is False
+    if name in BARE_CREDENTIALS:
+        # Read as text the library redacts it, so the pass is the blanking's doing.
+        assert recipe.GUARD.check(value).decision == "redact"
+        assert (
+            _input_guardrail_output(agents, recipe, build(f"{value} word")).tripwire_triggered
+            is True
+        )
+
+
+def test_agents_the_payload_key_rows_cover_every_payload_key(recipe: ModuleType) -> None:
+    assert set(KEYED) == set(recipe.PAYLOAD_KEYS)
+
+
+def _bare_token_sentence() -> str:
+    """The sentence the page and the changelog both carry, built from the code's keys."""
+    keys = [f"`{key}`" for key in _payload_keys_in_code()]
+    listed = f"{', '.join(keys[:-1])} or {keys[-1]}"
+    return (
+        f"A value under {listed} that is one unbroken run of base64 characters is not "
+        "read, so a bare credential, a card number or any single word or digit run "
+        "placed there passes."
+    )
+
+
+@pytest.mark.parametrize("document", ["docs/recipes/openai-agents-sdk.md", "CHANGELOG.md"])
+def test_the_page_and_the_changelog_say_what_passes_under_a_payload_key(document: str) -> None:
+    """The sentence is built from the code's `PAYLOAD_KEYS`, so a key added or
+    removed there makes both documents stale. The behaviour it states is held by
+    `test_agents_one_bare_token_under_a_payload_key_passes_unread`."""
+    text = " ".join((ROOT / document).read_text(encoding="utf-8").split())
+    assert _bare_token_sentence() in text
 
 
 def _old_input_trips(items: list[Any]) -> bool:

@@ -173,13 +173,16 @@ a number that changes quietly is a number nobody can rely on.
   one call per hook, except a LiteLLM reply, which takes one call per distinct
   text, and the Agents input guardrail, which also reads each input item whole
   as the old recipe did. They run the same three checks as before, in every
-  slot, and every earlier recipe test still passes. In that whole-item reading,
-  base64 `data:` URLs and single base64 tokens under `file_data`, `data`,
-  `encrypted_content` and `signature` are left blank; the page lists them. A redacted tool call in the Agents recipe is still
-  refused without halting the run, and a redacted argument of an earlier tool
-  call in a LiteLLM request is still written back. A new CI job runs the LiteLLM
-  recipe against the newest release, and is allowed to fail, so a break upstream
-  shows up before the pin is raised.
+  slot, and every earlier recipe test still passes. In that whole-item reading
+  the base64 token of a `data:` URL is left blank, and the text before it is
+  read. A value under `file_data`, `data`, `encrypted_content` or `signature`
+  that is one unbroken run of base64 characters is not read, so a bare
+  credential, a card number or any single word or digit run placed there
+  passes. The page lists what is not read. A redacted tool call in the Agents
+  recipe is still refused without halting the run, and a redacted argument of
+  an earlier tool call in a LiteLLM request is still written back. A new CI job
+  runs the LiteLLM recipe against the newest release, and is allowed to fail,
+  so a break upstream shows up before the pin is raised.
 
 ### Fixed
 

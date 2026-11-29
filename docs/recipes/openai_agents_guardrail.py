@@ -94,23 +94,28 @@ def _refused_redaction(result: GuardResult) -> bool:
     )
 
 
-# Encoded payloads, which the whole-item reading below leaves blank: a base64
-# `data:` URL anywhere, and one base64 token under one of these keys.
+# Encoded payloads, which the whole-item reading below leaves blank: the base64
+# token of a `data:` URL anywhere, and one base64 token under one of these keys.
 PAYLOAD_KEYS = ("file_data", "data", "encrypted_content", "signature")
 _TOKEN = "[A-Za-z0-9+/_-]+=*"
 _BASE64 = re.compile(_TOKEN)
-_DATA_URL = re.compile(f"[dD][aA][tT][aA]:[^,]*;base64,{_TOKEN}")
+# The group is what stays: the scheme, media type and parameters are text.
+_DATA_URL = re.compile(rf"(\s*[dD][aA][tT][aA]:[^,]*;base64,){_TOKEN}")
 
 
 def blanked(value: Any, key: object = None) -> Any:
-    """A copy of JSON-ready `value` with every encoded payload replaced by "".
+    """A copy of JSON-ready `value` with every encoded payload's token removed.
 
     Nothing in one unbroken token is readable, and a key-shaped run inside a
     provider's encrypted blob would trip an ordinary conversation by chance.
+    What comes before a `data:` URL's token goes to the provider as text, so it
+    stays and is read.
     """
     if isinstance(value, str):
-        token = key in PAYLOAD_KEYS and _BASE64.fullmatch(value)
-        return "" if token or _DATA_URL.fullmatch(value.lstrip()) else value
+        if key in PAYLOAD_KEYS and _BASE64.fullmatch(value):
+            return ""
+        data_url = _DATA_URL.fullmatch(value)
+        return data_url.group(1) if data_url else value
     if isinstance(value, dict):
         return {name: blanked(item, name) for name, item in value.items()}
     if isinstance(value, list):

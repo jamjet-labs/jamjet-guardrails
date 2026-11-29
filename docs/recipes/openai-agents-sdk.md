@@ -135,23 +135,28 @@ def _refused_redaction(result: GuardResult) -> bool:
     )
 
 
-# Encoded payloads, which the whole-item reading below leaves blank: a base64
-# `data:` URL anywhere, and one base64 token under one of these keys.
+# Encoded payloads, which the whole-item reading below leaves blank: the base64
+# token of a `data:` URL anywhere, and one base64 token under one of these keys.
 PAYLOAD_KEYS = ("file_data", "data", "encrypted_content", "signature")
 _TOKEN = "[A-Za-z0-9+/_-]+=*"
 _BASE64 = re.compile(_TOKEN)
-_DATA_URL = re.compile(f"[dD][aA][tT][aA]:[^,]*;base64,{_TOKEN}")
+# The group is what stays: the scheme, media type and parameters are text.
+_DATA_URL = re.compile(rf"(\s*[dD][aA][tT][aA]:[^,]*;base64,){_TOKEN}")
 
 
 def blanked(value: Any, key: object = None) -> Any:
-    """A copy of JSON-ready `value` with every encoded payload replaced by "".
+    """A copy of JSON-ready `value` with every encoded payload's token removed.
 
     Nothing in one unbroken token is readable, and a key-shaped run inside a
     provider's encrypted blob would trip an ordinary conversation by chance.
+    What comes before a `data:` URL's token goes to the provider as text, so it
+    stays and is read.
     """
     if isinstance(value, str):
-        token = key in PAYLOAD_KEYS and _BASE64.fullmatch(value)
-        return "" if token or _DATA_URL.fullmatch(value.lstrip()) else value
+        if key in PAYLOAD_KEYS and _BASE64.fullmatch(value):
+            return ""
+        data_url = _DATA_URL.fullmatch(value)
+        return data_url.group(1) if data_url else value
     if isinstance(value, dict):
         return {name: blanked(item, name) for name, item in value.items()}
     if isinstance(value, list):
@@ -370,25 +375,38 @@ can look like a key by chance and trip an ordinary replayed conversation. The
 library leaves the same values unread for the same reason.
 This is the complete list of what is not read:
 
-- `data:` URLs: any string that is a base64 data URL, wherever it sits: the scheme
-  in any letter case after leading whitespace, a `;base64,` marker, then one
-  base64 token
+- `data:` URLs: the base64 token of any string that is a base64 data URL,
+  wherever it sits: the scheme in any letter case after leading whitespace, a
+  media type and parameters, a `;base64,` marker, then one base64 token. Only the
+  token is blanked. The scheme, media type and parameters before it are read.
 - `file_data`: one base64 or url-safe base64 token under this key
 - `data`: the same, under this key, as in `input_audio.data` or a
   `redacted_thinking` block
 - `encrypted_content`: the same, under this key, as in a `reasoning` item
 - `signature`: the same, under this key, as in a `thinking` block
 
-Nothing inside them is checked: text in an image, the contents of a document
-and a transcript in audio all pass. Anything else under those keys is read:
-free text, a token with a space in it, and a `data:` URL that carries plain
-text. Where `check_messages` reads a string itself, as in a part type it does
-not know, it reads a payload there too. The recipe before `Guard` read these
-payloads as text, which caught only what happened to survive the encoding.
+Nothing inside a blanked token is checked: text in an image, the contents of a
+document and a transcript in audio all pass. Anything else is read: free text,
+a token with a space in it, a `data:` URL that carries plain text, and the text
+before a data URL's token, so a credential, an email address or hidden
+characters in its media type or a parameter trips the guardrail. Where
+`check_messages` reads a string itself, as in a part type it does not know, it
+reads a payload there too. The recipe before `Guard` read these payloads as
+text, which caught only what happened to survive the encoding.
 `test_agents_input_guardrail_leaves_declared_payloads_unread` recomputes the
 list with a token that would trip if it were read, and
 `test_the_agents_page_lists_exactly_the_blanking_rules_in_the_code` holds this
 list to the code's `PAYLOAD_KEYS` and `_DATA_URL`.
+
+A value under `file_data`, `data`, `encrypted_content` or `signature` that is
+one unbroken run of base64 characters is not read, so a bare credential, a card
+number or any single word or digit run placed there passes. The base64
+characters are letters, digits, `+`, `/`, `-` and `_`, with `=` at the end. The
+library redacts a credential or a card number it reads as text, and the same
+value with a space and a word after it is read here and trips.
+`test_agents_one_bare_token_under_a_payload_key_passes_unread` holds both, and
+`test_the_page_and_the_changelog_say_what_passes_under_a_payload_key` holds
+this paragraph's first sentence to the code's `PAYLOAD_KEYS`.
 
 **Input guardrails run beside the model by default.** The SDK's default for
 `input_guardrail` is `run_in_parallel=True`, which starts the model call while
