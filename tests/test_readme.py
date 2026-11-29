@@ -1637,10 +1637,9 @@ def _strict_sentence() -> str:
 
     default, strict = load_policy("default"), load_policy("strict")
     assert set(default.input) == set(strict.input), "the two policies name different input lists"
-    inputs = tuple(
-        name for name in ("user", "retrieved", "model", "tool", "system") if name in default.input
-    )
-    pairs = [(f"input.{name}", default.input[name], strict.input[name]) for name in inputs]
+    # In the order the policy declares them: user, retrieved, model, tool, system.
+    inputs: tuple[str, ...] = tuple(default.input)
+    pairs = [(f"input.{name}", base, strict.input[name]) for name, base in default.input.items()]
     pairs += [
         ("output", default.output, strict.output),
         ("tool_call", default.tool_call, strict.tool_call),
@@ -1659,9 +1658,9 @@ def _strict_sentence() -> str:
         groups.setdefault(frozenset(slots), []).append(check)
     ordered = sorted(groups.items(), key=lambda group: (-len(group[0]), sorted(group[1])))
     parts = []
-    for slots, checks in ordered:
+    for lists, checks in ordered:
         named = " and ".join(f"`{check}`" for check in sorted(checks))
-        parts.append(f"{named} to {_list_phrase(slots, inputs)}")
+        parts.append(f"{named} to {_list_phrase(lists, inputs)}")
     joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + ", and " + parts[-1]
     return f'`Guard("strict")` runs every check `default` runs, and adds {joined}.'
 
