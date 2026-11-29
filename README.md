@@ -123,7 +123,7 @@ that gets one more decision wrong than the committed baseline.
   [OpenAI Agents SDK](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/openai-agents-sdk.md) and [LiteLLM proxy](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/recipes/litellm.md).
 - [Find instructions hidden in the files a coding agent reads](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/scanning.md)
 - [Coming from llm-guard: every scanner mapped](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/docs/migrating-from-llm-guard.md)
-- [examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/) has four short scripts CI runs.
+- [examples/](https://github.com/jamjet-labs/jamjet-guardrails/tree/main/examples/) has twelve short scripts CI runs.
 - [What this is and what it measures](https://jamjet.dev/guardrails/)
 
 The package installs a command, and `jamjet-guardrails --help` lists two:

@@ -1326,7 +1326,7 @@ def test_the_recipes_run_their_own_three_checks_and_not_the_default() -> None:
     assert "so as written neither runs `injection-phrases`" in page
 
 
-_COUNT_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 8: "eight", 9: "nine"}
+_COUNT_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 8: "eight", 9: "nine", 12: "twelve"}
 
 
 def test_the_counts_the_moved_paragraphs_state_are_the_counts_in_the_repository() -> None:

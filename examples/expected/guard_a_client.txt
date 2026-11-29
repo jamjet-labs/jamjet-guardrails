@@ -1,0 +1,4 @@
+sent: Book a table for two.
+reply: Booked. The receipt went to [REDACTED:EMAIL]
+not sent: denied by injection-phrases (INSTRUCTION_OVERRIDE)
+refused: batches is not guarded: a batch sends prompts and returns model text outside the create calls this proxy checks; use the unwrapped client for batches
