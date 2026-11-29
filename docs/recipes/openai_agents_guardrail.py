@@ -10,7 +10,8 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from agents import (
@@ -34,7 +35,7 @@ from agents import (
 from agents.mcp import MCPServer
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from jamjet_guardrails import Blocked, Guard, GuardResult, Origin
+from jamjet_guardrails import Blocked, Guard, GuardResult
 
 CHECKS = ["injection-structural", "pii", "secrets"]
 
@@ -58,7 +59,7 @@ def _plain(value: Any) -> Any:
         return _plain(value.model_dump(mode="json"))
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return _plain(dataclasses.asdict(value))
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_plain(item) for item in value]
@@ -93,39 +94,28 @@ def _refused_redaction(result: GuardResult) -> bool:
     )
 
 
-# Keys whose string locates or names media rather than carrying it. The guard
-# leaves media parts unread, so the recipe checks these itself.
-LOCATORS = ("image_url", "file_url", "file_id", "filename")
+# Encoded payloads, which the whole-item reading below leaves blank: a base64
+# `data:` URL anywhere, and one base64 token under one of these keys.
+PAYLOAD_KEYS = ("file_data", "data", "encrypted_content", "signature")
+_TOKEN = "[A-Za-z0-9+/_-]+=*"
+_BASE64 = re.compile(_TOKEN)
+_DATA_URL = re.compile(f"[dD][aA][tT][aA]:[^,]*;base64,{_TOKEN}")
 
 
-def _locators(value: Any) -> list[str]:
-    """Every locator string in an input item, whatever its part types are called.
+def blanked(value: Any, key: object = None) -> Any:
+    """A copy of JSON-ready `value` with every encoded payload replaced by "".
 
-    A `data:` URL is the media itself, not a locator, so it stays unread.
+    Nothing in one unbroken token is readable, and a key-shaped run inside a
+    provider's encrypted blob would trip an ordinary conversation by chance.
     """
-    if isinstance(value, (list, tuple)):
-        return [text for each in value for text in _locators(each)]
-    if not isinstance(value, dict):
-        return []
-    found: list[str] = []
-    for key, item in value.items():
-        if key == "image_url" and isinstance(item, dict):
-            item = item.get("url")
-        if key in LOCATORS and isinstance(item, str):
-            found += [] if item.startswith("data:") else [item]
-        else:
-            found += _locators(item)
-    return found
-
-
-def _origin(item: Any) -> Origin:
-    """The origin the guard gives an input item's text."""
-    role = item.get("role") if isinstance(item, dict) else "user"
-    if role is None:
-        kind = str(item.get("type", ""))
-        return "tool" if kind.endswith(("_output", "_result")) else "model"
-    by_role: dict[str, Origin] = {"assistant": "model", "tool": "tool", "function": "tool"}
-    return by_role.get(role, "user")
+    if isinstance(value, str):
+        token = key in PAYLOAD_KEYS and _BASE64.fullmatch(value)
+        return "" if token or _DATA_URL.fullmatch(value.lstrip()) else value
+    if isinstance(value, dict):
+        return {name: blanked(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [blanked(item) for item in value]
+    return value
 
 
 @input_guardrail(run_in_parallel=False)
@@ -142,8 +132,9 @@ async def jamjet_input(
         results = [await GUARD.acheck(input)]
     else:
         results = [await GUARD.acheck_messages(input)]
-        for item in input:
-            results += [await GUARD.acheck(text, origin=_origin(item)) for text in _locators(item)]
+        # Each item once more, whole, as one text: every field, whatever its key,
+        # type or nesting, read as the recipe read it before `Guard`.
+        results += [await GUARD.acheck(as_text(blanked(_plain(item)))) for item in input]
     return GuardrailFunctionOutput(
         output_info=[each["record"] for r in results for each in r.to_dict()["items"]],
         tripwire_triggered=any(result.decision != "allow" for result in results),

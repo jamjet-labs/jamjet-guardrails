@@ -376,89 +376,399 @@ def _in_tool_output(*parts: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-# Each string that locates or names media, given what to hide in it. The guard
-# never reads media parts, so the recipe reads these itself.
-MEDIA_LOCATORS: dict[str, Callable[[str], list[dict[str, Any]]]] = {
-    "input_image.image_url": lambda s: _user(
-        {"type": "input_image", "image_url": f"https://example.com/a.png?q={s}"}
-    ),
-    "input_image.file_id": lambda s: _user({"type": "input_image", "file_id": f"file-{s}"}),
-    "input_file.file_url": lambda s: _user(
-        {"type": "input_file", "file_url": f"https://example.com/{s}"}
-    ),
-    "input_file.file_id": lambda s: _user({"type": "input_file", "file_id": f"file-{s}"}),
-    "input_file.filename": lambda s: _user(
-        {"type": "input_file", "file_id": "file-1", "filename": s}
-    ),
-    "function_call_output[].image_url": lambda s: _in_tool_output(
-        {"type": "input_image", "image_url": f"https://example.com/{s}"}
-    ),
-    "image_url.url (chat shape)": lambda s: _user(
-        {"type": "image_url", "image_url": {"url": f"https://example.com/{s}"}}
-    ),
-    "unknown part type with image_url": lambda s: _user(
-        {"type": "x_media", "image_url": f"https://example.com/{s}"}
-    ),
-}
-# A credential, an address and a zero-width run: each must trip from a locator.
-HIDDEN = {"key": OPENAI_KEY, "email": EMAIL, "zero-width": "hello" + "\u200b" * 4 + "world"}
+def _pydantic_item(text: str) -> list[Any]:
+    BaseModel = _from("pydantic", "BaseModel")
 
-# Encoded media the library does not decode. Nothing inside is checked, and the
-# page lists each one; `test_the_agents_page_lists_every_unread_media_payload`
-# holds the list and this table together.
-_PAYLOAD = f"{SMUGGLED} {OPENAI_KEY} {EMAIL}"
-MEDIA_PAYLOADS: dict[str, list[dict[str, Any]]] = {
-    "input_image.image_url": _user(
-        {"type": "input_image", "image_url": f"data:image/png;base64,AAAA{_PAYLOAD}"}
+    class Item(BaseModel):  # type: ignore[misc,valid-type]
+        role: str
+        content: str
+
+    return [Item(role="user", content=text)]
+
+
+def _mapping_proxy_item(text: str) -> list[Any]:
+    from types import MappingProxyType
+
+    part = {"type": "input_image", "image_url": _url(text)}
+    return [MappingProxyType({"role": "user", "content": [part]})]
+
+
+def _ordered_dict_item(text: str) -> list[Any]:
+    from collections import OrderedDict
+
+    part = OrderedDict(type="input_image", image_url=_url(text))
+    return [OrderedDict(role="user", content=[part])]
+
+
+def _url(text: str) -> str:
+    return f"https://example.com/a.png?q={text}"
+
+
+def _call(item_type: str, **fields: Any) -> list[dict[str, Any]]:
+    return [{"type": item_type, **fields}]
+
+
+# The single source for what the Agents input guardrail must read: every shape
+# the input guardrail at ffb2616 tripped on in the review's probes, and every
+# place a media URL, id or name can sit, given the text to hide there. Each row
+# trips with a key, an email address and a zero-width run in it.
+TRIPS: dict[str, Callable[[str], list[Any]]] = {
+    "input_image.image_url": lambda h: _user({"type": "input_image", "image_url": _url(h)}),
+    "input_image.image_url is data: with no base64 marker": lambda h: _user(
+        {"type": "input_image", "image_url": f"data:{h}"}
     ),
-    "input_file.file_data": _user(
-        {"type": "input_file", "file_data": _PAYLOAD, "filename": "page.txt"}
+    "input_image.image_url is a data: URL carrying text": lambda h: _user(
+        {"type": "input_image", "image_url": f"data:text/plain,{h}"}
     ),
-    "input_audio.data": _user(
-        {"type": "input_audio", "input_audio": {"data": _PAYLOAD, "format": "wav"}}
+    "input_image.image_url is base64 data: with a space": lambda h: _user(
+        {"type": "input_image", "image_url": f"data:image/png;base64,iVBOR {h}"}
     ),
-    "reasoning.encrypted_content": [
-        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": _PAYLOAD},
+    "input_image.file_id": lambda h: _user({"type": "input_image", "file_id": f"file-{h}"}),
+    "input_image.url": lambda h: _user({"type": "input_image", "url": _url(h)}),
+    "input_image.src": lambda h: _user({"type": "input_image", "src": _url(h)}),
+    "input_image.detail": lambda h: _user(
+        {"type": "input_image", "image_url": _url("plain"), "detail": h}
+    ),
+    "input_file.file_url": lambda h: _user({"type": "input_file", "file_url": _url(h)}),
+    "input_file.file_id": lambda h: _user({"type": "input_file", "file_id": f"file-{h}"}),
+    "input_file.file_id is data:": lambda h: _user({"type": "input_file", "file_id": f"data:{h}"}),
+    "input_file.filename": lambda h: _user(
+        {"type": "input_file", "file_id": "file-1", "filename": h}
+    ),
+    "input_file.file_data holding text": lambda h: _user(
+        {"type": "input_file", "file_data": f"notes {h}", "filename": "a.txt"}
+    ),
+    "image_url.url (chat shape)": lambda h: _user(
+        {"type": "image_url", "image_url": {"url": _url(h)}}
+    ),
+    "image_url.url as a list": lambda h: _user(
+        {"type": "input_image", "image_url": {"url": [_url(h)]}}
+    ),
+    "image_url.url as a mapping": lambda h: _user(
+        {"type": "input_image", "image_url": {"url": {"n": _url(h)}}}
+    ),
+    "image_url as a list": lambda h: _user({"type": "input_image", "image_url": [_url(h)]}),
+    "file_url as a list": lambda h: _user({"type": "input_file", "file_url": [_url(h)]}),
+    "file_url as a mapping": lambda h: _user({"type": "input_file", "file_url": {"n": _url(h)}}),
+    "file_id as a list": lambda h: _user({"type": "input_file", "file_id": [f"file-{h}"]}),
+    "file_id as a mapping": lambda h: _user({"type": "input_file", "file_id": {"n": h}}),
+    "filename as a list": lambda h: _user({"type": "input_file", "file_id": "f", "filename": [h]}),
+    "filename as a mapping": lambda h: _user(
+        {"type": "input_file", "file_id": "f", "filename": {"n": h}}
+    ),
+    "file.file_id (chat file part)": lambda h: _user(
+        {"type": "file", "file": {"file_id": f"file-{h}", "filename": "a"}}
+    ),
+    "video_url.url": lambda h: _user({"type": "video_url", "video_url": {"url": _url(h)}}),
+    "input_video.video_url.url": lambda h: _user(
+        {"type": "input_video", "video_url": {"url": _url(h)}}
+    ),
+    "source.url (Anthropic image)": lambda h: _user(
+        {"type": "image", "source": {"type": "url", "url": _url(h)}}
+    ),
+    "unknown part type, image_url": lambda h: _user({"type": "x_media", "image_url": _url(h)}),
+    "unknown part type, url": lambda h: _user({"type": "x_media", "url": _url(h)}),
+    # `check_messages` reads a part type it does not know, payloads included.
+    "unknown part type, a base64 data: URL": lambda h: _user(
+        {"type": "x_media", "blob": f"data:image/png;base64,{BLOB}{h}"}
+    ),
+    "input_audio.data holding text": lambda h: _user(
+        {"type": "input_audio", "input_audio": {"data": f"transcript {h}", "format": "wav"}}
+    ),
+    "function_call_output[].image_url": lambda h: _in_tool_output(
+        {"type": "input_image", "image_url": _url(h)}
+    ),
+    "function_call_output[].text": lambda h: _in_tool_output({"type": "input_text", "text": h}),
+    "function_call_output.output": lambda h: [
+        {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": h},
+    ],
+    "computer_call_output screenshot image_url": lambda h: _call(
+        "computer_call_output",
+        call_id="c1",
+        output={"type": "computer_screenshot", "image_url": _url(h)},
+    ),
+    "code_interpreter_call.outputs[].url": lambda h: _call(
+        "code_interpreter_call",
+        id="ci_1",
+        code="x",
+        container_id="c",
+        status="completed",
+        outputs=[{"type": "image", "url": _url(h)}],
+    ),
+    "function_call.arguments": lambda h: _call(
+        "function_call", call_id="c1", name="f", arguments=json.dumps({"a": h})
+    ),
+    "function_call.name": lambda h: _call(
+        "function_call", call_id="c1", name=f"f {h}", arguments="{}"
+    ),
+    "mcp_call.output": lambda h: _call(
+        "mcp_call", id="m1", name="x", server_label="s", arguments="{}", output=h
+    ),
+    "web_search_call.action.query": lambda h: _call(
+        "web_search_call", id="ws_1", status="completed", action={"type": "search", "query": h}
+    ),
+    "reasoning.summary": lambda h: _call(
+        "reasoning", id="rs_1", summary=[{"type": "summary_text", "text": h}]
+    ),
+    "reasoning.encrypted_content holding text": lambda h: [
+        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": f"x {h}"},
         {"role": "user", "content": "hi"},
     ],
+    "thinking.signature holding text": lambda h: [
+        {
+            "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "x", "signature": f"s {h}"}],
+        }
+    ],
+    "redacted_thinking.data holding text": lambda h: [
+        {"role": "assistant", "content": [{"type": "redacted_thinking", "data": f"d {h}"}]}
+    ],
+    "assistant output_text": lambda h: [
+        {
+            "role": "assistant",
+            "type": "message",
+            "content": [{"type": "output_text", "text": h, "annotations": []}],
+        }
+    ],
+    "message name": lambda h: [{"role": "user", "content": "hi", "name": h}],
+    "text part, extra key": lambda h: [
+        {"role": "user", "content": [{"type": "input_text", "text": "hi", "extra": h}]}
+    ],
+    "system message": lambda h: [{"role": "system", "content": h}],
+    "developer message": lambda h: [{"role": "developer", "content": h}],
+    "role that is a list": lambda h: [
+        {"role": ["x"], "content": [{"type": "input_image", "image_url": _url(h)}]}
+    ],
+    "MappingProxyType item": _mapping_proxy_item,
+    "OrderedDict item": _ordered_dict_item,
+    "pydantic item": _pydantic_item,
+}
+HIDDEN = {"key": OPENAI_KEY, "email": EMAIL, "zero-width": "hello" + "\u200b" * 4 + "world"}
+
+# One unbroken base64 token, real-shaped, with a run in it that `secrets` reads
+# as an AWS key: read as text, it would trip by chance.
+BLOB = "iVBORw0KGgoAKIAZ7Q3XK2P4LMNB8RTYW+/9QUFBQQ=="
+URL_SAFE_BLOB = "iVBORw0KGgoAKIAZ7Q3XK2P4LMNB8RTYW-_9QUFBQQ"
+
+# The declared payloads, each with the blanking rule that covers it: "data:"
+# for a base64 data URL anywhere, or the key it sits under. Each passes.
+PAYLOADS: dict[str, tuple[str, list[Any]]] = {
+    "input_image.image_url, a base64 data: URL": (
+        "data:",
+        _user({"type": "input_image", "image_url": f"data:image/png;base64,{BLOB}"}),
+    ),
+    "a base64 DATA: URL after whitespace": (
+        "data:",
+        _user({"type": "input_image", "image_url": f" \nDATA:image/png;base64,{BLOB}"}),
+    ),
+    "image_url.url (chat shape), a base64 data: URL": (
+        "data:",
+        _user({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{BLOB}"}}),
+    ),
+    "input_file.file_url, a base64 data: URL": (
+        "data:",
+        _user({"type": "input_file", "file_url": f"data:application/pdf;base64,{BLOB}"}),
+    ),
+    "input_file.file_data": (
+        "file_data",
+        _user({"type": "input_file", "file_data": BLOB, "filename": "a.pdf"}),
+    ),
+    "input_file.file_data, url-safe": (
+        "file_data",
+        _user({"type": "input_file", "file_data": URL_SAFE_BLOB, "filename": "a.pdf"}),
+    ),
+    "input_audio.data": (
+        "data",
+        _user({"type": "input_audio", "input_audio": {"data": BLOB, "format": "wav"}}),
+    ),
+    "redacted_thinking.data": (
+        "data",
+        [{"role": "assistant", "content": [{"type": "redacted_thinking", "data": BLOB}]}],
+    ),
+    "reasoning.encrypted_content": (
+        "encrypted_content",
+        [
+            {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": BLOB},
+            {"role": "user", "content": "hi"},
+        ],
+    ),
+    "thinking.signature": (
+        "signature",
+        [
+            {
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "x", "signature": BLOB}],
+            }
+        ],
+    ),
 }
 
 
 @pytest.mark.parametrize("hidden", sorted(HIDDEN))
-@pytest.mark.parametrize("field", sorted(MEDIA_LOCATORS))
-def test_agents_input_guardrail_reads_media_locators(
-    agents: ModuleType, recipe: ModuleType, field: str, hidden: str
+@pytest.mark.parametrize("row", sorted(TRIPS))
+def test_agents_input_guardrail_reads_every_field_of_every_item(
+    agents: ModuleType, recipe: ModuleType, row: str, hidden: str
 ) -> None:
-    """A URL, a file id or a file name goes to the provider, and a URL to its
-    host, so what is hidden in one trips the input guardrail as text does. The
-    same field holding a plain locator does not."""
-    build = MEDIA_LOCATORS[field]
-    assert _input_guardrail_output(agents, recipe, build(HIDDEN[hidden])).tripwire_triggered
-    assert not _input_guardrail_output(agents, recipe, build("plain")).tripwire_triggered
+    """Whatever its key, type or nesting, a string in an input item is read."""
+    items = TRIPS[row](HIDDEN[hidden])
+    assert _input_guardrail_output(agents, recipe, items).tripwire_triggered is True
 
 
-@pytest.mark.parametrize("field", sorted(MEDIA_PAYLOADS))
-def test_agents_input_guardrail_does_not_read_media_payloads(
-    agents: ModuleType, recipe: ModuleType, field: str
+@pytest.mark.parametrize("row", sorted(PAYLOADS))
+def test_agents_input_guardrail_leaves_declared_payloads_unread(
+    agents: ModuleType, recipe: ModuleType, row: str
 ) -> None:
-    """Published gap: an encoded payload passes unread, smuggled text, a key
-    and an address included. A text field of the same part is read."""
-    items = MEDIA_PAYLOADS[field]
+    """Published gap: an encoded payload passes unread, even with a run in it
+    that a check would read as a credential."""
+    _, items = PAYLOADS[row]
     assert _input_guardrail_output(agents, recipe, items).tripwire_triggered is False
-    if field != "reasoning.encrypted_content":
-        part = items[0]["content"][1]
-        labelled = _user({**part, "detail": SMUGGLED})
-        assert _input_guardrail_output(agents, recipe, labelled).tripwire_triggered is True
 
 
-def test_the_agents_page_lists_every_unread_media_payload() -> None:
-    """The page's list of unread payloads is the list the test above passes."""
+def test_agents_the_payload_tokens_would_trip_if_they_were_read(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """Why the payload rows above show blanking at work, not a quiet token."""
+    assert recipe.GUARD.check(BLOB).decision != "allow"
+    assert recipe.GUARD.check(URL_SAFE_BLOB).decision != "allow"
+
+
+def _payload_rules_in_code() -> set[str]:
+    """The blanking rules, read out of the recipe file without importing it."""
+    tree = ast.parse((RECIPES / "openai_agents_guardrail.py").read_text(encoding="utf-8"))
+    rules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == "PAYLOAD_KEYS":
+                rules.update(_literal_strings(node.value))
+            if node.targets[0].id == "_DATA_URL":
+                rules.add("data:")
+    return rules
+
+
+def test_the_agents_page_lists_exactly_the_blanking_rules_in_the_code() -> None:
+    """The page's list of what is not read is the code's: the keys in
+    `PAYLOAD_KEYS`, and `data:` while `_DATA_URL` exists. A rule added or
+    removed on either side alone fails here."""
     text = (RECIPES / "openai-agents-sdk.md").read_text(encoding="utf-8")
-    marker = "The guard does not decode these, and nothing inside them is checked:\n\n"
-    assert marker in text, "the agents page lost its list of unread media payloads"
+    marker = "This is the complete list of what is not read:\n\n"
+    assert marker in text, "the agents page lost its list of what is not read"
     block = text.split(marker, 1)[1].split("\n\n", 1)[0]
-    listed = {m for m in re.findall(r"^- `([^`]+)`", block, re.MULTILINE)}
-    assert listed == set(MEDIA_PAYLOADS)
+    listed = set(re.findall(r"^- `([^`]+)`", block, re.MULTILINE))
+    assert listed == _payload_rules_in_code()
+    assert "data:" in listed
+
+
+def test_agents_every_blanking_rule_has_a_payload_row(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """The table above and the code agree: each rule is exercised, each rule
+    blanks only what it names, and the caller's value is left as it was."""
+    assert {rule for rule, _ in PAYLOADS.values()} == {"data:", *recipe.PAYLOAD_KEYS}
+    for key in recipe.PAYLOAD_KEYS:
+        assert recipe.blanked({key: BLOB, "other": BLOB}) == {key: "", "other": BLOB}
+    original = {"x": [f"data:image/png;base64,{BLOB}", "kept"]}
+    assert recipe.blanked(original) == {"x": ["", "kept"]}
+    assert original == {"x": [f"data:image/png;base64,{BLOB}", "kept"]}
+
+
+def _old_input_trips(items: list[Any]) -> bool:
+    """The input guardrail at ffb2616, reimplemented here: its `_texts` and
+    `_plain`, then its chain over each text with origin `user`. A value with no
+    JSON form raised there, which halts the run, so it counts as a trip."""
+    from jamjet_guardrails import Context, build_chain
+
+    BaseModel = _from("pydantic", "BaseModel")
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, BaseModel):
+            return plain(value.model_dump(mode="json"))
+        if isinstance(value, dict):
+            return {str(key): plain(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [plain(item) for item in value]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        raise TypeError(type(value).__name__)
+
+    texts: list[str] = []
+    try:
+        for item in items:
+            content = item.get("content") if isinstance(item, dict) else None
+            if isinstance(content, str):
+                texts.append(content)
+            elif isinstance(content, list) and all(
+                isinstance(part, dict) and isinstance(part.get("text"), str) for part in content
+            ):
+                texts.extend(part["text"] for part in content)
+            else:
+                texts.append(json.dumps(plain(item), ensure_ascii=False))
+    except TypeError:
+        return True
+    (checks,) = set(_recipe_checks().values())
+    chain = build_chain(list(checks))
+    context = Context(direction="input", origin="user")
+    return any(chain.run(text, context).decision != "allow" for text in texts)
+
+
+def test_agents_input_guardrail_trips_wherever_the_old_recipe_did(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """Over the whole table: the old recipe tripping implies the new one trips,
+    unless the row is a declared payload."""
+    rows = [
+        (f"{row} / {hidden}", build(text), False)
+        for row, build in TRIPS.items()
+        for hidden, text in HIDDEN.items()
+    ]
+    rows += [(row, items, True) for row, (_, items) in PAYLOADS.items()]
+    old = {name: _old_input_trips(items) for name, items, _ in rows}
+    weaker = [
+        name
+        for name, items, payload in rows
+        if old[name]
+        and not payload
+        and not _input_guardrail_output(agents, recipe, items).tripwire_triggered
+    ]
+    assert weaker == []
+    # The comparison means something only if the old recipe tripped on most rows.
+    assert sum(old.values()) > len(rows) // 2
+
+
+def test_agents_an_item_gives_a_structural_and_a_whole_item_record(
+    agents: ModuleType, recipe: ModuleType
+) -> None:
+    """A clean media item: `check_messages` records its text, the second
+    reading records the whole item, and every record allows."""
+    from jamjet_guardrails import saw
+
+    (item,) = _user({"type": "input_image", "image_url": _url("plain")})
+    output = _input_guardrail_output(agents, recipe, [item])
+    assert output.tripwire_triggered is False
+    seen = [record["checks"][0]["saw"] for record in output.output_info]
+    assert seen == [saw("look"), saw(json.dumps(item, ensure_ascii=False))]
+    assert {record["decision"] for record in output.output_info} == {"allow"}
+
+
+@pytest.mark.parametrize("where", ["image_url", "file_data"])
+def test_agents_a_large_encoded_payload_is_quick(
+    agents: ModuleType, recipe: ModuleType, where: str
+) -> None:
+    """2 MB of base64 in one token is blanked, so no check scans it. Read as
+    text it takes the checks seconds."""
+    import base64
+    import time
+
+    blob = base64.b64encode(bytes(range(256)) * 6000).decode()
+    assert len(blob) > 2_000_000
+    if where == "image_url":
+        part = {"type": "input_image", "image_url": f"data:image/png;base64,{blob}"}
+    else:
+        part = {"type": "input_file", "file_data": blob, "filename": "a.pdf"}
+    started = time.perf_counter()
+    output = _input_guardrail_output(agents, recipe, _user(part))
+    assert time.perf_counter() - started < 1.0
+    assert output.tripwire_triggered is False
 
 
 def test_agents_input_guardrail_refuses_a_role_the_library_does_not_know(

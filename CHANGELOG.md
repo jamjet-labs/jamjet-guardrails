@@ -171,11 +171,11 @@ a number that changes quietly is a number nobody can rely on.
   recipes now check through awaited `Guard` calls and log the library's own
   audit record, in place of their own chains, text walking and record format:
   one call per hook, except a LiteLLM reply, which takes one call per distinct
-  text, and the Agents input guardrail, which also checks each media URL, file
-  id and file name in its input. They run the same three checks as before, in
-  every slot, and every earlier recipe test still passes. Encoded media (`data:`
-  URLs, file data, audio) and encrypted reasoning in an Agents input are no
-  longer read; the page lists them. A redacted tool call in the Agents recipe is still
+  text, and the Agents input guardrail, which also reads each input item whole
+  as the old recipe did. They run the same three checks as before, in every
+  slot, and every earlier recipe test still passes. In that whole-item reading,
+  base64 `data:` URLs and single base64 tokens under `file_data`, `data`,
+  `encrypted_content` and `signature` are left blank; the page lists them. A redacted tool call in the Agents recipe is still
   refused without halting the run, and a redacted argument of an earlier tool
   call in a LiteLLM request is still written back. A new CI job runs the LiteLLM
   recipe against the newest release, and is allowed to fail, so a break upstream
