@@ -148,8 +148,9 @@ OPAQUE_KEYS = frozenset({"encrypted_content", "signature", "encrypted_index"})
 OPAQUE_PARTS: Mapping[str, str] = {"redacted_thinking": "data"}
 #: The one value of a call that is left unread, under the same token rule: a
 #: ``program`` item's own ``fingerprint``, which the SDK documents as opaque
-#: and to be sent back unchanged. A redaction in a call blocks the reply, so
-#: reading a token there would lose the call. Anything else under it is read.
+#: and to be sent back unchanged. A redaction of it would block the reply
+#: under the default ``on_redact``, and under ``rewrite`` would change a value
+#: the provider has to get back as it sent it. Anything else under it is read.
 OPAQUE_IN_CALL: Mapping[str, str] = {"program": "fingerprint"}
 # One base64 or url-safe base64 token: ASCII letters, digits and `+ / - _`,
 # `=` padding at the end, no whitespace and nothing else. A redaction inside

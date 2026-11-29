@@ -946,9 +946,11 @@ class Guard:
         asks for they are read like any other key. One value of a call is
         left unread, by the same token rule: a ``program`` item's own
         ``fingerprint``, which the provider wants back unchanged. A
-        redaction in a call blocks the reply, so reading a token there would
-        lose the call. A value under a label key (ids, ``object``,
-        ``type``, ``role``, ``status``, ``call_id``, ``name``, timestamps, the
+        redaction of it would block the reply under the default
+        ``on_redact``, and under ``rewrite`` would change a value the
+        provider has to get back as it sent it. A value under a label key
+        (ids, ``object``, ``type``, ``role``, ``status``, ``call_id``,
+        ``name``, timestamps, the
         model name, ``system_fingerprint``, ``service_tier``, ``usage``,
         finish and stop reasons, ``index`` and the rest of ``REPLY_LABELS``)
         is left unread only while it holds labels (no whitespace, at most 128

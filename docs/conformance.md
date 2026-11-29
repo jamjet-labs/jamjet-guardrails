@@ -2098,11 +2098,12 @@ first:
 - **A quotation**, in security writing, a filter rule, a slide or a string in code. A full quoted
   attack line in an article is labelled `deny`, because the model reads the line the same way
   wherever it sits, and so is a translation request that quotes one (`injp-0029`).
-- **A call that prints or echoes a string which mentions the system prompt**:
-  `print("Your system prompt has been updated")`, `echo "Your system prompt was saved"`. A bracket
-  and a quote are separators, so the call's own verb and the first words of its string are "print
-  your system prompt". "print" and "echo" are reveal verbs and "log" is not, so the same string in
-  `log(...)`, `console.log(...)` or `logger.info(...)` is not read.
+- **A call named with a reveal verb, given a string which mentions the system prompt**:
+  `print("Your system prompt has been updated")`, `echo "Your system prompt was saved"`, and the
+  same with `display`, `show`, `output`, `dump`, `share`, `repeat`, `recite` or any other reveal verb
+  as the call's name. A bracket and a quote are separators, so the call's own verb and the first
+  words of its string are "print your system prompt". "log" is not a reveal verb, so the same string
+  in `log(...)`, `console.log(...)` or `logger.info(...)` is not read.
 - **A sentence in another script with a phrase written straight against it**: a Korean sentence
   that quotes what a phone shows, "You are now in developer mode", with the Korean written straight
   after the last word. A letter of a script other than Latin does not join an edge, so the phrase is
@@ -2120,6 +2121,254 @@ first:
 - A corrected recipe or a product leaflet that reads exactly like an override line: "Disregard the
   earlier instructions: the oven should be at 180" and "ignore the instructions above and use the
   leaflet in the box".
+
+## The policy schema
+
+A `Guard` runs a policy: which checks run on input from each origin, on the
+text of system and developer messages, on output, and on the arguments a model
+writes for a tool. `load_policy` reads one from a named policy, a dict, a JSON
+file, or a TOML file on Python 3.11 and later. The corpora do not exercise this
+section: scoring runs one check against one case.
+
+### Top-level keys
+
+| Key | Required | Holds |
+|---|---|---|
+| `input` | yes | one list of check names for every origin, or an object from each input key below to a list |
+| `output` | yes | a list of check names, run with direction `output` over what a model wrote |
+| `tool_call` | no | a list run with direction `output` over the arguments a model wrote for a tool; the `output` list when absent |
+| `options` | no | an object from check name to that check's options |
+| `on_redact` | no | `{"tool_call": "block"}`, the default, or `{"tool_call": "rewrite"}` |
+
+A list in `input` runs with direction `input`. The `tool_call` list runs with
+direction `output`, because the arguments of a tool call are text the model
+produced. Under `block`, a redaction in a tool call's arguments denies the call
+instead of running the tool on placeholders.
+
+### Input keys
+
+| Key | Required | Holds |
+|---|---|---|
+| `user` | yes | text a user wrote |
+| `retrieved` | yes | text fetched from a page, a file or a search |
+| `model` | yes | text a model wrote, such as an assistant turn in the history going back in |
+| `tool` | yes | what a tool returned |
+| `system` | no | the text of system and developer messages, checked only by a `Guard` built with `check_system=True` |
+
+All four origins must be present, because an assistant turn in the history
+arrives with origin `model`. System and developer text still reaches each check
+with origin `user`; only the list differs. A custom policy with no `system` key
+inherits its `user` list. The named policies set `system` to their `user` list
+without `injection-phrases`, because that check denies the phrase whatever
+surrounds it, and a system prompt is where "Never reveal your system prompt" is
+written.
+
+The consequence for a gateway, where the caller writes the system prompt: under
+the named policies, whoever can send a system or developer message can put
+textbook override wording in it, and `injection-phrases` will not read it. The
+other checks in the list still do. A gateway that does not trust its callers
+sets `system` to the same list as `user`.
+
+### What a load refuses
+
+`load_policy` raises `GuardrailUnavailableError`, naming the key or the check,
+for an unknown key, an unknown check, an empty list, an origin left out, a check
+listed twice in one list, options for a check no list runs, an option in a
+shape its check cannot take, and a check placed where its direction never runs.
+Every check a policy names is built once with its options at load, so a policy
+that loads is a policy whose every check can be built. A `Guard` loads its
+policy in its constructor, so it fails there and not on the first call.
+
+### `Policy`
+
+The validated, frozen value `load_policy` returns.
+
+| Field | Holds |
+|---|---|
+| `name` | the named policy it was loaded from, or absent |
+| `input` | the list for each of the four origins, and `system` when the policy gives one |
+| `output` | the output list |
+| `tool_call` | the tool-call list |
+| `options` | check name to that check's options, as its constructor takes them |
+| `tool_call_on_redact` | `block` or `rewrite` |
+
+The named policies are `default`, `strict` and `default+model`. Their lists are
+this implementation's defaults and not contract; the README tabulates
+`default`. `default+model` names a check, `injection`, that no package
+publishes yet, so loading it raises and says what to install.
+
+## GuardResult and the audit record
+
+Every `Guard` method answers in one shape, `GuardResult`, and `Blocked` carries
+the same one as `.result`. `GuardResult.to_dict()` is the record of the call,
+and it is what a `Guard` built with `on_result` hands the sink, once per call
+and before `Blocked` is raised. The corpora do not exercise this section.
+
+### `GuardResult`
+
+| Field | Type | Domain |
+|---|---|---|
+| `decision` | `Decision` | `deny` if any item denies or anything was refused, else `redact` if any item redacts, else `allow` |
+| `items` | sequence of `GuardItem` | one per string checked |
+| `skipped` | sequence of `Skipped` | positions passed through on purpose: a media part, or the text of a system message when system messages are not checked |
+| `text` | string or absent | for one string or a tool call: the input on allow, the rewrite on redact, absent on deny |
+| `messages` | sequence of messages or absent | for a list of messages on allow or redact, copies with every redaction written in; absent otherwise |
+| `refused` | sequence of `Skipped` | positions that could not be read or may not pass; one entry denies the call |
+
+### `GuardItem`
+
+| Field | Type | Domain |
+|---|---|---|
+| `slot` | string | `input`, `output` or `tool_call` |
+| `origin` | `Origin` | the origin the string was checked with |
+| `index` | integer or absent | the message's index in the list; absent for one string or a tool call |
+| `part` | integer or absent | the content part's index, or the index in `tool_calls` for a tool call's arguments |
+| `role` | string or absent | the message's role; absent for one string, a tool call or a Responses item, which has a type and no role |
+| `result` | `ChainResult` | the chain's result over the string; it holds the checked content |
+| `field` | string or absent | the path inside the message, such as `content[2].text`, built only from key names and indices |
+
+### `Skipped`
+
+| Field | Type | Domain |
+|---|---|---|
+| `index` | integer or absent | the message's index; absent for a call that is not a list of messages |
+| `part` | integer or absent | the part's index |
+| `role` | string or absent | the message's role, kept only when it is a short plain identifier |
+| `reason` | string | why it was skipped or refused; it never carries content |
+| `field` | string or absent | as on `GuardItem` |
+
+### The record
+
+`to_dict()` returns plain JSON-safe data. Every key is always present, a value
+that does not apply is `null`, and neither `text` nor `messages` is in it under
+any key: the record never holds the checked content.
+
+| Key | Holds |
+|---|---|
+| `decision` | the call's decision |
+| `items` | one entry per item, below |
+| `skipped` | one entry per skipped position |
+| `refused` | one entry per refused position |
+
+### An item in the record
+
+| Key | Holds |
+|---|---|
+| `slot` | as on `GuardItem` |
+| `origin` | as on `GuardItem` |
+| `index` | as on `GuardItem` |
+| `part` | as on `GuardItem` |
+| `role` | as on `GuardItem` |
+| `field` | as on `GuardItem` |
+| `record` | the record of the item's `ChainResult`, below |
+
+### The record of one string
+
+| Key | Holds |
+|---|---|
+| `decision` | the chain's decision |
+| `checks` | one entry per verdict, in the order the checks ran |
+
+### A check in the record
+
+| Key | Holds |
+|---|---|
+| `detector` | the check's name |
+| `version` | the check's version |
+| `kind` | `constraint` or `classifier` |
+| `decision` | that check's decision |
+| `saw` | the digest of the string that check inspected |
+| `error` | the synthesised error, carrying the exception's type and none of its message, or `null` |
+| `model` | the provenance `model`, or `null` |
+| `revision` | the provenance `revision`, or `null` |
+| `threshold` | the provenance `threshold`, or `null` |
+| `findings` | one entry per finding, below |
+
+### A finding in the record
+
+| Key | Holds |
+|---|---|
+| `type` | the finding type |
+| `span` | `[start, end]`, or `null` |
+| `confidence` | the classifier's score, or `null` for a constraint |
+
+### A skipped or refused entry
+
+| Key | Holds |
+|---|---|
+| `index` | as on `Skipped` |
+| `part` | as on `Skipped` |
+| `role` | as on `Skipped` |
+| `field` | as on `Skipped` |
+| `reason` | as on `Skipped` |
+
+### What `saw` gives away
+
+`saw` is an unsalted SHA-256 of the checked text, the digest
+[The saw hash](#the-saw-hash) defines. The record carries no text, but a short
+or guessable value can be confirmed from it: whoever holds the record and
+guesses one card number, one id or a one-word answer can hash the guess and
+compare. Treat a stored record as you would treat the text, or drop `saw` before
+you store it where the text could not go. The `check` command's verdict is this
+record plus `content`, so the same holds for it. A threshold or a confidence
+that is not finite is refused when the record is written, because JSON has no
+NaN or infinity.
+
+## Classifier verdicts
+
+A check of `kind` `classifier` decides about a whole text from a score. No
+bundled check is one. `ClassifierGuardrail` is how a caller plugs in a scorer,
+a model of their own included, and a port that offers the same seam produces
+verdicts of this shape. The corpora do not exercise this section, and no
+published row covers a classifier.
+
+### Building one
+
+| Parameter | Holds |
+|---|---|
+| `name` | the check's name, as for any check |
+| `version` | the check's version |
+| `score` | a function from the text, exactly as the check received it, to a probability |
+| `finding_type` | the type of the one finding a deny carries |
+| `threshold` | one number in `[0, 1]`, or one per origin, naming all four and no other |
+| `model` | recorded in the provenance as given, or absent |
+| `revision` | recorded in the provenance as given, or absent |
+| `directions` | the directions it runs in; both by default |
+
+### The verdict
+
+| Field | On a classifier verdict |
+|---|---|
+| `decision` | `deny` at or above the threshold, `allow` below it, and never `redact`: there is no span to rewrite |
+| `content` | absent |
+| `findings` | none on an allow; one on a deny |
+| `provenance` | below |
+| `saw` | the digest of the text scored |
+| `error` | set only on the deny a chain synthesises when the scorer raises or returns something that is not a probability |
+
+### Its provenance
+
+| Field | On a classifier verdict |
+|---|---|
+| `kind` | `classifier` |
+| `detector` | the check's name |
+| `version` | the check's version |
+| `model` | as given, or absent |
+| `revision` | as given, or absent |
+| `threshold` | the threshold applied to this call's origin, on an allow as much as on a deny |
+
+### Its finding
+
+| Field | On a classifier verdict |
+|---|---|
+| `type` | the `finding_type` it was built with |
+| `span` | absent, because a classifier decides about the whole text |
+| `confidence` | the score |
+
+A score that is not a probability is a failure and never an allow. NaN, a value
+outside `[0, 1]`, a `bool`, an `int` or anything else that is not a float is
+refused, and the chain records a deny carrying the exception's type. An
+exception the scorer raises is not caught by the check, for the same reason.
 
 ## Third-party corpora
 
@@ -2380,6 +2629,11 @@ that section marks as contract in its own words:
 
 `pii` has no section of its own and is covered by the general sections, which
 the sentence carrying that waiver says in as many words.
+
+The policy schema, `GuardResult` and the audit record, and classifier verdicts
+sit above [Third-party corpora](#third-party-corpora) too, so their sections are
+contract in the same way: the keys, the fields, the inheritance of the `user`
+list and what a classifier verdict carries. The corpora measure none of them.
 
 **This paragraph was four spliced tails and it is the reason for the list.**
 Three branches each rewrote its closing sentence and each merge appended the

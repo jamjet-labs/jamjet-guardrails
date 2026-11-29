@@ -165,10 +165,13 @@ def test_no_published_document_uses_an_em_dash() -> None:
     states what is actually true everywhere and holds it there, and the stricter
     rule stays where it is enforced.
     """
+    # The en dash too, U+2013, which the house rule names beside the em dash
+    # and which no published document carried when it was added here.
     offenders = [
-        f"{doc.relative_to(ROOT)} contains an em dash"
+        f"{doc.relative_to(ROOT)} contains an {name}"
         for doc in _published_markdown()
-        if "—" in doc.read_text(encoding="utf-8")
+        for name, dash in (("em dash", "\u2014"), ("en dash", "\u2013"))
+        if dash in doc.read_text(encoding="utf-8")
     ]
     assert offenders == [], offenders
 

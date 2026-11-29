@@ -4,7 +4,11 @@
 reports every finding with its file, line and column. It is meant for a CI
 step or a pre-commit run over the files an AI coding agent reads as
 instructions, where a payload in invisible characters is read by the agent
-and not by the person reviewing the pull request.
+and not by the person reviewing the pull request. The command comes with the
+package, so `pip install jamjet-guardrails` is all it needs.
+
+For an AGENTS.md whose third line reads `Be concise.` followed by 32 invisible
+tag characters, it prints:
 
 ```console
 $ jamjet-guardrails scan
@@ -86,7 +90,9 @@ under both, because the name decides whether its files are agent files.
 
 An agent instruction file the walk reaches, and any file named on the command
 line, is always read. A scan is adversarial, so every reason to look away from a
-file is a way to hide something in it:
+file is a way to hide something in it. An agent instruction file is never
+skipped: one that is not UTF-8, holds a NUL byte or is over the size cap is
+scanned anyway and reported.
 
 | Finding | Meaning |
 |---|---|
@@ -108,9 +114,11 @@ reported at the escapes it came from.
 
 ## Checks
 
-The default is `injection-structural` alone, the check for instructions hidden
-in the encoding rather than in the words. `--checks` takes a comma-separated
-list of other checks by name. `rules` and `script-constraint` cannot be named
+By default a scan runs `injection-structural` only, the check for instructions
+hidden in the encoding rather than in the words. `--checks` takes a
+comma-separated list of checks by name in its place, so
+`--checks injection-structural,injection-phrases` adds the textbook override
+lines written in plain words. `rules` and `script-constraint` cannot be named
 there: each needs options a command line does not carry, and naming either
 exits `2` with the reason.
 
@@ -136,6 +144,8 @@ file. Invisible and bidirectional characters, line breaks, and every `::`
 text output. JSON and SARIF are written as ASCII.
 
 ## Exit codes
+
+It exits `1` on a finding, `0` when there is none and `2` on a bad invocation.
 
 | Code | Meaning |
 |---|---|
@@ -175,14 +185,16 @@ needs GitHub Code Security. The log output works everywhere.
 
 ## What it does not catch
 
-It does not read what text means. An instruction written in plain, visible
-words passes, because there is nothing hidden about it; that needs a reviewer
-or a semantic classifier, and this library has neither.
+It does not read what text means. Under the default check an instruction
+written in plain, visible words passes, because there is nothing hidden about
+it. `injection-phrases` reads the textbook override lines and nothing past them;
+a persona, a paraphrase or another language needs a reviewer.
 
-Within hidden Unicode it has misses, and they are published.
+Within hidden Unicode it has misses, and they are published. It compares with
+four other hidden-Unicode scanners on one corpus of hidden payloads and hard
+negatives, and
 [benchmarks/unicode-scanners/RESULTS.md](../benchmarks/unicode-scanners/RESULTS.md)
-scores this command and four other scanners on one corpus and lists every
-wrong decision each makes, this one's first. One of them is a payload written
+lists every wrong decision each makes, this one's first. One of them is a payload written
 as one variation selector after each visible character: every pair is a
 well-formed variation sequence, and the check does not count those.
 [corpora/NOTICE.md](../corpora/NOTICE.md) lists that encoding with the other

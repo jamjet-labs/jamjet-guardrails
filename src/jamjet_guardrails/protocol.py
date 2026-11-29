@@ -22,8 +22,10 @@ def saw(content: str) -> str:
 class Guardrail(Protocol):
     """One check over one piece of content.
 
-    Implementations decide and may rewrite. They never call a model, never
-    retry, and never decide what happens next.
+    Implementations decide and may rewrite. They never retry and never decide
+    what happens next. No bundled check calls a model: every one is a
+    ``constraint``. A ``classifier`` check, such as a ``ClassifierGuardrail``
+    wrapping a scorer of your own, may call one.
 
     Every guardrail declares its own ``kind`` so the chain can stamp provenance
     onto a synthesised verdict without guessing when ``check`` raises (Task 5).

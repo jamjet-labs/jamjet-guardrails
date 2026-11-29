@@ -112,3 +112,20 @@ def test_the_full_member_set_conforms() -> None:
     case above would pass for the wrong reason and pin nothing.
     """
     assert isinstance(type("Whole", (), dict(_CONFORMING_MEMBERS))(), Guardrail)
+
+
+def test_the_docstring_says_which_checks_may_call_a_model() -> None:
+    """It said every guardrail "never call[s] a model", and `ClassifierGuardrail`
+    exists to wrap one. The claim is narrowed to the bundled checks, which the
+    registry can confirm, and the classifier case is stated rather than denied."""
+    from jamjet_guardrails.detectors import AVAILABLE, build
+    from jamjet_guardrails.eval.fixtures import options_for
+
+    doc = " ".join((Guardrail.__doc__ or "").split())
+    assert "They never call a model" not in doc
+    kinds = {build(name, **options_for(name)).kind for name in AVAILABLE}
+    assert ("No bundled check calls a model: every one is a ``constraint``." in doc) == (
+        kinds == {"constraint"}
+    )
+    assert "A ``classifier`` check, such as a ``ClassifierGuardrail``" in doc
+    assert "may call one." in doc

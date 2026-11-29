@@ -243,6 +243,17 @@ def test_the_pinned_versions_are_the_versions_ci_installs() -> None:
     from jamjet_guardrails.integrations import ANTHROPIC_VERSION, OPENAI_VERSION
 
     assert _ci_pins() == {"openai": OPENAI_VERSION, "anthropic": ANTHROPIC_VERSION}
+    # And the versions a reader is told, in the row each proxy has in
+    # docs/checks.md: the page that says what a proxy was verified against has
+    # to name the release CI really installs.
+    page = (ROOT / "docs" / "checks.md").read_text(encoding="utf-8")
+    rows = {
+        sdk: [line for line in page.splitlines() if line.startswith(f"| `Guard.{sdk}(client)` |")]
+        for sdk in ("openai", "anthropic")
+    }
+    for sdk, pinned in (("openai", OPENAI_VERSION), ("anthropic", ANTHROPIC_VERSION)):
+        assert len(rows[sdk]) == 1, f"docs/checks.md has {len(rows[sdk])} rows for Guard.{sdk}"
+        assert rows[sdk][0].rstrip().endswith(f"| `{sdk}` {pinned} |"), rows[sdk][0]
 
 
 def test_each_sdk_job_fails_rather_than_skips() -> None:

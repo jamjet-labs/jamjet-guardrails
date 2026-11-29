@@ -1,11 +1,12 @@
 # Corpus provenance and attribution
 
 Every published precision and recall figure the package reports about itself is
-measured on one of the files under `corpora/`, with one exception: the external
-rows in `benchmarks/external/RESULTS.md`, measured on pinned files that are
-fetched against a recorded digest and never committed. This file records where each one
-came from and under what licence, because for one of them that is a condition of
-use and not a courtesy.
+measured on one of the files under `corpora/`, with exceptions measured on
+pinned files that are fetched against a recorded digest and never committed:
+the external rows in `benchmarks/external/RESULTS.md`, and the PINT rows in
+`benchmarks/RESULTS.md`. This file records where each one came from and under
+what licence, because for one of them that is a condition of use and not a
+courtesy.
 
 That sentence used to say "every published precision and recall figure in this
 repository", and `benchmarks/RESULTS.md` made it false: it publishes precision
@@ -1645,6 +1646,15 @@ Qwen 2.5 and Mistral are Apache-2.0. Phi-3, GPT-2 and the element index are
 MIT. DeepSeek V3 ships two licences: `LICENSE-CODE` is MIT and covers the
 repository's code and configuration, which is all that is read here, and
 `LICENSE-MODEL` covers weights this repository never touches.
+
+The distribution's licence expression names these as `MIT`,
+`LicenseRef-Llama-2-Community`, `LicenseRef-Meta-Llama-3-Community` and
+`LicenseRef-Gemma-Terms`. The three `LicenseRef-` terms are SPDX's mechanism
+for a licence with no short identifier, which these three community licences do
+not have. The raw files are in the sdist only, but the generated table is in
+the wheel, and its markers are the delimiter strings read out of the Gemma 2,
+Llama 2 and Llama 3 configurations. So the wheel carries derived material too,
+and this file ships in the wheel's `dist-info/licenses/` for that reason.
 
 ### What the table leaves out, and what that costs
 

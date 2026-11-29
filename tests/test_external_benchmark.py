@@ -574,9 +574,29 @@ def test_the_external_figures_the_readme_states_are_the_measured_ones() -> None:
     data = _committed()
     alone = data["checks"]["injection-phrases"]
     readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    # Named in the sentence itself. "Its external rows ... it flagged" read as
+    # if "it" might be the policy, so the README now names the check.
     stated = (
-        f"it flagged {alone['flagged_benign']} of {alone['benign']:,} benign rows and "
-        f"caught {alone['caught']} of {alone['positives']} jailbreaks"
+        f"`injection-phrases` alone flagged {alone['flagged_benign']} of {alone['benign']:,} "
+        f"benign rows and caught {alone['caught']} of {alone['positives']} jailbreaks"
     )
     assert stated in readme, stated
     assert "`benchmarks/external/RESULTS.md`" in readme
+    assert f"`{data['corpus']['name']}`" in readme
+
+
+def test_the_default_policy_figures_the_readme_states_are_the_measured_ones() -> None:
+    """One sentence covers four origins, so it may only be written while all four agree."""
+    rows = [row["row"] for row in _committed()["policies"]["default"].values()]
+    assert len(rows) == 4, f"expected the default policy measured on four origins, got {len(rows)}"
+    flagged = {row["flagged_benign"] for row in rows}
+    caught = {row["caught"] for row in rows}
+    assert len(flagged) == len(caught) == 1, (
+        f"the origins disagree ({flagged}, {caught}); the README's one sentence cannot hold them"
+    )
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    stated = (
+        f"The `default` policy flagged {flagged.pop()} benign rows on input from every "
+        f"origin and caught {caught.pop()}."
+    )
+    assert stated in readme, stated

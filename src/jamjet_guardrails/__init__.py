@@ -5,7 +5,7 @@ recall, not a model. Which check decided, and over exactly what text, is on
 every verdict.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from jamjet_guardrails.audit import audit_record
 from jamjet_guardrails.authoring import ClassifierGuardrail, Limits, PatternGuardrail
