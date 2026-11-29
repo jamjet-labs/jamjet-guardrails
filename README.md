@@ -546,14 +546,17 @@ carries the old figures beside the new ones.
 
 Numbers measured on a corpus we wrote are reported separately from numbers
 measured on a corpus we did not, and the two are never merged. There is no
-third-party corpus for `confusables`, `encoded-content`, `injection-phrases`,
-`injection-structural`, `rules`, `script-constraint`, `secrets`,
-`template-integrity` or `url-exfiltration`, so all nine are measured on our
-own corpora only and are self-graded. For eight of them no compatibly licensed
-labelled corpus was found at all. For `injection-phrases` the one compatibly
-licensed source found holds attacks and no benign text, so it was a development
-aid rather than a labelled corpus: its published row is in-repo, and a row on an
-external corpus follows.
+third-party corpus in `corpora/` for `confusables`, `encoded-content`,
+`injection-phrases`, `injection-structural`, `rules`, `script-constraint`,
+`secrets`, `template-integrity` or `url-exfiltration`, so the rows
+`BENCHMARKS.md` publishes for all nine are measured on our own corpora and are
+self-graded. For eight of them no compatibly licensed labelled corpus was found
+at all. For `injection-phrases` the source used in development holds attacks and
+no benign text, so it was a development aid rather than a labelled corpus. Its
+external rows are in `benchmarks/external/RESULTS.md`: measured once on
+`jackhhao/jailbreak-classification`, it flagged 0 of 1,332 benign rows and
+caught 145 of 666 jailbreaks. Those benign rows almost never use override
+wording, so the 0 says little about text that does.
 
 The third-party PII corpus is derived from
 [nvidia/Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII),

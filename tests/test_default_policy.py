@@ -11,9 +11,10 @@ What each can and cannot catch. The `injection-phrases` test fails in both
 directions: the check left in the default after failing its gate, and the check
 taken out after passing it. The per-origin test fails when the lists shipped now
 flag more than 13 rows together, or name a check that was never measured in that
-origin. It cannot see a check removed without cause, such as
-`template-integrity` taken out of an origin's list: fewer checks flag no more
-rows. `tests/test_policy.py::test_the_default_policy_holds_the_published_lists`
+origin. It cannot see one check removed without cause, such as
+`template-integrity` taken out of an origin's list, because fewer checks flag
+no more rows and that list was run as a whole in the measurement. Two or more
+removed at once do fail it, because no measured run holds that list. `tests/test_policy.py::test_the_default_policy_holds_the_published_lists`
 catches that, because it pins every list.
 
 The third test needs no network. It recomputes, from `corpora/`, how much of
@@ -90,7 +91,7 @@ def test_the_default_policy_flags_at_most_13_external_benign_rows_per_origin() -
 
     Every check in each origin's list must have been measured in that origin,
     so a check added to the default later fails here until it is measured, and
-    the rows its checks flagged together must be at most 13. A check removed
+    the rows its checks flagged together must be at most 13. One check removed
     without cause passes here; the module docstring names the test that fails.
     """
     recorded = _committed()["policies"]["default"]

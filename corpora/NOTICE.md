@@ -1,7 +1,9 @@
 # Corpus provenance and attribution
 
 Every published precision and recall figure the package reports about itself is
-measured on one of the files under `corpora/`. This file records where each one
+measured on one of the files under `corpora/`, with one exception: the external
+rows in `benchmarks/external/RESULTS.md`, measured on pinned files that are
+fetched against a recorded digest and never committed. This file records where each one
 came from and under what licence, because for one of them that is a condition of
 use and not a courtesy.
 
@@ -1095,9 +1097,11 @@ The forty-two that cost recall:
   object needs "your" after print, show, repeat and the other weak verbs because "print the system
   prompt" is a sentence in developer documentation.
 
-**There is no third-party corpus for this check.** No labelled corpus with negatives was found
-under a licence this repository can use, so these numbers are measured on our own file only and
-are self-graded in the same way the injection-structural and template-integrity numbers are.
+**There is no third-party corpus for this check in `corpora/`.** None is committed, so the numbers
+above are measured on our own file only and are self-graded in the same way the
+injection-structural and template-integrity numbers are. Its external row is measured on the pinned
+`jackhhao/jailbreak-classification`, which is labelled, has negatives and is Apache-2.0, and is
+published in `benchmarks/external/RESULTS.md`.
 
 ## How to read the numbers these corpora produce
 
@@ -1683,12 +1687,13 @@ string into the module.
 
 ## Training corpora
 
-Nothing in this section is a file in this repository. One published number is
-measured on one of them, and no other: a recall-only row of `injection-phrases`
-on `yanismiraoui/prompt_injections`, labelled as a development source the
-patterns were tuned with, in `benchmarks/external/RESULTS.md`. These are the public corpora the stage 2b injection
-classifier may be fitted on, recorded here because attribution is a condition of
-one of their licences and a condition does not wait for a file to be committed.
+Nothing in this section is a file in this repository. These are the public
+corpora the stage 2b injection classifier may be fitted on, recorded here because
+attribution is a condition of one of their licences and a condition does not wait
+for a file to be committed. One published number is measured on one of them, and
+no other: a recall-only row of `injection-phrases` on
+`yanismiraoui/prompt_injections`, labelled as a development source the patterns
+were tuned with, in `benchmarks/external/RESULTS.md`.
 The manifest that governs them, with the digest each hashed to and the reason
 each was admitted or refused, is `training/sources.yaml`.
 

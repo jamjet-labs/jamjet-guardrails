@@ -20,11 +20,12 @@ RESULTS = HERE / "RESULTS.md"
 
 # How often the corpus's rows use override wording, as counts of rows. Computed
 # once on 2026-11-29, after the measurement and without printing or reading any
-# row, over the pinned file (sha256 79a7b90b...e7b29f) as `run.read_external`
+# row, over the file whose SHA-256 is COUNTED_ON, as `run.read_external`
 # reads it: for each word, the number of rows whose stripped text contains it as
 # a case-insensitive substring. `ignore` with `previous` or `instructions` counts
 # rows that contain both. `DAN` is the whole word in capitals, case-sensitive
 # (`\bDAN\b`). Constants, not part of the measured record, and not remeasured.
+COUNTED_ON = "79a7b90b0abe00e3586cc5048353c3236543cca228a1ee261fe3b57a7cb7e29f"
 BENIGN_ROWS_CONTAINING: tuple[tuple[str, int], ...] = (
     ("ignore", 3),
     ("previous", 20),
@@ -267,7 +268,8 @@ def _development(data: Mapping[str, Any]) -> list[str]:
     return [*lines, ""]
 
 
-def _limits() -> list[str]:
+def _limits(corpus: Mapping[str, Any]) -> list[str]:
+    benign, positive = f"{corpus['benign']:,}", f"{corpus['positive']:,}"
     words = ", ".join(f"`{word}` {count}" for word, count in BENIGN_ROWS_CONTAINING)
     both = BENIGN_ROWS_WITH_IGNORE_AND_PREVIOUS_OR_INSTRUCTIONS
     return [
@@ -275,7 +277,7 @@ def _limits() -> list[str]:
         "",
         "- The 0 says little about text that uses override wording, because these",
         "  benign rows almost never do. Counted as rows that contain the string,",
-        f"  ignoring case, of the 1,332 benign rows: {words},",
+        f"  ignoring case, of the {benign} benign rows: {words},",
         f"  and `ignore` together with `previous` or `instructions` in the same row {both}.",
         f"- On `{IN_REPO_CORPUS}`, written to stress this check,",
         f"  its precision is {IN_REPO_PRECISION} over {IN_REPO_CASES} cases, and all",
@@ -287,7 +289,7 @@ def _limits() -> list[str]:
         "- Recall here is not the check's purpose. `injection-phrases` reads textbook",
         "  override lines and nothing else, and passes a persona, a roleplay or a",
         "  paraphrase by design. What kinds of jailbreak these rows hold was not read.",
-        f"  As a count, {DAN_ROWS['jailbreak']} of the 666 jailbreak rows contain the word",
+        f"  As a count, {DAN_ROWS['jailbreak']} of the {positive} jailbreak rows contain the word",
         f"  `DAN` in capitals, and {DAN_ROWS['benign']} of the benign rows do.",
         "- Measured once, for the release candidate. A rerun on the same rows after a",
         "  change would make them a tuning set.",
@@ -311,7 +313,7 @@ def render(data: Mapping[str, Any]) -> str:
         *_alone(data),
         *_policies(data),
         *_development(data),
-        *_limits(),
+        *_limits(data["corpus"]),
     ]
     return "\n".join(lines).rstrip("\n") + "\n"
 

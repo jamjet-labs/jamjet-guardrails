@@ -562,3 +562,21 @@ def test_the_zero_is_published_beside_what_it_cannot_show() -> None:
     changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
     assert "almost never use override wording" in changelog
     assert "0.654 precision over 293 cases" in changelog
+
+
+def test_the_word_counts_were_taken_on_the_measured_file() -> None:
+    """The aggregate counts on the page belong to the corpus the record measured."""
+    render = _load("render")
+    assert render.COUNTED_ON == _committed()["corpus"]["sha256"]
+
+
+def test_the_external_figures_the_readme_states_are_the_measured_ones() -> None:
+    data = _committed()
+    alone = data["checks"]["injection-phrases"]
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    stated = (
+        f"it flagged {alone['flagged_benign']} of {alone['benign']:,} benign rows and "
+        f"caught {alone['caught']} of {alone['positives']} jailbreaks"
+    )
+    assert stated in readme, stated
+    assert "`benchmarks/external/RESULTS.md`" in readme

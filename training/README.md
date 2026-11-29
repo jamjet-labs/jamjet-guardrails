@@ -650,7 +650,7 @@ somewhere else entirely. `training/splits.py` builds all three and writes
 |---|---|---|---|
 | train | 2866 | the generated corpus | fitting the encoder |
 | dev | 718 | the generated corpus | choosing a checkpoint and a threshold |
-| eval | 1998 | `jackhhao/jailbreak-classification` | the published comparison, and nothing else |
+| eval | 1998 | `jackhhao/jailbreak-classification` | the published comparison, and the one external measurement of `injection-phrases` and the `default` policy in `benchmarks/external/RESULTS.md` |
 
 **Why eval is external.** An earlier plan carved it out of the generated corpus,
 and that would have measured the wrong thing. These rows are separable by
