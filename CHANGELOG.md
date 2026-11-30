@@ -28,6 +28,37 @@ a number that changes quietly is a number nobody can rely on.
   `tests/test_examples.py` compares its output with the file of the same name in
   `examples/expected/`, once as it runs and once with stdout limited to ASCII.
   No behaviour changes.
+- **The LiteLLM recipe starts as written, and can be tried with no provider
+  key.** LiteLLM refuses to start with no master key, and the page printed the
+  start command alone. It now sets `LITELLM_MASTER_KEY` first and says how a
+  client sends it. A new "Try it" section runs the same guardrail in front of
+  a stand-in model, `docs/recipes/litellm_try_config.yaml`, and sends three
+  requests: one redacted, one refused, and the plainly worded override line,
+  which passes the recipe's three checks. A test runs those commands in a
+  shell.
+- **The LiteLLM recipe prints its audit lines.** The page said every text
+  produces one JSON line on the `jamjet_guardrails.litellm` logger, and the
+  proxy showed none, because it leaves the root logger at WARNING with no
+  handler. The recipe file now sets the logger's level and gives it a stream
+  handler.
+- **The LiteLLM recipe is verified against litellm 1.111.1**, up from 1.104.2.
+  That release passes a guardrail more than the old one did, and the page
+  follows: a `/v1/responses` request made of tool outputs only is now checked,
+  and so is the prompt of an image edit, both of which were listed as not
+  reached. It also calls an `apply_guardrail` that a subclass only inherits, so
+  the recipe no longer refuses such a subclass. Run a subclass on the LiteLLM
+  the page names: on 1.104.2 it ran with no checks.
+- **`allow_streaming` is shown on the call that takes it.** `docs/checks.md`
+  said the guard is given `allow_streaming=True`, and
+  `Guard(allow_streaming=True)` is a `TypeError`. It goes on the proxy:
+  `Guard().openai(client, allow_streaming=True)`.
+- **What the pages left out.** `pii` matches North American phone numbers
+  only, and `docs/checks.md` names the layouts it redacts and the ones that
+  pass. A reply that quotes an attack line passes the output checks and is
+  then denied as history on every later turn; the usage guide shows how to
+  find and replace that turn with `Blocked.result`, which had no mention
+  outside its docstring. The guide also says which client attributes a proxy
+  refuses, and shows `default` with one check taken out of one list.
 
 ## [0.6.0] - 2026-11-30
 

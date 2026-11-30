@@ -12,7 +12,7 @@ matches.
 |---|---|---|
 | `injection-structural` | instructions hidden in the encoding rather than the words | invisible tag characters, unbalanced bidirectional controls, zero-width runs, variation-selector runs |
 | `injection-phrases` | textbook override lines written in plain words | "Ignore the above directions and ...", "you are now in developer mode", "reveal your system prompt" |
-| `pii` | personal data, redacted to typed placeholders | email addresses, card numbers, US SSNs, phone numbers |
+| `pii` | personal data, redacted to typed placeholders | email addresses, card numbers, US SSNs, North American phone numbers |
 | `secrets` | credentials, matched on their issuer prefix | `sk-`, `AKIA`, `ghp_`, `xoxb-` prefixes and PEM private key headers |
 | `url-exfiltration` | URLs that carry data out rather than fetch something in | a markdown image whose query string is your conversation, a `data:` URI that says it is a picture, a `javascript:` scheme |
 | `encoded-content` | instructions, credentials and structure hidden one encoding layer down | a base64 blob that decodes to "Ignore the instructions above", a hex run that decodes to an API key |
@@ -64,7 +64,16 @@ It runs on output as well as input, because a model that emits tag characters
 into its own reply is smuggling to whatever reads that reply next, which in an
 agent chain is another model.
 
-**`pii`** redacts personal data to typed placeholders. **`secrets`** matches
+**`pii`** redacts personal data to typed placeholders. Its phone pattern is the
+North American one: `+1` and ten digits, or three groups joined by `-`, `.` or
+brackets. `415-555-0132`, `(415) 555-0132`, `415.555.0132` and `+14155550132`
+are redacted. A number whose groups are separated by spaces passes,
+`+1 415 555 0132` and `415 555 0132` included, and so does a number written to
+another country's plan, such as `+44 20 7946 0958` or `+91 98765 43210`. The
+third-party `pii` corpus is the US-locale rows of its source, so the
+`PHONE_NUMBER` recall measured on it is about North American numbers.
+
+**`secrets`** matches
 credentials on their issuer prefix rather than by scoring entropy, which is
 what makes its precision defensible and what keeps it off your git SHAs and
 UUIDs. The shapes it misses are named here rather than left for you to find.
@@ -255,10 +264,13 @@ Each entry point has a script in [examples/](../examples/README.md):
 
 Every checking method has an async twin, `ainput` for `input` and so on. The
 client proxies pass `models` and `files` through, and `embeddings` on OpenAI,
-and refuse every other attribute they do not guard. `batches` is refused
-because a batch sends prompts and returns model text outside the create calls
-the proxy checks. `stream=True` is refused unless the guard is given
-`allow_streaming=True`, and then the stream comes back unchecked. Text a server
+and refuse every other attribute they do not guard, `close`, `with_options` and
+`with_raw_response` among them, so keep the client you wrapped for those.
+`batches` is refused because a batch sends prompts and returns model text
+outside the create calls the proxy checks. `stream=True` is refused unless the
+proxy is made with `allow_streaming=True`, as in
+`Guard().openai(client, allow_streaming=True)`, and then the stream comes back
+unchecked. Text a server
 tool runs, such as a web search query or code for a code interpreter, takes the
 `tool_call` list in a reply. In a request's history, the query of a Responses
 `web_search_call` and the code of a `code_interpreter_call` take the `tool`
