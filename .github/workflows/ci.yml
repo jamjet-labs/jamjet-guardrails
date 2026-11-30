@@ -148,10 +148,12 @@ jobs:
   # dependencies, and `check` runs tests/test_recipes.py with neither framework
   # installed, where every framework test skips.
   #
-  # One job per framework because the two cannot share an environment:
-  # openai-agents 0.23.1 requires openai>=3 and litellm 1.104.2 requires
-  # openai<3. Each version below is the one its page says it was verified
-  # against, and tests/test_recipes.py reads these lines to hold the pages to it.
+  # One job per framework. They were split when litellm 1.104.2 required
+  # openai<3 and openai-agents 0.23.1 required openai>=3. litellm 1.111.1
+  # accepts openai 3, and the jobs stay apart so each recipe is tested in the
+  # environment its own page tells a reader to install. Each version below is
+  # the one its page says it was verified against, and tests/test_recipes.py
+  # reads these lines to hold the pages to it.
   #
   # JAMJET_RECIPE_FRAMEWORK turns a missing import into a failure rather than a
   # skip. Without it a broken install step would leave this job green having run
@@ -181,8 +183,9 @@ jobs:
         with:
           python-version: "3.12"
       # The `proxy` extra because the recipe is a proxy guardrail and the tests
-      # drive the proxy's own dispatch and config loader.
-      - run: pip install -e ".[dev]" "litellm[proxy]==1.104.2"
+      # drive the proxy's own dispatch and config loader, and one starts the
+      # proxy with the page's own commands.
+      - run: pip install -e ".[dev]" "litellm[proxy]==1.111.1"
       - run: mypy docs/recipes/litellm_guardrail.py
       - run: pytest -q tests/test_recipes.py
 

@@ -1,0 +1,16 @@
+# The recipe's guardrail in front of a stand-in model. The reply is fixed
+# below, so no provider key is needed and no request leaves this machine.
+model_list:
+  - model_name: stand-in
+    litellm_params:
+      model: openai/stand-in
+      mock_response: "Write to bob@example.com."
+
+guardrails:
+  - guardrail_name: jamjet
+    litellm_params:
+      # litellm_guardrail.py sits beside this file.
+      guardrail: litellm_guardrail.JamjetGuardrail
+      mode: [pre_call, post_call]
+      default_on: true
+      jamjet_checks: [injection-structural, pii, secrets]
