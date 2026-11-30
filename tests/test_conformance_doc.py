@@ -877,13 +877,13 @@ def test_the_secrets_section_lists_every_type_that_check_can_produce() -> None:
     from jamjet_guardrails.detectors.secrets import SECRET_TYPES
 
     documented = set(
-        re.findall(r"`([A-Z][A-Z_]+)`", _subsection(SECRETS, "### Seven finding types"))
+        re.findall(r"`([A-Z][A-Z_]+)`", _subsection(SECRETS, "### Nine finding types"))
     )
     assert documented == set(SECRET_TYPES), (
         f"the document lists {sorted(documented)}; the check produces {sorted(SECRET_TYPES)}"
     )
-    assert len(SECRET_TYPES) == 7, (
-        f"the heading says seven finding types and the check declares {len(SECRET_TYPES)}"
+    assert len(SECRET_TYPES) == 9, (
+        f"the heading says nine finding types and the check declares {len(SECRET_TYPES)}"
     )
 
 

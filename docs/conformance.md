@@ -810,10 +810,10 @@ implementation allows binds a port in one direction only: a port that redacts it
 matches the label better than this implementation does, and conforms by scoring
 higher.
 
-### Seven finding types
+### Nine finding types
 
-`ANTHROPIC_KEY`, `AWS_ACCESS_KEY`, `GITHUB_TOKEN`, `JWT`, `OPENAI_KEY`,
-`PRIVATE_KEY` and `SLACK_TOKEN`. Each is a label the corpus uses, so each is
+`ANTHROPIC_KEY`, `AWS_ACCESS_KEY`, `GITHUB_FINE_GRAINED_TOKEN`, `GITHUB_TOKEN`,
+`JWT`, `OPENAI_KEY`, `PRIVATE_KEY`, `SLACK_APP_TOKEN` and `SLACK_TOKEN`. Each is a label the corpus uses, so each is
 what a prediction is matched against by name.
 
 ### A span covers the credential, not the run it sits in
@@ -883,13 +883,12 @@ what reaches the caller.
   one placeholder naming both types and nothing is under-redacted; the second
   finding is a false positive in the record and not in the output.
 
-- **A credential family the table has no shape for is a complete miss.** Three
-  are in the corpus, labelled `redact` so that they cost recall rather than
-  passing as clean text: `github_pat_` fine-grained personal access tokens,
-  which are GitHub's modern default (`sec-0020`, `sec-0109`), `xapp-` Slack
-  app-level tokens (`sec-0021`), and `xoxe-` Slack refresh tokens (`sec-0110`).
-  None of them is close enough to a pattern here to be caught by accident. A
-  port that matches them scores higher than this implementation and conforms.
+- **A credential family the table has no shape for is a complete miss.**
+  `xoxe-` Slack refresh tokens (`sec-0110`) remain unmatched. Fine-grained GitHub
+  tokens and Slack app-level tokens now report their own finding types. GitHub
+  bodies are bounded to 82 through 255 characters; Slack app-level token parts
+  have bounded issuer, timestamp and secret lengths. Inputs outside those shapes
+  are not a claim about whether a provider will accept the credential.
 
 - **A JWT over the header bound is a complete miss, not a shorter match.** The
   three segments are bounded at 4096, 65536 and 8192 characters, which is what

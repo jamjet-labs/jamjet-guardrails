@@ -8,6 +8,22 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
+## [Unreleased]
+
+### Added
+
+- Fine-grained GitHub tokens and Slack app-level tokens now have dedicated
+  secret finding types, including encoded credential coverage. Synthetic corpus
+  cases cover their prefixes and short near misses (#59, #60).
+- The equivalence comparison was rerun over the 1,741 corpus rows and 20,000 generated
+  strings; old and prefiltered checks were equal on all 21,741.
+
+### Changed
+
+- The secrets in-repo row moves from 0.894 precision / 0.880 recall and nine
+  wrong decisions to 0.898 / 0.906 and six, measured over 190 cases. Runtime
+  dependencies remain empty.
+
 ## [0.6.1] - 2026-11-30
 
 ### Added

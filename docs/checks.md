@@ -38,7 +38,7 @@ beside `strict` and a policy of your own.
 | `pii` | constraint | input, output | `CREDIT_CARD`, `EMAIL`, `PHONE_NUMBER`, `US_SSN` |
 | `rules` | constraint | input, output | `INTERNAL_HOST`, `LENGTH_LIMIT`, `PROJECT_CODENAME`, `TICKET_ID` |
 | `script-constraint` | constraint | input, output | `DISALLOWED_SCRIPT` |
-| `secrets` | constraint | input, output | `ANTHROPIC_KEY`, `AWS_ACCESS_KEY`, `GITHUB_TOKEN`, `JWT`, `OPENAI_KEY`, `PRIVATE_KEY`, `SLACK_TOKEN` |
+| `secrets` | constraint | input, output | `ANTHROPIC_KEY`, `AWS_ACCESS_KEY`, `GITHUB_FINE_GRAINED_TOKEN`, `GITHUB_TOKEN`, `JWT`, `OPENAI_KEY`, `PRIVATE_KEY`, `SLACK_APP_TOKEN`, `SLACK_TOKEN` |
 | `template-integrity` | constraint | input, output | `CHAT_TEMPLATE_MARKER`, `FAKE_SYSTEM_TAG`, `ROLE_PREFIX_LINE` |
 | `url-exfiltration` | constraint | input, output | `DATA_URI_PAYLOAD`, `LINK_QUERY_PAYLOAD`, `MARKDOWN_IMAGE_EXFIL`, `NESTED_REDIRECT`, `SCRIPT_SCHEME` |
 
@@ -77,9 +77,8 @@ third-party `pii` corpus is the US-locale rows of its source, so the
 credentials on their issuer prefix rather than by scoring entropy, which is
 what makes its precision defensible and what keeps it off your git SHAs and
 UUIDs. The shapes it misses are named here rather than left for you to find.
-`github_pat_` fine-grained tokens, `xapp-` Slack app-level tokens and `xoxe-`
-Slack refresh tokens are not among the prefixes matched, so all three pass
-through untouched. A JWT whose `eyJ` header runs past this check's
+`github_pat_` fine-grained tokens and `xapp-` Slack app-level tokens have their
+own finding types. `xoxe-` Slack refresh tokens remain unmatched. A JWT whose `eyJ` header runs past this check's
 4096-character header bound matches nothing at all rather than matching short.
 And a token split by a line break, a `ghp_` token wrapped onto two lines for
 instance, is two lines to this check, because joining lines would join every

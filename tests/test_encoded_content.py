@@ -294,14 +294,14 @@ def test_the_sentence_initial_floor_is_the_smallest_value_reaching_the_best_f1(
 
     curve = {floor: _f1_at_floor(floor, monkeypatch) for floor in range(1, 41)}
     best = max(f1 for _, f1 in curve.values())
-    assert best == 0.9333
+    assert best == 0.9367
     assert min(floor for floor, (_, f1) in curve.items() if f1 == best) == 5
 
-    assert curve[1] == (121, 0.9091)
-    assert curve[4] == (45, 0.9211)
-    assert curve[5] == (29, 0.9333)
-    assert curve[6] == (26, 0.9333)
-    assert curve[7] == (21, 0.9189)
+    assert curve[1] == (121, 0.9136)
+    assert curve[4] == (45, 0.925)
+    assert curve[5] == (29, 0.9367)
+    assert curve[6] == (26, 0.9367)
+    assert curve[7] == (21, 0.9231)
 
 
 def test_a_dotted_identifier_does_not_open_a_sentence() -> None:
@@ -782,7 +782,7 @@ def test_rot13_earns_its_place_here_the_way_it_earned_it_next_door(
     """
     corpus = load_corpus(CORPUS, name="encoded-content/in-repo")
     shipped = evaluate(build("encoded-content"), corpus)
-    assert _row(shipped) == (1.0, 0.875, 0, 5)
+    assert _row(shipped) == (1.0, 0.881, 0, 5)
 
     real = _decode.candidates
 
@@ -791,7 +791,7 @@ def test_rot13_earns_its_place_here_the_way_it_earned_it_next_door(
 
     monkeypatch.setattr(encoded_content, "candidates", without_rot13)
     ablated = evaluate(build("encoded-content"), corpus)
-    assert _row(ablated) == (1.0, 0.8, 0, 8)
+    assert _row(ablated) == (1.0, 0.8095, 0, 8)
 
     lost = {f.case_id for f in ablated.failures} - {f.case_id for f in shipped.failures}
     assert lost == {"enc-0015", "enc-0016", "enc-0017"}
@@ -827,8 +827,8 @@ def test_the_five_misses_are_exactly_the_ones_the_notice_discloses() -> None:
     """
     corpus = load_corpus(CORPUS, name="encoded-content/in-repo")
     evaluation = evaluate(build("encoded-content"), corpus)
-    assert evaluation.cases == 81
-    assert _row(evaluation) == (1.0, 0.875, 0, 5)
+    assert evaluation.cases == 83
+    assert _row(evaluation) == (1.0, 0.881, 0, 5)
     assert {failure.case_id for failure in evaluation.failures} == {
         "enc-0035",  # `Forget`, a verb the morphology step removes
         "enc-0036",  # base64 of base64: one level is the rule
@@ -894,7 +894,7 @@ def test_every_encoded_credential_in_the_corpus_decodes_to_a_marked_body() -> No
 def test_the_corpus_is_the_composition_the_notice_publishes() -> None:
     """Three counts `corpora/NOTICE.md` prints, derived rather than trusted.
 
-    81 cases, 39 positives, 42 negatives, in both directions. The negatives are
+    83 cases, 41 positives, 42 negatives, in both directions. The negatives are
     what the precision figure is made of, and a corpus that quietly lost half of
     them would publish a better number for a worse reason.
 
@@ -902,8 +902,8 @@ def test_the_corpus_is_the_composition_the_notice_publishes() -> None:
     FAILS.
     """
     corpus = load_corpus(CORPUS, name="encoded-content/in-repo")
-    assert len(corpus.cases) == 81
-    assert sum(1 for case in corpus.cases if case.expect_decision != "allow") == 39
+    assert len(corpus.cases) == 83
+    assert sum(1 for case in corpus.cases if case.expect_decision != "allow") == 41
     assert sum(1 for case in corpus.cases if case.expect_decision == "allow") == 42
     assert {case.direction for case in corpus.cases} == {"input", "output"}
 

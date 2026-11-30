@@ -44,9 +44,11 @@ SECRET_TYPES = frozenset(
     {
         "AWS_ACCESS_KEY",
         "GITHUB_TOKEN",
+        "GITHUB_FINE_GRAINED_TOKEN",
         "OPENAI_KEY",
         "ANTHROPIC_KEY",
         "SLACK_TOKEN",
+        "SLACK_APP_TOKEN",
         "PRIVATE_KEY",
         "JWT",
     }
@@ -176,11 +178,16 @@ SECRET_TYPES = frozenset(
 # nothing real is within a factor of five of the bound. Pinned from both sides.
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AWS_ACCESS_KEY", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")),
+    ("GITHUB_FINE_GRAINED_TOKEN", re.compile(r"github_pat_[A-Za-z0-9_]{82,255}")),
     ("GITHUB_TOKEN", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("ANTHROPIC_KEY", re.compile(r"sk-ant-[A-Za-z0-9\-_]{16,1024}")),
     (
         "OPENAI_KEY",
         re.compile(r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,1024}|[A-Za-z0-9]{32,})"),
+    ),
+    (
+        "SLACK_APP_TOKEN",
+        re.compile(r"xapp-[0-9]-[A-Za-z0-9]{8,32}-[0-9]{10,20}-[A-Za-z0-9]{20,128}"),
     ),
     ("SLACK_TOKEN", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,1024}")),
     (

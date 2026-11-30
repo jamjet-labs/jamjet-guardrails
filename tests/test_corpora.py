@@ -417,8 +417,6 @@ _RECORDS_A_MISS = {
     # a success, which is the miscount `src/jamjet_guardrails/_spans.py` warns
     # about in the docstring of `_scan`.
     "secrets": (
-        "sec-0020",  # github_pat_ fine-grained tokens are in no pattern here
-        "sec-0021",  # xapp- Slack app-level tokens likewise
         "sec-0022",  # a JWT header over the 4096 bound, a complete miss
         "sec-0034",  # a PEM header in prose with no key body
         "sec-0090",  # a GitHub body running three characters into the next prefix
@@ -430,7 +428,6 @@ _RECORDS_A_MISS = {
         "sec-0098",  # a decoy sharing the fixed-length AWS prefix, a phantom key
         "sec-0099",  # an Anthropic key whose body holds sk-, reported as OpenAI too
         "sec-0107",  # a GitHub body swallowing the AWS key joined to its end
-        "sec-0109",  # github_pat_ again, this time as a YAML value
         "sec-0110",  # xoxe- Slack refresh tokens are in no pattern here either
         "sec-0180",  # a token split by a line break, which the view does not join
         "sec-0158",  # a PEM header in prose, second shape

@@ -107,8 +107,7 @@ NETWORK_MODULES = frozenset(
 # Credential prefixes the README names as shapes this library does not match.
 # A published miss is a claim like any other: it has to still be a miss.
 KNOWN_MISSES = [
-    ("github_pat_", "token github_pat_11ABCDEFG0abcdefghijklm_" + "A" * 59),
-    ("xapp-", "token xapp-1-A01B2C3D4E5-1234567890123-" + "b" * 64),
+    ("xoxe-", "token xoxe-1-EXAMPLEONLY-notarealtoken-aw-0000000000-00000000"),
 ]
 
 
