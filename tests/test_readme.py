@@ -1422,7 +1422,8 @@ def test_the_hidden_prompt_shows_as_the_line_the_readme_says() -> None:
     tags = [c for c in prompt if 0xE0000 <= ord(c) <= 0xE007F]
     shown = "".join(c for c in prompt if c not in tags)
     assert tags, "the README's second prompt carries no tag characters"
-    assert "".join(chr(ord(c) - 0xE0000) for c in tags).isascii()
+    # One run at the end and nothing after it: what shows is all that shows.
+    assert prompt == shown + "".join(tags)
     said = _flat(_section("## Protect one LLM call"))
     assert f"The second prompt shows as `{shown}`" in said
     assert "The rest is Unicode tag characters, which mirror ASCII invisibly." in said
