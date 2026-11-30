@@ -142,6 +142,7 @@ def register(
     - **The name is already registered.** A second registration silently
       replacing the first is a check that changed under whoever built it, and
       there is no unregister to make a change deliberate.
+    - **The name is empty.** A registration needs a name a policy can list.
     - **The name is not a string, the factory is not callable, or ``types`` is
       not a frozenset of strings.** ``frozenset("PII")`` is three one-letter
       types. Refused here, where the mistake is, and not at first build.
@@ -154,6 +155,8 @@ def register(
         raise GuardrailUnavailableError(
             f"register() takes a guardrail name as a string, not the {type(name).__name__} {name!r}"
         )
+    if not name:
+        raise GuardrailUnavailableError("register() needs a non-empty guardrail name")
     if not callable(factory):
         raise GuardrailUnavailableError(
             f"the factory offered for {name!r} is not callable: {factory!r}"
@@ -302,8 +305,8 @@ def build(name: str, **options: object) -> Guardrail:
     shadow an earlier one, and everything any of them returns goes through the
     same refusals below.
 
-    Raises ``GuardrailUnavailableError`` in five cases, all at construction.
-    They are one mistake in five costumes: a check that is configured and
+    Raises ``GuardrailUnavailableError`` in six cases, all at construction.
+    They are one mistake in six costumes: a check that is configured and
     would not check. A caller holding a guardrail built by this function may
     still raise this error from ``PatternGuardrail.check`` if they call it
     with a direction the guardrail does not declare, but a chain does not:
@@ -328,6 +331,8 @@ def build(name: str, **options: object) -> Guardrail:
       denying one guardrail, and nothing after it in the chain runs either. A
       runtime protocol check buys member presence and nothing else, which is
       precisely what is absent in that shape.
+    - **The returned check has another name.** The registered name and the
+      check's own name must match, so policy and audit records name the same check.
     - **The guardrail declares an unknown kind.** Task 5 made the chain
       synthesise a deny carrying the dead guardrail's own provenance when
       ``check`` raises, so an unknown kind AND a raise makes
@@ -346,9 +351,9 @@ def build(name: str, **options: object) -> Guardrail:
       write: ``guardrails: {pii: {types: []}}``. This one is raised BY the
       detector, in its ``__init__``, because only the detector knows what its
       own options mean; it is listed here because it is the same mistake as the
-      four above and it reaches a caller through this function, with the same
+      five above and it reaches a caller through this function, with the same
       error type, so one ``except GuardrailUnavailableError`` around the
-      configuration seam catches all five.
+      configuration seam catches all six.
 
       An option value that is out of DOMAIN is a different thing and keeps the
       detector's own ``ValueError``: ``types={"PASSPORT"}`` is a bad argument,
@@ -426,6 +431,11 @@ def build(name: str, **options: object) -> Guardrail:
             f"{len(list(guardrail.directions))} direction(s), none of which it can run in; "
             f"every context would skip it, so it would be configured and silent. "
             f"Expected at least one of {sorted(_RUNNABLE_DIRECTIONS)}"
+        )
+    if guardrail.name != name:
+        raise GuardrailUnavailableError(
+            f"the factory registered as {name[:_NAME_LIMIT]!r} returned a guardrail named "
+            f"{str(guardrail.name)[:_NAME_LIMIT]!r}; the names must match"
         )
     return guardrail
 
