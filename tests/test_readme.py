@@ -1750,8 +1750,11 @@ def test_the_pages_put_allow_streaming_on_the_proxy_and_not_on_the_guard() -> No
     `Guard(allow_streaming=True)` is a `TypeError`. Both pages now show the call."""
     from jamjet_guardrails import Guard
 
+    # Passed as a mapping so the wrong keyword is this test's subject and not
+    # a finding for a static analyser reading the call.
+    wrong: dict[str, Any] = {"allow_streaming": True}
     with pytest.raises(TypeError):
-        Guard(allow_streaming=True)  # type: ignore[call-arg]
+        Guard(**wrong)
     for page in (CHECKS_PAGE, USAGE):
         text = _flat(_text(page))
         assert "`Guard().openai(client, allow_streaming=True)`" in text, page.name
