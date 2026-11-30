@@ -475,3 +475,30 @@ def test_the_value_bound_holds_for_a_mapping_inside_a_message_and_not_for_json_t
     as_text = Guard().check_messages([_call(json.dumps(wide))])
     assert as_text.decision == "allow", as_text.refused
     assert Guard().check_tool_call("lookup", json.dumps(wide)).decision == "allow"
+
+
+class _Raises(dict[str, Any]):
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        raise RuntimeError("no class")
+
+
+class _RaisesToo:
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        raise RuntimeError("no class")
+
+
+class OddDict(dict[str, Any], metaclass=_NotHashable):
+    pass
+
+
+def test_an_object_that_raises_when_asked_what_it_is_gets_a_verdict_or_the_documented_error() -> (
+    None
+):
+    """Nothing but the documented ``TypeError`` comes out of the check."""
+    guard = Guard()
+    assert _reasons(guard.check_tool_call("f", _Raises(a=1))) == [NOT_JSON_SAFE]
+    assert _reasons(guard.check_tool_call("f", OddDict(a=1))) == [NOT_JSON_SAFE]
+    with pytest.raises(TypeError, match="arguments must be a str or a mapping"):
+        guard.check_tool_call("f", _RaisesToo())  # type: ignore[arg-type]

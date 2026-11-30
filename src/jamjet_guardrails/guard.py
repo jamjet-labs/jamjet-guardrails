@@ -302,6 +302,19 @@ _T = TypeVar("_T")
 _NO_FIRST = "the wrapped function was called with no first argument to check"
 
 
+def _is_mapping(value: object) -> bool:
+    """True for a mapping, and False where asking raises.
+
+    A ``dict`` or a subclass of one is known from its type. For anything else
+    ``isinstance`` asks the object's ``__class__`` and the ABC's cache, and a
+    caller's type can make either raise.
+    """
+    try:
+        return isinstance(value, (dict, Mapping))
+    except Exception:  # noqa: BLE001 - whatever it is, it is not a mapping we can read
+        return False
+
+
 class Guard:
     """Checks text going in to a model and coming out of it, under one policy.
 
@@ -674,7 +687,7 @@ class Guard:
         if issubclass(type(arguments), str):
             # An exact str from here on: `tool_call` hands `arguments` back on allow.
             arguments = given = str.__str__(cast("str", arguments))
-        elif not isinstance(arguments, Mapping):
+        elif not _is_mapping(arguments):
             raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
         items, refused = self._name_item(name, "tool_call", "model")
         decoded = decode_arguments(arguments)

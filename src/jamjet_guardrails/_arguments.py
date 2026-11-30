@@ -36,9 +36,10 @@ Form = Literal["raw", "json", "mapping"]
 #: How many values a mapping of arguments may hold: every item of every list
 #: and every value of every mapping in it, at any depth, a container counted
 #: as one value where it is held. Keys are not counted. One list held in two
-#: places is counted in both, as it is written out in both. Depth has a bound
-#: and so has size: a mapping whose keys never run out would otherwise be read
-#: without end.
+#: places is counted in both, as it is written out in both. Without the bound
+#: a mapping whose keys never run out would be read without end. It bounds
+#: how many values are read, not how long the text is: one long string held
+#: in many places is one value in each and is written out in each.
 MAX_VALUES = 1_000_000
 
 

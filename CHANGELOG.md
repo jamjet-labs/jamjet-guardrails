@@ -22,9 +22,10 @@ a number that changes quietly is a number nobody can rely on.
 
 ### Changed
 
-Each of these is about tool-call arguments given as Python objects, to
-`tool_call` and `check_tool_call` or inside a message. Arguments given as a
-JSON string are read as in 0.6.0.
+Each of these is about tool-call arguments given as Python objects.
+Arguments given as a JSON string are read as in 0.6.0. A mapping of
+arguments inside a message is read as in 0.6.0 too, except for the
+million-value bound, which applies there as well.
 
 - **`Guard.tool_call` returns the checked copy for a mapping that is not
   plain.** On allow it still returns `arguments` itself for a string, and for a
@@ -49,15 +50,19 @@ JSON string are read as in 0.6.0.
 - **A mapping that yields one key twice is refused**, with the reason
   "arguments name one key twice", which a JSON string that repeats a key
   already gets. So is one that yields two keys that are equal once read, such
-  as `1` and `True`. A `dict` cannot hold such keys; a multi-value mapping
-  can. The copy keeps one value for a key, and the other would have been read
-  and not checked. 0.6.0 checked the first value or both, depending on the
-  type.
+  as `1` and `True`. A `dict` with plain keys cannot yield such keys; a
+  multi-value mapping can. The copy keeps one value for a key, and the other
+  would have been read and not checked. 0.6.0 checked the first value or
+  both, depending on the type. This is for `tool_call` and `check_tool_call`.
+  In a message such a mapping is still read as its last value for each key,
+  as in 0.6.0.
 - **A mapping is read through `items()` and nothing else.** 0.6.0 read
   `values()`, then `items()` or `keys()` and indexing, depending on the type.
   A type whose `items()` disagrees with its other methods is checked as what
-  `items()` yields, and a mapping whose `values()` raises while `items()`
-  works is now read where it was refused.
+  `items()` yields. Some arguments 0.6.0 refused are now read: a mapping
+  whose `values()` raises while `items()` works, a mapping that builds its
+  children on every read and shares none of them, and a value that is a
+  `str` or `int` subclass whose metaclass cannot be hashed.
 - **The reason for a refusal can differ.** The copy stops at the first thing
   it cannot read. Where arguments are too deep, cyclic, share a container or
   hold a value JSON cannot hold, in more than one of these ways, the reason is
@@ -91,7 +96,9 @@ JSON string are read as in 0.6.0.
 - `check_tool_call` and `tool_call` decide whether arguments are a string from
   the object's type, once. A mapping whose `__class__` claimed to be `str`
   could raise a `TypeError` out of the check, or come back as itself with a
-  result whose `text` was not a string.
+  result whose `text` was not a string. A `dict` subclass that raises when
+  asked for its class is now refused, where its exception came out of the
+  check.
 
 ### Documentation
 
