@@ -15,9 +15,16 @@ a number that changes quietly is a number nobody can rely on.
 - **`python -m jamjet_guardrails`** runs the `jamjet-guardrails` command, with
   `check` and `scan`, for a program or a shell where the console script is not
   on `PATH`. The usage guide and `examples/run_the_check_command.py` now start
-  the command this way.
+  the command this way. One difference from the script: Python puts the
+  current directory first on the import path for `-m`, so in a directory you
+  do not trust, such as a repository you are about to `scan`, run the script,
+  or `python -P -m jamjet_guardrails` on Python 3.11 or later.
 
 ### Changed
+
+Each of these is about tool-call arguments given as Python objects, to
+`tool_call` and `check_tool_call` or inside a message. Arguments given as a
+JSON string are read as in 0.6.0.
 
 - **`Guard.tool_call` returns the checked copy for a mapping that is not
   plain.** On allow it still returns `arguments` itself for a string, and for a
@@ -30,16 +37,36 @@ a number that changes quietly is a number nobody can rely on.
   value it holds. It is the JSON the checks read, as Python objects. Run the
   tool with the returned value. `check_tool_call` returns only the verdict, so
   a container type that reports different contents on a later read can still
-  hand the tool what was not checked: pass it plain containers.
+  hand the tool what was not checked: pass it plain containers. Plain
+  arguments are returned as given and are not copied, so do not change them
+  from another thread while the call runs.
 - **Arguments that hold more than 1,000,000 values are refused**, with the
   reason "arguments hold more than 1000000 values". Every list item and
-  mapping value at any depth counts as one, and keys are not counted. 0.6.0
-  read however many there were, and did not finish on a mapping whose keys
-  never ran out. This applies to arguments given as Python objects, not to a
-  JSON string.
-- Arguments 0.6.0 refused are still refused. Where a cycle, shared objects and
-  too many levels are all present, the reason reported can be a different one
-  of the three.
+  mapping value at any depth counts as one, keys are not counted, and a list
+  held in several places is counted in each, as it is written out in each.
+  0.6.0 read however many there were, and did not finish on a mapping whose
+  keys never ran out.
+- **A mapping that yields one key twice is refused**, with the reason
+  "arguments name one key twice", which a JSON string that repeats a key
+  already gets. So is one that yields two keys that are equal once read, such
+  as `1` and `True`. A `dict` cannot hold such keys; a multi-value mapping
+  can. The copy keeps one value for a key, and the other would have been read
+  and not checked. 0.6.0 checked the first value or both, depending on the
+  type.
+- **A mapping is read through `items()` and nothing else.** 0.6.0 read
+  `values()`, then `items()` or `keys()` and indexing, depending on the type.
+  A type whose `items()` disagrees with its other methods is checked as what
+  `items()` yields, and a mapping whose `values()` raises while `items()`
+  works is now read where it was refused.
+- **The reason for a refusal can differ.** The copy stops at the first thing
+  it cannot read. Where arguments are too deep, cyclic, share a container or
+  hold a value JSON cannot hold, in more than one of these ways, the reason is
+  the first one met, where 0.6.0 looked for sharing, then depth, then the
+  rest. The decision is a deny in both.
+- The copy uses about one stack frame for each level of nesting, where 0.6.0
+  walked without the stack. A call made within about 75 frames of the
+  interpreter's recursion limit can be refused as "arguments are not
+  JSON-safe" where 0.6.0 read it.
 
 ### Fixed
 
@@ -48,18 +75,23 @@ a number that changes quietly is a number nobody can rely on.
   look for sharing, to measure depth and to write the text the checks read. It
   published as a limit that a container type which answers those reads
   differently was outside what a `Guard` can vouch for. Every container is now
-  read one time into plain dicts, lists and scalars, and the sharing check, the
-  64-level bound and the checked text all come from that copy. Three cases
-  that got past 0.6.0 are closed: a `dict` subclass whose `values()` is empty
-  nested past the 64-level bound; a mapping that builds a new child on every
-  read was never finished; and a cycle placed before a graph of shared
-  objects took time that doubled with each level. A fourth is closed for
+  read one time into plain dicts, lists and scalars. Sharing, the 64-level
+  bound and the size bound are all applied as that copy is made, and the
+  checked text is written from it. Three cases that got past 0.6.0 are
+  closed: a `dict` subclass whose `values()` is empty nested past the 64-level
+  bound; a mapping that builds a new child on every read was never finished;
+  and a cycle placed before a graph of shared objects took time that doubled
+  with each level. A fourth is closed for
   `tool_call` only: a `list` subclass whose `__iter__` is empty is still
   checked as `[]`, and `tool_call` now returns that empty list where 0.6.0
   returned the object with its items. `check_tool_call` still allows it, and
   what the caller then gives the tool is the caller's. None of the four can
   come from model output or parsed JSON. Each needs a Python type the caller
   wrote.
+- `check_tool_call` and `tool_call` decide whether arguments are a string from
+  the object's type, once. A mapping whose `__class__` claimed to be `str`
+  could raise a `TypeError` out of the check, or come back as itself with a
+  result whose `text` was not a string.
 
 ### Documentation
 

@@ -181,9 +181,7 @@ _CALL_RESULT_KEYS = frozenset(
 )
 _TOO_DEEP = f"nests deeper than {MAX_LEVELS} levels"
 _NOT_FINITE = "holds a number that is not finite"
-# The types that cannot answer two readers differently: no code of the caller's
-# runs when one is read.
-_EXACT = frozenset({str, int, float, bool, type(None), dict, list, tuple})
+_NONE_TYPE = type(None)
 
 
 def plain(value: object) -> str | None:
@@ -210,8 +208,30 @@ def type_name(value: object) -> str:
 # --- the copy ---------------------------------------------------------------------
 
 
+def _exact(kind: type) -> bool:
+    """True for a type that cannot answer two readers differently.
+
+    No code of the caller's runs when one of these is read. Compared by
+    identity: looking the type up in a set would hash it, and that runs a
+    metaclass's ``__hash__`` and ``__eq__``, which the caller can write.
+    """
+    return (
+        kind is str
+        or kind is int
+        or kind is float
+        or kind is bool
+        or kind is _NONE_TYPE
+        or kind is dict
+        or kind is list
+        or kind is tuple
+    )
+
+
 class _Unreadable(Exception):
-    """A value the copy refuses. ``kind`` is ``deep``, ``many`` or ``other``."""
+    """A value the copy refuses.
+
+    ``kind`` is ``deep``, ``many``, ``twice``, ``shared`` or ``other``.
+    """
 
     def __init__(self, reason: str, kind: str = "other") -> None:
         super().__init__(reason)
@@ -265,22 +285,29 @@ class _Copy:
 
     Each container is read once, through ``items()`` or by iterating, and
     never again, so a type that answers differently on a second read has no
-    second read. ``finite=False`` copies a NaN or an infinity, which
-    tool-call arguments given as a mapping may hold. ``values`` bounds how
-    many values one ``_Copy`` copies, the one it is called on included and
-    keys not, so a container that never runs out is refused. ``exact`` stays
-    true while everything copied
-    was a plain ``dict``, ``list``, ``tuple`` or scalar already.
+    second read. ``exact`` stays true while everything copied was a plain
+    ``dict``, ``list``, ``tuple`` or scalar already.
+
+    ``values`` is given for tool-call arguments, which are written out as
+    JSON text and handed to a tool, and changes four things. A NaN or an
+    infinity is copied, as ``json.dumps`` writes one. At most ``values``
+    values are copied, the one the copy is called on included and keys not,
+    so a container that never runs out is refused; a list or mapping reached
+    a second time is counted again with everything in it, because it is
+    written out again. A container that holds containers and is reached a
+    second time is refused, because writing it out doubles it. A mapping
+    that yields one key twice is refused, because a ``dict`` keeps one of
+    the two values and the other would go unchecked.
     """
 
-    def __init__(self, *, finite: bool = True, values: int | None = None) -> None:
+    def __init__(self, *, values: int | None = None) -> None:
         self.memo: dict[int, Any] = {}
         self.kept: list[object] = []
         self.levels: dict[int, int] = {}
         self.open: set[int] = set()
-        self.finite = finite
         self.values = values
         self.left = values
+        self.finite = values is None
         self.exact = True
 
     def __call__(self, value: object, level: int = 0) -> Any:
@@ -289,13 +316,17 @@ class _Copy:
         finally:
             self.open.clear()
 
+    def _count(self, values: int) -> None:
+        if self.left is None:
+            return
+        self.left -= values
+        if self.left < 0:
+            raise _Unreadable(f"holds more than {self.values} values", "many")
+
     def _copy(self, value: object, level: int) -> tuple[Any, int]:
         """The copy, and how many levels of containers it holds at and below it."""
-        if self.left is not None:
-            self.left -= 1
-            if self.left < 0:
-                raise _Unreadable(f"holds more than {self.values} values", "many")
-        if type(value) not in _EXACT:
+        self._count(1)
+        if not _exact(type(value)):
             self.exact = False
         if isinstance(value, str):
             return str.__str__(value), 0
@@ -309,6 +340,10 @@ class _Copy:
             below = self.levels.get(id(found))
             if below is None:
                 raise _Unreadable("holds an object that could not be read")
+            if self.left is not None:
+                if below > 1:
+                    raise _Unreadable("holds a container of containers twice", "shared")
+                self._count(len(found))
             if level + below - 1 > MAX_LEVELS:
                 raise _Unreadable(_TOO_DEEP, "deep")
             return found, below
@@ -320,9 +355,12 @@ class _Copy:
             below = 0
             for name, item in value.items():
                 copied, levels = self._copy(item, level + 1)
-                if type(name) not in _EXACT:
+                if not _exact(type(name)):
                     self.exact = False
-                as_dict[_key(name, self.finite)] = copied
+                named = _key(name, self.finite)
+                if self.left is not None and named in as_dict:
+                    raise _Unreadable("holds one key twice", "twice")
+                as_dict[named] = copied
                 below = max(below, levels)
             return as_dict, self._finish(value, as_dict, below)
         if isinstance(value, (list, tuple)):

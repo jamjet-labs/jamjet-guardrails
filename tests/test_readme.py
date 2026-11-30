@@ -1565,7 +1565,8 @@ _ONE_READING = (
     "`tool_call` returns. `check_tool_call` returns only the verdict: a container type of "
     "your own that reports different contents on a later read can still hand the tool "
     "what was not checked, so pass it plain containers, such as the result of "
-    "`json.loads`. Arguments that hold more than 1,000,000 values are refused."
+    "`json.loads`. Arguments that hold more than 1,000,000 values are refused, and so "
+    "is a mapping that yields one key twice."
 )
 
 

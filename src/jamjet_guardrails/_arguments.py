@@ -7,10 +7,11 @@ checked as it is. ``encode_rewrite`` turns a rewritten text back into the form
 the arguments came in, or refuses one that no longer parses.
 
 A mapping is copied once into plain dicts, lists and scalars before anything
-else reads it, and the sharing check, the depth bound and the JSON text all
-come from that copy. A container type of the caller's own can answer two
-readers differently; the copy cannot, so what is checked is one reading, and
-``Arguments.value`` hands that reading back.
+else reads it. The copy is where sharing, depth and size are refused, and the
+JSON text is written from it. A container type of the caller's own can answer
+two readers differently; the copy cannot, so what is checked is one reading.
+``Arguments.value`` is what to hand back: that copy, or the caller's own
+object when it was plain already and so could not have answered differently.
 
 Arguments that nest deeper than ``MAX_LEVELS``, as a mapping or as a string,
 are refused before they are parsed or written out, a string whether or not it
@@ -26,7 +27,7 @@ import json
 import re
 from dataclasses import dataclass
 from itertools import accumulate
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from jamjet_guardrails._messages import MAX_LEVELS, _Copy, _Unreadable
 
@@ -34,8 +35,9 @@ Form = Literal["raw", "json", "mapping"]
 
 #: How many values a mapping of arguments may hold: every item of every list
 #: and every value of every mapping in it, at any depth, a container counted
-#: as one value where it is held. Keys are not counted. Depth has a bound and
-#: so does width: a mapping whose keys never run out would otherwise be read
+#: as one value where it is held. Keys are not counted. One list held in two
+#: places is counted in both, as it is written out in both. Depth has a bound
+#: and so has size: a mapping whose keys never run out would otherwise be read
 #: without end.
 MAX_VALUES = 1_000_000
 
@@ -133,6 +135,13 @@ def _dump(value: object) -> str | Refusal:
         return Refusal(_NOT_JSON_SAFE)
 
 
+_REFUSALS = {
+    "deep": _TOO_DEEP,
+    "shared": "arguments share an object",
+    "twice": "arguments name one key twice",
+}
+
+
 def _plain(arguments: object) -> tuple[Any, bool] | Refusal:
     """One plain copy of a mapping of arguments, and whether it was plain already.
 
@@ -140,70 +149,35 @@ def _plain(arguments: object) -> tuple[Any, bool] | Refusal:
     the outermost container as level one. A cycle, a value JSON cannot hold and
     a read that raises are all "not JSON-safe", as they were when ``json.dumps``
     was what found them.
+
+    A container that holds a container may not be reached twice: written out
+    it appears twice, so a redaction of one appearance would not reach the
+    other, and a chain of such containers doubles at each level. A container
+    that holds none, such as one list of recipients under both ``to`` and
+    ``cc``, may be, and is counted once for each place.
     """
     # One more than the bound: the copier also counts the outermost container,
     # which is the arguments and not a value they hold.
-    copier = _Copy(finite=False, values=MAX_VALUES + 1)
+    copier = _Copy(values=MAX_VALUES + 1)
     try:
         copied = copier(arguments, 1)
     except _Unreadable as unreadable:
-        if unreadable.kind == "deep":
-            return Refusal(_TOO_DEEP)
         if unreadable.kind == "many":
             return Refusal(f"arguments hold more than {MAX_VALUES} values")
-        return Refusal(_NOT_JSON_SAFE)
+        return Refusal(_REFUSALS.get(unreadable.kind, _NOT_JSON_SAFE))
     except Exception:  # noqa: BLE001 - a mapping that cannot be read is not JSON
         return Refusal(_NOT_JSON_SAFE)
     return copied, copier.exact
 
 
-def _shares(value: object) -> bool:
-    """True if a container that holds a container is reached twice, other than around a cycle.
-
-    JSON cannot say that two places hold one object, and writing it out
-    repeats the object at every place, which doubles at every level of a
-    DAG. An empty container holds nothing to repeat, and ``()`` is one object
-    in Python wherever it appears. A container that holds no containers, such
-    as one list of recipients under both ``to`` and ``cc``, is written out
-    once per place it is reached from and doubles nothing, so reaching it
-    again is not sharing; the walk goes no further into it. ``value`` is the
-    plain copy, which holds no cycle and only dicts and lists.
-    """
-    seen: set[int] = set()
-    open_: set[int] = set()
-    pending: list[tuple[object, bool]] = [(value, False)]
-    while pending:
-        node, leaving = pending.pop()
-        if leaving:
-            open_.discard(id(node))
-            continue
-        if type(node) is dict:
-            children = list(node.values())
-        elif type(node) is list:
-            children = node
-        else:
-            continue
-        if not children:
-            continue
-        if id(node) in open_:
-            continue
-        if id(node) in seen:
-            if any(type(child) is dict or type(child) is list for child in children):
-                return True
-            continue
-        seen.add(id(node))
-        open_.add(id(node))
-        pending.append((node, True))
-        pending.extend((child, False) for child in children)
-    return False
-
-
 def decode_arguments(arguments: object) -> Arguments | Refusal:
     """The text to check for a ``str`` or ``Mapping`` of tool-call arguments."""
-    if isinstance(arguments, str):
-        value = _parse(arguments)
+    # By the type itself: `isinstance` also asks the object's `__class__`, which
+    # a caller's type can answer one way here and another way later.
+    if issubclass(type(arguments), str):
+        value = _parse(cast("str", arguments))
         if value is _NOT_JSON:
-            return Arguments(arguments, "raw")
+            return Arguments(cast("str", arguments), "raw")
         if isinstance(value, Refusal):
             return value
         text = _dump(value)
@@ -212,8 +186,6 @@ def decode_arguments(arguments: object) -> Arguments | Refusal:
     if isinstance(copied, Refusal):
         return copied
     plain, exact = copied
-    if _shares(plain):
-        return Refusal("arguments share an object")
     text = _dump(plain)
     if isinstance(text, Refusal):
         return text

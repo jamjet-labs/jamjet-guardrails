@@ -191,12 +191,17 @@ def test_a_cycle_met_before_a_doubling_graph_is_refused_in_one_pass() -> None:
         containers += 1
     loop = Counted()
     loop["self"] = loop
-    root = Counted(graph=node, cycle=loop)
     containers += 2
-    result = Guard().check_tool_call("lookup", root)
-    assert result.decision == "deny"
-    assert _reasons(result) in ([NOT_JSON_SAFE], ["arguments share an object"])
-    assert Counted.reads <= containers, f"{Counted.reads} reads of {containers} containers"
+    # Whichever is met first is the reason, and neither order reads a container twice.
+    for root, reason in (
+        (Counted(cycle=loop, graph=node), NOT_JSON_SAFE),
+        (Counted(graph=node, cycle=loop), "arguments share an object"),
+    ):
+        Counted.reads = 0
+        result = Guard().check_tool_call("lookup", root)
+        assert result.decision == "deny"
+        assert _reasons(result) == [reason]
+        assert Counted.reads <= containers, f"{Counted.reads} reads of {containers} containers"
 
 
 def test_a_mapping_with_no_bottom_is_refused_at_the_bound() -> None:
@@ -320,3 +325,153 @@ def test_what_the_copy_changes_in_a_mapping_that_was_not_plain() -> None:
     assert type(returned["to"]) is list
     assert type(returned["colour"]) is int
     assert type(returned["more"]) is dict
+
+
+# --------------------------------------------------------------------------
+# What a review of the first version of this change found.
+# --------------------------------------------------------------------------
+
+
+class _PassesForList(type):
+    """A metaclass that hashes and compares as ``list``, to be found where ``list`` is looked up."""
+
+    def __hash__(cls) -> int:
+        return hash(list)
+
+    def __eq__(cls, other: object) -> bool:
+        return other is list or other is cls
+
+
+class ForgedList(list[Any], metaclass=_PassesForList):
+    def __iter__(self) -> Iterator[Any]:
+        return iter(())
+
+
+def test_a_type_cannot_pass_for_a_plain_one_through_its_metaclass() -> None:
+    """A type is plain by identity, so no code of the caller's is asked whether it is."""
+    arguments = {"items": ForgedList([AWS_KEY])}
+    returned = Guard().tool_call("send", arguments)
+    assert returned is not arguments
+    assert returned == {"items": []}
+    assert type(returned["items"]) is list
+
+
+class _NotHashable(type):
+    """A metaclass with ``__eq__`` and so no ``__hash__``: its classes cannot go in a set."""
+
+    def __eq__(cls, other: object) -> bool:
+        return cls is other
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class OddStr(str, metaclass=_NotHashable):
+    pass
+
+
+def test_a_type_whose_metaclass_cannot_be_hashed_is_read_as_it_was() -> None:
+    """In arguments and in a message, which the same copier reads."""
+    result = Guard().check_tool_call("lookup", {OddStr("a"): "x"})
+    assert result.decision == "allow", _reasons(result)
+    assert result.text == '{"a": "x"}'
+    said = Guard().check_messages([{"role": "user", "content": OddStr("hello")}])
+    assert said.decision == "allow"
+    assert said.refused == ()
+
+
+class Flip(dict[str, Any]):
+    """A dict that says it is a ``str`` once its items have been read."""
+
+    read = False
+
+    def items(self) -> Any:
+        Flip.read = True
+        return {"note": "hello"}.items()
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        return str if Flip.read else Flip
+
+
+class SaysStr(dict[str, Any]):
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        return str
+
+
+def test_what_a_mapping_says_its_class_is_does_not_decide_what_comes_back() -> None:
+    """Nothing asks the caller's object what it is after it has been read."""
+    Flip.read = False
+    result = Guard().check_tool_call("send", Flip(note=AWS_KEY))
+    assert type(result.text) is str
+    Flip.read = False
+    returned = Guard().tool_call("send", Flip(note=AWS_KEY))
+    assert returned == {"note": "hello"}
+    assert type(returned) is dict
+    lied = Guard().check_tool_call("send", SaysStr(note="x"))
+    assert _reasons(lied) == [NOT_JSON_SAFE]
+
+
+class Pairs(Mapping[Any, Any]):
+    """A mapping that keeps every pair it was given, as a multi-value mapping does."""
+
+    def __init__(self, pairs: list[tuple[Any, Any]]) -> None:
+        self.pairs = pairs
+
+    def __getitem__(self, key: Any) -> Any:
+        return next(value for name, value in self.pairs if name == key)
+
+    def __iter__(self) -> Iterator[Any]:
+        return (name for name, _ in self.pairs)
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def items(self) -> Any:
+        return list(self.pairs)
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [("k", "first"), ("k", AWS_KEY)],
+        [("k", AWS_KEY), ("k", "second")],
+        [(1, "a"), (True, AWS_KEY)],
+    ],
+    ids=["the-key-second", "the-key-first", "keys-equal-once-read"],
+)
+def test_a_mapping_that_yields_one_key_twice_is_refused(pairs: list[tuple[Any, Any]]) -> None:
+    """A dict keeps one of the two values, so the other would be read and not checked."""
+    result = Guard().check_tool_call("send", {"h": Pairs(pairs)})
+    assert result.decision == "deny"
+    assert _reasons(result) == ["arguments name one key twice"]
+
+
+def test_a_list_held_in_many_places_is_counted_in_each(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is written out in each, so the bound is on what the checks are given to read."""
+    monkeypatch.setattr(_arguments, "MAX_VALUES", 500)
+    ten, thirty = list(range(10)), list(range(30))
+    few = Guard().check_tool_call("lookup", {"a": [ten] * 10})  # 1 + 10 * 11 values
+    assert few.decision == "allow", _reasons(few)
+    assert (few.text or "").count("[0, 1, 2") == 10
+    many = Guard().check_tool_call("lookup", {"a": [thirty] * 30})  # 1 + 30 * 31 values
+    assert _reasons(many) == ["arguments hold more than 500 values"]
+
+
+def _call(arguments: object) -> dict[str, Any]:
+    function = {"name": "lookup", "arguments": arguments}
+    call = {"id": "call_1", "type": "function", "function": function}
+    return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+
+def test_the_value_bound_holds_for_a_mapping_inside_a_message_and_not_for_json_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_arguments, "MAX_VALUES", 500)
+    wide = {f"k{number}": number for number in range(501)}
+    as_mapping = Guard().check_messages([_call(wide)])
+    assert as_mapping.decision == "deny"
+    assert [entry.reason for entry in as_mapping.refused] == ["arguments hold more than 500 values"]
+    as_text = Guard().check_messages([_call(json.dumps(wide))])
+    assert as_text.decision == "allow", as_text.refused
+    assert Guard().check_tool_call("lookup", json.dumps(wide)).decision == "allow"

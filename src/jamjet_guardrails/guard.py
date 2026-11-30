@@ -625,7 +625,10 @@ class Guard:
         checked as that value written out again, so a JSON escape reaches the
         checks as the character it stands for; any other string is checked as
         it is. Arguments that cannot be read faithfully (not JSON-safe, nested
-        too deeply, a key named twice, a lone surrogate) are refused.
+        too deeply, a key named twice, a lone surrogate, a mapping that holds
+        more than a million values or holds one container of containers in
+        two places) are refused. A mapping is read once, into a plain copy,
+        and the verdict is on that reading.
 
         A redact is a deny unless the policy's ``on_redact`` for ``tool_call``
         is ``"rewrite"``; then ``text`` is the rewritten JSON, and a rewrite
@@ -649,7 +652,8 @@ class Guard:
         comes back as the plain copy that was checked, a ``dict``, because
         such a type can answer the tool differently than it answered the
         check. On a rewrite, the rewritten JSON text for a string, or a new
-        ``dict`` for a mapping.
+        ``dict`` for a mapping. Plain arguments are yours and are not
+        copied: do not change them from another thread while this runs.
         """
         result, arguments_to_use = self._check_call(name, arguments)
         _passed(result)
@@ -658,11 +662,18 @@ class Guard:
     def _check_call(
         self, name: str, arguments: str | Mapping[str, Any]
     ) -> tuple[GuardResult, object]:
-        """The result, and the arguments to hand back: given, or the rewrite as parsed."""
+        """The result, and the arguments to hand back.
+
+        Those are the ones given, the plain copy of a mapping that was not
+        plain, or the rewrite as parsed.
+        """
         name = _name(name)
-        if isinstance(arguments, str):
+        # By the type itself, once: `isinstance` also asks the object's
+        # `__class__`, which a caller's type can answer differently each time.
+        given: str | None = None
+        if issubclass(type(arguments), str):
             # An exact str from here on: `tool_call` hands `arguments` back on allow.
-            arguments = str.__str__(arguments)
+            arguments = given = str.__str__(cast("str", arguments))
         elif not isinstance(arguments, Mapping):
             raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
         items, refused = self._name_item(name, "tool_call", "model")
@@ -681,8 +692,8 @@ class Guard:
                 refused.append(Skipped(None, None, None, rewritten.reason))
                 return self._finish(items, [], refused, None, None), None
             return self._finish(items, [], refused, found.result.content, None), rewritten
-        if isinstance(arguments, str):
-            return self._finish(items, [], refused, arguments, None), arguments
+        if given is not None:
+            return self._finish(items, [], refused, given, None), given
         return self._finish(items, [], refused, decoded.text, None), decoded.value
 
     def check_tool_result(self, name: str, text: str) -> GuardResult:

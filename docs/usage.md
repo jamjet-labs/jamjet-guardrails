@@ -323,8 +323,11 @@ exits 1. A Python program gets the same record without the command, from
 `Guard().check(text).to_dict()`, and the text to use from
 `Guard().check(text).text`. A program that runs the command can start it with
 its own interpreter, `python -m jamjet_guardrails check`, so the script does not
-have to be on `PATH`. The block below does, and shows the two records are the
-same:
+have to be on `PATH`. Python puts the current directory first on the import path
+for `-m`, so in a directory you do not trust, such as a repository you are about
+to `scan`, run the `jamjet-guardrails` script, or `python -P -m
+jamjet_guardrails` on Python 3.11 or later. The block below starts the command
+with `-m`, and shows the two records are the same:
 
 ```python
 import json
