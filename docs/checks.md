@@ -298,12 +298,15 @@ at once outside double quotes, which is refused whether it is JSON or not.
 Arguments whose lists and objects nest deeper than 64 levels, counting the
 outermost, are refused as text and as a mapping.
 
-Tool-call arguments given as Python objects are read as if they were plain
-dicts, lists, tuples and scalars. A container type of your own that reports
-different contents depending on how or when it is read is outside what a
-`Guard` can vouch for: text in it can go unchecked, it can nest past the
-64-level bound, or the check may not end. Pass plain containers, such as the
-result of `json.loads`.
+Tool-call arguments given as Python objects are copied once into plain dicts,
+lists and scalars, and the copy is what is checked. Each container is read one
+time. `tool_call` returns your own object when it was plain dicts, lists,
+tuples and scalars already, and the copy when it held any other type, so run
+the tool with what `tool_call` returns. `check_tool_call` returns only the
+verdict: a container type of your own that reports different contents on a
+later read can still hand the tool what was not checked, so pass it plain
+containers, such as the result of `json.loads`. Arguments that hold more than
+1,000,000 values are refused, and so is a mapping that yields one key twice.
 
 A `Guard` and the proxies leave some things unread. In a message, media
 payloads are skipped and listed in `skipped`: image, audio and video data, file

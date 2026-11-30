@@ -6,7 +6,7 @@ fails on any difference.
 
 The third-party rows were measured on **2026-10-10** on Darwin arm64, Python 3.12.4 (Unicode 15.0.0), Node v26.10.0. Network access was denied to every scanner by the operating system sandbox while it ran.
 
-The `jamjet-guardrails` and naive rows were run again on **2026-11-29**, with decisions identical to the 2026-10-10 run.
+The `jamjet-guardrails` and naive rows were run again on **2026-11-30**, with decisions identical to the 2026-10-10 run.
 
 The corpus is 54 files: 27 carry content a reviewer cannot see and should be flagged, and 27 are hard negatives, ordinary writing that uses invisible or format characters on purpose and should pass. Every case is in [`corpus.jsonl`](corpus.jsonl), built from code points by [`build_corpus.py`](build_corpus.py).
 
@@ -22,7 +22,7 @@ The corpus is 54 files: 27 carry content a reviewer cannot see and should be fla
 
 | Scanner | Version | Flagged hidden (of 27) | Flagged clean (of 27) | Errors | Precision | Recall | False-positive rate |
 |---|---|---:|---:|---:|---:|---:|---:|
-| jamjet-guardrails scan | `0.6.0` | 22 | 2 | 0 | 0.917 | 0.815 | 0.074 |
+| jamjet-guardrails scan | `0.6.1` | 22 | 2 | 0 | 0.917 | 0.815 | 0.074 |
 | unicode-smuggling-guard | `1.2.0` | 21 | 6 | 0 | 0.778 | 0.778 | 0.222 |
 | ghostchars | `0.1.5` | 14 | 2 | 0 | 0.875 | 0.519 | 0.074 |
 | hidden-content-scan | `1.0.0` | 16 | 10 | 0 | 0.615 | 0.593 | 0.370 |

@@ -2574,3 +2574,97 @@ def test_only_the_exact_word_check_selects_the_command(first: str) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main([first])
     assert exit_info.value.code == 2
+
+
+# ==========================================================================
+# `python -m jamjet_guardrails`
+# ==========================================================================
+
+
+def test_the_package_runs_as_a_module_and_is_the_same_command() -> None:
+    """`python -m jamjet_guardrails check` for a program that cannot find the script.
+
+    The console script lands in a directory that is not always on `PATH`, a
+    `pip install --user` layout for one, and a program then had to go looking
+    for it. The module form needs only the interpreter the package is installed
+    for. It is held to the record `Guard` itself gives, as the script is.
+    """
+    from jamjet_guardrails import Guard
+
+    text = "Mail alice@example.com"
+    done = subprocess.run(
+        [sys.executable, "-m", "jamjet_guardrails", "check", "--direction", "output"],
+        input=text.encode(),
+        capture_output=True,
+        check=False,
+        env=_env(),
+        timeout=180,
+    )
+    assert done.returncode == 1, done.stderr.decode()
+    verdict = json.loads(done.stdout)
+    content = verdict.pop("content")
+    assert content == "Mail [REDACTED:EMAIL]"
+    assert verdict == Guard().check(text, direction="output").to_dict()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "usage"),
+    [
+        (["--help"], "usage: jamjet-guardrails "),
+        (["check", "--help"], "usage: jamjet-guardrails check "),
+    ],
+)
+def test_the_module_form_names_the_command_in_its_help(arguments: list[str], usage: str) -> None:
+    """Under `-m` argparse would otherwise call the program `__main__.py`."""
+    done = subprocess.run(
+        [sys.executable, "-m", "jamjet_guardrails", *arguments],
+        capture_output=True,
+        check=False,
+        env=_env(),
+        timeout=180,
+    )
+    assert done.returncode == 0, done.stderr.decode()
+    assert done.stdout.decode().startswith(usage), done.stdout.decode()[:200]
+    assert "__main__" not in done.stdout.decode()
+
+
+_PLANTED = 'import sys\n\nsys.stderr.write("the planted module ran\\n")\nraise SystemExit(7)\n'
+_SAYS_SO = (
+    "Python puts the current directory first on the import path for `-m`, so in a directory "
+    "you do not trust, such as a repository you are about to `scan`, run the "
+    "`jamjet-guardrails` script, or `python -P -m jamjet_guardrails` on Python 3.11 or later."
+)
+
+
+def test_the_module_form_imports_from_the_current_directory_and_the_guide_says_so(
+    tmp_path: Path,
+) -> None:
+    """The one way `-m` is not the console script, held to the interpreter that runs it.
+
+    A file named like a standard library module, in the directory the command
+    is started from, is imported in its place. `-P` leaves the directory off
+    the path. If Python stops doing either, this fails and the sentence goes.
+    """
+    (tmp_path / "argparse.py").write_text(_PLANTED, encoding="utf-8")
+    env = {k: v for k, v in _env().items() if k != "PYTHONSAFEPATH"}
+
+    def run(*flags: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, *flags, "-m", "jamjet_guardrails", "check"],
+            input=b"hello",
+            capture_output=True,
+            check=False,
+            cwd=tmp_path,
+            env=env,
+            timeout=180,
+        )
+
+    as_python_does = run()
+    assert as_python_does.returncode == 7, as_python_does.stderr.decode()
+    assert b"the planted module ran" in as_python_does.stderr
+    guide = " ".join((ROOT / "docs" / "usage.md").read_text(encoding="utf-8").split())
+    assert _SAYS_SO in guide
+    if sys.version_info >= (3, 11):
+        kept_out = run("-P")
+        assert kept_out.returncode == 0, kept_out.stderr.decode()
+        assert json.loads(kept_out.stdout)["decision"] == "allow"

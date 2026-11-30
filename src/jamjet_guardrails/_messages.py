@@ -181,6 +181,7 @@ _CALL_RESULT_KEYS = frozenset(
 )
 _TOO_DEEP = f"nests deeper than {MAX_LEVELS} levels"
 _NOT_FINITE = "holds a number that is not finite"
+_NONE_TYPE = type(None)
 
 
 def plain(value: object) -> str | None:
@@ -207,33 +208,59 @@ def type_name(value: object) -> str:
 # --- the copy ---------------------------------------------------------------------
 
 
+def _exact(kind: type) -> bool:
+    """True for a type that cannot answer two readers differently.
+
+    No code of the caller's runs when one of these is read. Compared by
+    identity: looking the type up in a set would hash it, and that runs a
+    metaclass's ``__hash__`` and ``__eq__``, which the caller can write.
+    """
+    return (
+        kind is str
+        or kind is int
+        or kind is float
+        or kind is bool
+        or kind is _NONE_TYPE
+        or kind is dict
+        or kind is list
+        or kind is tuple
+    )
+
+
 class _Unreadable(Exception):
-    def __init__(self, reason: str) -> None:
+    """A value the copy refuses.
+
+    ``kind`` is ``deep``, ``many``, ``twice``, ``shared`` or ``other``.
+    """
+
+    def __init__(self, reason: str, kind: str = "other") -> None:
         super().__init__(reason)
         self.reason = reason
+        self.kind = kind
 
 
-def _number(value: object) -> object:
+def _number(value: object, finite: bool = True) -> object:
     """An exact ``bool``, ``int`` or ``float``, or ``None`` passed through.
 
     A subclass is read through the base type, never its own ``__str__``, so
     the copy's text is the number's. ``bool`` first: it is an ``int`` too.
+    ``finite`` refuses a NaN or an infinity, which a message cannot hold.
     """
     if value is None or type(value) is bool:
         return value
     if isinstance(value, int):
         return int.__int__(value)
     number = float.__float__(value)  # type: ignore[arg-type]
-    if not math.isfinite(number):
+    if finite and not math.isfinite(number):
         raise _Unreadable(_NOT_FINITE)
     return number
 
 
-def _key(name: object) -> object:
+def _key(name: object, finite: bool = True) -> object:
     if isinstance(name, str):
         return str.__str__(name)
     if name is None or isinstance(name, (bool, int, float)):
-        return _number(name)
+        return _number(name, finite)
     raise _Unreadable(f"holds a key JSON cannot hold, a {type_name(name)}")
 
 
@@ -255,26 +282,56 @@ class _Copy:
     would be given an earlier copy. A cycle, or nesting deeper than
     ``MAX_LEVELS`` counted through objects already copied, is refused, as is
     an object whose copy failed in an earlier message.
+
+    Each container is read once, through ``items()`` or by iterating, and
+    never again, so a type that answers differently on a second read has no
+    second read. ``exact`` stays true while everything copied was a plain
+    ``dict``, ``list``, ``tuple`` or scalar already.
+
+    ``values`` is given for tool-call arguments, which are written out as
+    JSON text and handed to a tool, and changes four things. A NaN or an
+    infinity is copied, as ``json.dumps`` writes one. At most ``values``
+    values are copied, the one the copy is called on included and keys not,
+    so a container that never runs out is refused; a list or mapping reached
+    a second time is counted again with everything in it, because it is
+    written out again. A container that holds containers and is reached a
+    second time is refused, because writing it out doubles it. A mapping
+    that yields one key twice is refused, because a ``dict`` keeps one of
+    the two values and the other would go unchecked.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, values: int | None = None) -> None:
         self.memo: dict[int, Any] = {}
         self.kept: list[object] = []
         self.levels: dict[int, int] = {}
         self.open: set[int] = set()
+        self.values = values
+        self.left = values
+        self.finite = values is None
+        self.exact = True
 
-    def __call__(self, value: object) -> Any:
+    def __call__(self, value: object, level: int = 0) -> Any:
         try:
-            return self._copy(value, 0)[0]
+            return self._copy(value, level)[0]
         finally:
             self.open.clear()
 
+    def _count(self, values: int) -> None:
+        if self.left is None:
+            return
+        self.left -= values
+        if self.left < 0:
+            raise _Unreadable(f"holds more than {self.values} values", "many")
+
     def _copy(self, value: object, level: int) -> tuple[Any, int]:
         """The copy, and how many levels of containers it holds at and below it."""
+        self._count(1)
+        if not _exact(type(value)):
+            self.exact = False
         if isinstance(value, str):
             return str.__str__(value), 0
         if value is None or isinstance(value, (bool, int, float)):
-            return _number(value), 0
+            return _number(value, self.finite), 0
         key = id(value)
         if key in self.open:
             raise _Unreadable("holds a cycle")
@@ -283,23 +340,32 @@ class _Copy:
             below = self.levels.get(id(found))
             if below is None:
                 raise _Unreadable("holds an object that could not be read")
+            if self.left is not None:
+                if below > 1:
+                    raise _Unreadable("holds a container of containers twice", "shared")
+                self._count(len(found))
             if level + below - 1 > MAX_LEVELS:
-                raise _Unreadable(_TOO_DEEP)
+                raise _Unreadable(_TOO_DEEP, "deep")
             return found, below
         if isinstance(value, Mapping):
             if level > MAX_LEVELS:
-                raise _Unreadable(_TOO_DEEP)
+                raise _Unreadable(_TOO_DEEP, "deep")
             as_dict: dict[Any, Any] = {}
             self._start(value, as_dict)
             below = 0
             for name, item in value.items():
                 copied, levels = self._copy(item, level + 1)
-                as_dict[_key(name)] = copied
+                if not _exact(type(name)):
+                    self.exact = False
+                named = _key(name, self.finite)
+                if self.left is not None and named in as_dict:
+                    raise _Unreadable("holds one key twice", "twice")
+                as_dict[named] = copied
                 below = max(below, levels)
             return as_dict, self._finish(value, as_dict, below)
         if isinstance(value, (list, tuple)):
             if level > MAX_LEVELS:
-                raise _Unreadable(_TOO_DEEP)
+                raise _Unreadable(_TOO_DEEP, "deep")
             as_list: list[Any] = []
             self._start(value, as_list)
             below = 0

@@ -6,8 +6,8 @@ policy a credential in the arguments denies the call instead of running the
 tool on a placeholder. `tool_result` takes what the tool returned and returns
 the text to give the model; a result that carries an override line is denied.
 
-Pass plain containers, such as the result of `json.loads`, and not a container
-type of your own.
+Run the tool with what `tool_call` returns. Arguments that hold a container type
+of your own come back as the plain copy that was checked.
 
 Run it with `python examples/check_tool_calls.py`.
 """

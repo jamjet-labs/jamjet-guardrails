@@ -60,7 +60,8 @@ Script: [check_a_conversation.py](../examples/check_a_conversation.py).
 `tool_call` checks the arguments a model wrote before the tool runs. Under
 `default` a redaction there denies the call instead of running the tool on a
 placeholder. `tool_result` checks what the tool returned before the model reads
-it. Pass plain containers, such as the result of `json.loads`.
+it. Run the tool with what `tool_call` returns: arguments that hold a container
+type of your own come back as the plain copy that was checked.
 
 ```python
 from jamjet_guardrails import Blocked, Guard
@@ -320,23 +321,23 @@ redacts or denies it, and 2 means no verdict was given. In a shell,
 `printf 'Mail alice@example.com' | jamjet-guardrails check --direction output`
 exits 1. A Python program gets the same record without the command, from
 `Guard().check(text).to_dict()`, and the text to use from
-`Guard().check(text).text`. A program that runs the command finds the installed
-one first; the block below does, and shows the two records are the same:
+`Guard().check(text).text`. A program that runs the command can start it with
+its own interpreter, `python -m jamjet_guardrails check`, so the script does not
+have to be on `PATH`. Python puts the current directory first on the import path
+for `-m`, so in a directory you do not trust, such as a repository you are about
+to `scan`, run the `jamjet-guardrails` script, or `python -P -m
+jamjet_guardrails` on Python 3.11 or later. The block below starts the command
+with `-m`, and shows the two records are the same:
 
 ```python
 import json
-import shutil
 import subprocess
-import sysconfig
+import sys
 
 from jamjet_guardrails import Guard
 
-scripts = sysconfig.get_path("scripts")
-command = shutil.which("jamjet-guardrails", path=scripts) or shutil.which("jamjet-guardrails")
-if command is None:
-    raise SystemExit("the jamjet-guardrails command is not installed")
 text = "Mail alice@example.com"
-run = [command, "check", "--direction", "output"]
+run = [sys.executable, "-m", "jamjet_guardrails", "check", "--direction", "output"]
 done = subprocess.run(run, input=text, capture_output=True, text=True, encoding="utf-8")
 verdict = json.loads(done.stdout)
 print(done.returncode, verdict.pop("content"))
@@ -425,8 +426,8 @@ Detail: "How it fails" in the [README](../README.md).
   `encoded-content`. It does not redact personal data in tool-call arguments.
 - The named policies leave `injection-phrases` out of the list for system and
   developer messages.
-- Pass tool-call arguments as plain containers. Nested deeper than 64 levels,
-  they are refused.
+- Run the tool with what `tool_call` returns. Arguments nested deeper than 64
+  levels are refused.
 - `files` and `models`, and `embeddings` on OpenAI, pass through a proxy
   unchecked: text sent through them is not read.
 - The proxies refuse `batches`. `stream=True` is refused unless the proxy is

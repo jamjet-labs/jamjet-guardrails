@@ -302,6 +302,19 @@ _T = TypeVar("_T")
 _NO_FIRST = "the wrapped function was called with no first argument to check"
 
 
+def _is_mapping(value: object) -> bool:
+    """True for a mapping, and False where asking raises.
+
+    A ``dict`` or a subclass of one is known from its type. For anything else
+    ``isinstance`` asks the object's ``__class__`` and the ABC's cache, and a
+    caller's type can make either raise.
+    """
+    try:
+        return isinstance(value, (dict, Mapping))
+    except Exception:  # noqa: BLE001 - whatever it is, it is not a mapping we can read
+        return False
+
+
 class Guard:
     """Checks text going in to a model and coming out of it, under one policy.
 
@@ -625,7 +638,10 @@ class Guard:
         checked as that value written out again, so a JSON escape reaches the
         checks as the character it stands for; any other string is checked as
         it is. Arguments that cannot be read faithfully (not JSON-safe, nested
-        too deeply, a key named twice, a lone surrogate) are refused.
+        too deeply, a key named twice, a lone surrogate, a mapping that holds
+        more than a million values or holds one container of containers in
+        two places) are refused. A mapping is read once, into a plain copy,
+        and the verdict is on that reading.
 
         A redact is a deny unless the policy's ``on_redact`` for ``tool_call``
         is ``"rewrite"``; then ``text`` is the rewritten JSON, and a rewrite
@@ -644,8 +660,13 @@ class Guard:
     def tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> str | Mapping[str, Any]:
         """The arguments to run the tool with. Raises ``Blocked`` on deny.
 
-        On allow, ``arguments`` itself. On a rewrite, the rewritten JSON text
-        for a string, or a new ``dict`` for a mapping.
+        On allow, ``arguments`` itself when it is a string or is made of plain
+        dicts, lists, tuples and scalars. A mapping holding any other type
+        comes back as the plain copy that was checked, a ``dict``, because
+        such a type can answer the tool differently than it answered the
+        check. On a rewrite, the rewritten JSON text for a string, or a new
+        ``dict`` for a mapping. Plain arguments are yours and are not
+        copied: do not change them from another thread while this runs.
         """
         result, arguments_to_use = self._check_call(name, arguments)
         _passed(result)
@@ -654,12 +675,19 @@ class Guard:
     def _check_call(
         self, name: str, arguments: str | Mapping[str, Any]
     ) -> tuple[GuardResult, object]:
-        """The result, and the arguments to hand back: given, or the rewrite as parsed."""
+        """The result, and the arguments to hand back.
+
+        Those are the ones given, the plain copy of a mapping that was not
+        plain, or the rewrite as parsed.
+        """
         name = _name(name)
-        if isinstance(arguments, str):
+        # By the type itself, once: `isinstance` also asks the object's
+        # `__class__`, which a caller's type can answer differently each time.
+        given: str | None = None
+        if issubclass(type(arguments), str):
             # An exact str from here on: `tool_call` hands `arguments` back on allow.
-            arguments = str.__str__(arguments)
-        elif not isinstance(arguments, Mapping):
+            arguments = given = str.__str__(cast("str", arguments))
+        elif not _is_mapping(arguments):
             raise TypeError(f"arguments must be a str or a mapping, not a {type_name(arguments)}")
         items, refused = self._name_item(name, "tool_call", "model")
         decoded = decode_arguments(arguments)
@@ -677,8 +705,9 @@ class Guard:
                 refused.append(Skipped(None, None, None, rewritten.reason))
                 return self._finish(items, [], refused, None, None), None
             return self._finish(items, [], refused, found.result.content, None), rewritten
-        given = arguments if isinstance(arguments, str) else decoded.text
-        return self._finish(items, [], refused, given, None), arguments
+        if given is not None:
+            return self._finish(items, [], refused, given, None), given
+        return self._finish(items, [], refused, decoded.text, None), decoded.value
 
     def check_tool_result(self, name: str, text: str) -> GuardResult:
         """Check what a tool returned, under the input list for origin ``tool``.
