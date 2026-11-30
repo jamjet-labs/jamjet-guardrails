@@ -115,11 +115,10 @@ def test_default_plus_model_is_refused_while_injection_is_not_installed(
     assert "use 'default'" in message
 
 
-# The name the message used to print an install command for. It is held on no
-# public index, so whoever registered it would be installed by the message; the
-# message names no package now. Built by parts, so `git grep` for the name finds
-# only the model id under training/.
-UNHELD_NAME = "jamjet-guardrails-" + "injection"
+# The name the message used to print an install command for. What holds it on
+# PyPI is a placeholder with no check in it, so an install command would fix
+# nothing; the message names no package.
+MODEL_PACKAGE_NAME = "jamjet-guardrails-" + "injection"
 NOT_RELEASED = "comes from a separate package that is not released yet"
 
 
@@ -130,7 +129,7 @@ def test_the_refusal_for_the_model_check_names_no_package_and_no_install_command
         load_policy("default+model")
     message = str(exc.value)
     assert "pip install" not in message, message
-    assert UNHELD_NAME not in message, message
+    assert MODEL_PACKAGE_NAME not in message, message
     # The two pages that describe this refusal say the same.
     root = Path(__file__).resolve().parent.parent
     for page, sentence in (

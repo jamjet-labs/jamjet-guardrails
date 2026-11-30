@@ -935,8 +935,9 @@ def test_every_adapter_distribution_ships_the_licence_it_declares(
     Apache-2.0 while breaching its section 4(a), and `pip download` would have
     returned no licence text for a redistributor to carry forward.
 
-    Parametrised over a named pair rather than a glob because a directory under
-    `packages/` that is not a distribution would make the glob silently right.
+    Parametrised over named distributions rather than a glob because a directory
+    under `packages/` that is not a distribution would make the glob silently
+    right. The placeholder is in the list too: it declares the same licence.
     Both directions of the archive are read: the wheel, which is what most
     installs get, and the sdist, which is what a distro packager rebuilds from.
     """

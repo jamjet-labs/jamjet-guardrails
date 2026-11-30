@@ -258,14 +258,15 @@ jobs:
 
   # The placeholder that holds the name `jamjet-guardrails-injection`. It has no
   # code, so this job runs no tests of its own: the checks on it live in the
-  # core suite (`tests/test_packaging.py`), which runs on every push and on the
-  # tag through ci.yml. A bare `pytest` here would find nothing, exit 5 and fail
-  # the publish.
+  # core suite (`tests/test_packaging.py`). A bare `pytest` here would find
+  # nothing, exit 5 and fail the publish.
   #
-  # What this job does hold is the artefact: the tag matches the version, one
-  # wheel and one sdist are built, and the wheel carries nothing but its own
-  # metadata and no dependency. When real code arrives, that last step fails and
-  # this job gets the test run and the wheel check the adapter jobs have.
+  # ci.yml runs that suite on the tag too, but nothing makes this job wait for
+  # it. So the steps below are the only gate before the upload: the tag matches
+  # the version, one wheel and one sdist are built, and the wheel carries
+  # nothing but its own metadata and no dependency. When real code arrives, that
+  # last step fails and this job gets the test run and the wheel check the
+  # adapter jobs have.
   publish-injection:
     if: startsWith(github.ref_name, 'injection-v')
     runs-on: ubuntu-latest

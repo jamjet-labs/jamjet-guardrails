@@ -35,6 +35,7 @@ and the header comment at the top of each workflow says how to do it.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from pathlib import Path
 from typing import Any
@@ -325,6 +326,14 @@ def test_each_release_tag_shape_fires_exactly_one_publish_job() -> None:
     jobs = document["jobs"]
     publishers = {name: job["if"] for name, job in jobs.items() if "if" in job}
     assert len(publishers) >= 4, f"expected a publish job per distribution, found {publishers}"
+
+    # The `if` on a job is never read unless the tag starts the workflow, so the
+    # filter is held too. PyYAML reads the key `on` as the boolean True.
+    patterns = document[True]["push"]["tags"]
+    for ref in _RELEASE_TAGS:
+        assert any(fnmatch.fnmatchcase(ref, pattern) for pattern in patterns), (
+            f"the tag {ref!r} matches none of {patterns}, so release.yml never starts for it"
+        )
 
     for ref, expected in _RELEASE_TAGS.items():
         firing = sorted(name for name, cond in publishers.items() if _fires(cond, ref))
