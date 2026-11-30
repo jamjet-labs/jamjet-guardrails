@@ -109,6 +109,12 @@ million-value bound, which applies there as well.
   record, the `check` command and what to do when a `Guard` raises. Its Python
   blocks are executed by `tests/test_readme.py` and their output compared with
   the block after each, as the README's are. The README links it first.
+- **The README shows the hidden-text case and says how to contribute.** Its
+  second example now sends two prompts, the plainly worded override line and
+  one that carries an instruction in Unicode tag characters, and prints both
+  refusals. It gains a row of badges and a Contributing section that points at
+  the miss report form, `CONTRIBUTING.md` and Discussions. It was under 150
+  lines and is now under 170.
 - **Nine more examples, thirteen in all.** `check_a_conversation.py`,
   `check_tool_calls.py`, `wrap_a_function.py`, `choose_a_policy.py`,
   `guard_an_openai_client.py` and `guard_a_client.py` (`Guard.openai` and
