@@ -96,6 +96,13 @@ class Counted(dict[str, Any]):
         return super().values()
 
 
+def _one_more_read() -> None:
+    """Count a read of a ``Bottomless``, and stop a test that would otherwise not end."""
+    Bottomless.reads += 1
+    if Bottomless.reads > Bottomless.limit:
+        raise RuntimeError("read too many times")
+
+
 class Bottomless(Mapping[str, Any]):
     """A mapping that builds a new mapping like itself on every read."""
 
@@ -103,9 +110,7 @@ class Bottomless(Mapping[str, Any]):
     limit = 10_000
 
     def __getitem__(self, key: str) -> Any:
-        Bottomless.reads += 1
-        if Bottomless.reads > Bottomless.limit:
-            raise RuntimeError("read too many times")
+        _one_more_read()
         return Bottomless()
 
     def __iter__(self) -> Iterator[str]:

@@ -2602,7 +2602,8 @@ def test_the_package_runs_as_a_module_and_is_the_same_command() -> None:
     )
     assert done.returncode == 1, done.stderr.decode()
     verdict = json.loads(done.stdout)
-    assert verdict.pop("content") == "Mail [REDACTED:EMAIL]"
+    content = verdict.pop("content")
+    assert content == "Mail [REDACTED:EMAIL]"
     assert verdict == Guard().check(text, direction="output").to_dict()
 
 
