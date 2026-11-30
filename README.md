@@ -148,7 +148,7 @@ text, 1 redacts or denies it, 2 means no verdict was given.
 ## Contributing
 
 - [Report a miss or a false alarm](https://github.com/jamjet-labs/jamjet-guardrails/issues/new?template=missed_or_false_detection.yml). Most reports become a corpus case, which is the most useful contribution this project takes.
-- [CONTRIBUTING.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/CONTRIBUTING.md) says how to add a corpus case or a check, and what CI does when a number moves.
+- [CONTRIBUTING.md](https://github.com/jamjet-labs/jamjet-guardrails/blob/main/CONTRIBUTING.md) says how to add a corpus case or a check, and what CI does when a number moves. The [good first issues](https://github.com/jamjet-labs/jamjet-guardrails/labels/good%20first%20issue) are small and say where to look.
 - Questions and ideas go in [Discussions](https://github.com/jamjet-labs/jamjet-guardrails/discussions). If this is useful to you, a star helps other people find it.
 
 ## Licence

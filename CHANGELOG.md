@@ -113,8 +113,8 @@ million-value bound, which applies there as well.
   second example now sends two prompts, the plainly worded override line and
   one that carries an instruction in Unicode tag characters, and prints both
   refusals. It gains a row of badges and a Contributing section that points at
-  the miss report form, `CONTRIBUTING.md` and Discussions. It was under 150
-  lines and is now under 170.
+  the miss report form, `CONTRIBUTING.md`, the good first issues and
+  Discussions. It was under 150 lines and is now under 170.
 - **Nine more examples, thirteen in all.** `check_a_conversation.py`,
   `check_tool_calls.py`, `wrap_a_function.py`, `choose_a_policy.py`,
   `guard_an_openai_client.py` and `guard_a_client.py` (`Guard.openai` and
