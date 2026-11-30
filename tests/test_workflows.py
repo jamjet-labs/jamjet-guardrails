@@ -266,6 +266,7 @@ _RELEASE_TAGS = {
     "v1.0.0-rc.1": "publish",
     "nemo-v0.1.0": "publish-nemo",
     "validators-v0.1.0": "publish-validators",
+    "injection-v0.0.1": "publish-injection",
 }
 
 
@@ -323,7 +324,7 @@ def test_each_release_tag_shape_fires_exactly_one_publish_job() -> None:
     document = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
     jobs = document["jobs"]
     publishers = {name: job["if"] for name, job in jobs.items() if "if" in job}
-    assert len(publishers) >= 3, f"expected a publish job per distribution, found {publishers}"
+    assert len(publishers) >= 4, f"expected a publish job per distribution, found {publishers}"
 
     for ref, expected in _RELEASE_TAGS.items():
         firing = sorted(name for name, cond in publishers.items() if _fires(cond, ref))

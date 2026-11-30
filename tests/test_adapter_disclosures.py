@@ -63,10 +63,19 @@ def _adapters() -> list[str]:
     A third adapter is covered without anyone remembering, which is the whole
     reason this repository derives its guards: the defect it produces more than
     any other is a guard written for whichever file its author had open.
+
+    A package with no `src/` directory is left out, by that property and not by
+    name: it ships no code, so it brings no framework that could reach the
+    network. `jamjet-guardrails-injection` is one today, a placeholder that
+    holds its name, and `tests/test_packaging.py` builds its wheel to hold that
+    it is empty. The day it gains a source tree it appears here and the test
+    below stops until someone has checked what it reaches.
     """
     if not PACKAGES.is_dir():
         return []
-    return sorted(p.name for p in PACKAGES.iterdir() if (p / "README.md").is_file())
+    return sorted(
+        p.name for p in PACKAGES.iterdir() if (p / "README.md").is_file() and (p / "src").is_dir()
+    )
 
 
 @_NO_ADAPTERS

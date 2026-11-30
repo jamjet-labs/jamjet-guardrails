@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# A placeholder. It holds the name on PyPI for a model check that is not
+# released yet, and it installs nothing: no module, no entry point and no
+# dependency. `tests/test_packaging.py` builds it and holds all three, so the
+# first real code added here fails a test and gets a README that says what it
+# does.
+[project]
+name = "jamjet-guardrails-injection"
+version = "0.0.1"
+description = "Placeholder. Holds the name for a jamjet-guardrails model check that is not released yet. Installs no code."
+readme = "README.md"
+license = "Apache-2.0"
+# Hatchling reads licence files from the project root, which is this directory,
+# so the text is copied here as it is for the two adapters.
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Sunil Prakash" }]
+dependencies = []
+keywords = ["guardrails", "placeholder"]
+classifiers = [
+  "Development Status :: 1 - Planning",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://github.com/jamjet-labs/jamjet-guardrails"
+Repository = "https://github.com/jamjet-labs/jamjet-guardrails"
+Issues = "https://github.com/jamjet-labs/jamjet-guardrails/issues"
+
+# No package to select, on purpose. Without this line hatchling refuses to
+# build a wheel that carries no module.
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
