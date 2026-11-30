@@ -591,6 +591,7 @@ def test_openai_attributes_off_the_guarded_paths_raise_and_name_the_path() -> No
     proxy = _openai(Server(chat_reply()))
     refused: dict[str, Callable[[], object]] = {
         "beta": lambda: proxy.beta,
+        "close": lambda: proxy.close,
         "completions": lambda: proxy.completions,
         "with_options": lambda: proxy.with_options,
         "with_raw_response": lambda: proxy.with_raw_response,
@@ -966,6 +967,7 @@ def test_anthropic_attributes_off_the_guarded_paths_raise_and_name_the_path() ->
     proxy = _anthropic(Server(anthropic_reply()))
     refused: dict[str, Callable[[], object]] = {
         "beta": lambda: proxy.beta,
+        "close": lambda: proxy.close,
         "completions": lambda: proxy.completions,
         "with_options": lambda: proxy.with_options,
         "with_raw_response": lambda: proxy.with_raw_response,

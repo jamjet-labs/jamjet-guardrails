@@ -2,7 +2,7 @@
 
 One class for both directions: LiteLLM calls `apply_guardrail` with the content
 of a request before the model sees it, and with the text of a reply before the
-client does. Verified against litellm 1.104.2.
+client does. Verified against litellm 1.111.1.
 """
 
 from __future__ import annotations
@@ -21,6 +21,11 @@ if TYPE_CHECKING:
     from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 
 AUDIT_LOG = logging.getLogger("jamjet_guardrails.litellm")
+# The proxy leaves the root logger at WARNING with no handler, so without these
+# lines the audit records go nowhere. Swap the handler to send them elsewhere.
+AUDIT_LOG.setLevel(logging.INFO)
+if not AUDIT_LOG.handlers:
+    AUDIT_LOG.addHandler(logging.StreamHandler())
 
 DEFAULT_CHECKS = ("injection-structural", "pii", "secrets")
 
@@ -44,7 +49,7 @@ class JamjetGuardrail(CustomGuardrail):
     def __init__(
         self, jamjet_checks: Any = DEFAULT_CHECKS, allow_streaming: Any = False, **kwargs: Any
     ) -> None:
-        # litellm 1.104.2 catches ValueError and TypeError from a guardrail's
+        # litellm 1.111.1 catches ValueError and TypeError from a guardrail's
         # constructor, logs them, and starts the proxy WITHOUT that guardrail.
         # A typo in config.yaml must stop the proxy instead, so every error is
         # re-raised as one it does not catch.
@@ -68,19 +73,6 @@ class JamjetGuardrail(CustomGuardrail):
             raise RuntimeError(f"jamjet-guardrails is misconfigured: {error}") from error
         self.allow_streaming = allow_streaming
         super().__init__(**kwargs)
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        # litellm 1.104.2 routes a guardrail to `apply_guardrail` only when the
-        # method is defined on the guardrail's own class. A subclass that only
-        # inherits it is dispatched to the default hooks, which do nothing, so
-        # the proxy would run with no checks and no error.
-        super().__init_subclass__(**kwargs)
-        if "apply_guardrail" not in cls.__dict__:
-            raise TypeError(
-                f"{cls.__name__} must define apply_guardrail itself: litellm only calls "
-                "apply_guardrail when it is defined on the class, not inherited. Re-declare "
-                "it and call super().apply_guardrail(...)."
-            )
 
     def _refuse(self, results: list[GuardResult]) -> None:
         """Raise the proxy's block on a deny, naming what fired and never the content."""
