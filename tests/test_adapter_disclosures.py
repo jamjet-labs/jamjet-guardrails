@@ -63,10 +63,28 @@ def _adapters() -> list[str]:
     A third adapter is covered without anyone remembering, which is the whole
     reason this repository derives its guards: the defect it produces more than
     any other is a guard written for whichever file its author had open.
+
+    A package whose wheel target selects nothing is left out, by that property
+    and not by name: it ships no code, so it brings no framework that could
+    reach the network. `jamjet-guardrails-injection` is one today, a placeholder
+    that holds its name, and `tests/test_packaging.py` builds its wheel to hold
+    that it is empty. The day it ships code that line goes, it appears here, and
+    the test below stops until someone has checked what it reaches.
     """
     if not PACKAGES.is_dir():
         return []
-    return sorted(p.name for p in PACKAGES.iterdir() if (p / "README.md").is_file())
+    return sorted(
+        p.name for p in PACKAGES.iterdir() if (p / "README.md").is_file() and not _ships_nothing(p)
+    )
+
+
+def _ships_nothing(package: Path) -> bool:
+    """Whether the package tells hatchling to build a wheel with no files in it.
+
+    Read as text because `tomllib` is 3.11+ and this suite runs on 3.10.
+    """
+    lines = (package / "pyproject.toml").read_text(encoding="utf-8").splitlines()
+    return any(line.strip() == "bypass-selection = true" for line in lines)
 
 
 @_NO_ADAPTERS

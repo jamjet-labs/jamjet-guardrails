@@ -17,13 +17,13 @@
 name: Release
 on:
   push:
-    # Three distributions, three tag prefixes, one workflow. `v*` is the core;
-    # the adapters carry their own names so a release of one cannot move the
+    # Four distributions, four tag prefixes, one workflow. `v*` is the core;
+    # the others carry their own names so a release of one cannot move the
     # version of another. Each job below is gated on its own prefix, and the
     # gates must stay mutually exclusive: `nemo-v0.1.0` does not start with `v`,
     # so the core job's `if` is what keeps a core publish from firing on an
     # adapter tag now that this workflow answers to more than one.
-    tags: ["v*", "nemo-v*", "validators-v*"]
+    tags: ["v*", "nemo-v*", "validators-v*", "injection-v*"]
 jobs:
   publish:
     # `!contains(..., '-v')` is not belt and braces, it is the whole condition
@@ -43,7 +43,7 @@ jobs:
     # refuses everywhere else.
     #
     # `tests/test_workflows.py::test_each_release_tag_shape_fires_exactly_one_publish_job`
-    # evaluates all three conditions against all three tag shapes.
+    # evaluates every condition against every tag shape.
     if: startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-v')
     runs-on: ubuntu-latest
     environment: pypi
@@ -133,7 +133,7 @@ jobs:
   # wheel and one sdist, an assertion about what is INSIDE the wheel, and only
   # then a publish.
   #
-  # `environment: pypi` on all three. Trusted publishing is configured per
+  # `environment: pypi` on every publish job. Trusted publishing is configured per
   # PROJECT on PyPI, so each distribution needs its own publisher entry there
   # naming this repository, this workflow and this environment.
   #
@@ -255,3 +255,63 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
           packages-dir: packages/jamjet-guardrails-validators/dist
+
+  # The placeholder that holds the name `jamjet-guardrails-injection`. It has no
+  # code, so this job runs no tests of its own: the checks on it live in the
+  # core suite (`tests/test_packaging.py`). A bare `pytest` here would find
+  # nothing, exit 5 and fail the publish.
+  #
+  # ci.yml runs that suite on the tag too, but nothing makes this job wait for
+  # it. So the steps below are the only gate before the upload: the tag matches
+  # the version, one wheel and one sdist are built, and the wheel carries
+  # nothing but its own metadata and no dependency. When real code arrives, that
+  # last step fails and this job gets the test run and the wheel check the
+  # adapter jobs have.
+  publish-injection:
+    if: startsWith(github.ref_name, 'injection-v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: packages/jamjet-guardrails-injection
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          # 3.12: the tag check uses tomllib (3.11+). The wheel is py3-none-any.
+          python-version: "3.12"
+      - name: Tag must match the packaged version
+        run: |
+          TAG="${GITHUB_REF_NAME#injection-v}"
+          VER=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          test "$TAG" = "$VER" || { echo "tag $TAG != pyproject version $VER"; exit 1; }
+      - run: pip install build
+      - run: python -m build
+      - name: Exactly one wheel and one sdist
+        run: |
+          test "$(ls dist/*.whl | wc -l)" -eq 1
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 1
+      - name: The wheel must carry no code and no dependency
+        run: |
+          python - <<'PY'
+          import glob, sys, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          archive = zipfile.ZipFile(wheel)
+          names = archive.namelist()
+          assert names, f"{wheel} is empty"
+          stray = [n for n in names if ".dist-info/" not in n]
+          if stray:
+              sys.exit(f"{wheel} ships files outside its metadata: {stray}")
+          if any(n.endswith("entry_points.txt") for n in names):
+              sys.exit(f"{wheel} declares an entry point; a placeholder registers nothing")
+          metadata = archive.read(next(n for n in names if n.endswith("/METADATA"))).decode()
+          if "Requires-Dist:" in metadata:
+              sys.exit(f"{wheel} declares a dependency; a placeholder installs nothing else")
+          print(f"{wheel} carries {len(names)} files, all metadata")
+          PY
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        with:
+          packages-dir: packages/jamjet-guardrails-injection/dist

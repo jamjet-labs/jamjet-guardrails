@@ -1183,7 +1183,8 @@ def test_the_model_policy_raises_while_its_package_is_not_released() -> None:
 
     `Guard("default+model")` has to raise the error it names, and that error
     says the package is not released and points at `default`. It names no
-    package and prints no install command: the name is held on no public index.
+    package and prints no install command: what holds the name on PyPI is a
+    placeholder with no check in it, and installing that fixes nothing.
     When the package exists and is installed, this skips, and the README
     sentence is the next thing to change.
     """

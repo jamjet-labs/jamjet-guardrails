@@ -912,9 +912,12 @@ def test_the_wheel_carries_a_notice_for_every_licence_it_declares(built: tuple[P
 
 
 ADAPTERS = ("jamjet-guardrails-nemo", "jamjet-guardrails-validators")
+#: The distribution that holds a name and ships nothing. Not an adapter, and
+#: listed apart so the test below it can hold exactly that.
+PLACEHOLDER = "jamjet-guardrails-injection"
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", (*ADAPTERS, PLACEHOLDER))
 def test_every_adapter_distribution_ships_the_licence_it_declares(
     adapter: str, tmp_path: Path
 ) -> None:
@@ -932,8 +935,9 @@ def test_every_adapter_distribution_ships_the_licence_it_declares(
     Apache-2.0 while breaching its section 4(a), and `pip download` would have
     returned no licence text for a redistributor to carry forward.
 
-    Parametrised over a named pair rather than a glob because a directory under
-    `packages/` that is not a distribution would make the glob silently right.
+    Parametrised over named distributions rather than a glob because a directory
+    under `packages/` that is not a distribution would make the glob silently
+    right. The placeholder is in the list too: it declares the same licence.
     Both directions of the archive are read: the wheel, which is what most
     installs get, and the sdist, which is what a distro packager rebuilds from.
     """
@@ -965,3 +969,47 @@ def test_every_adapter_distribution_ships_the_licence_it_declares(
         assert any(name.endswith("/LICENSE") for name in archive.getnames()), (
             f"{adapter}'s sdist carries no LICENSE"
         )
+
+
+@pytest.mark.skipif(
+    not (ROOT / "packages").is_dir(),
+    reason="packages/ is excluded from the source distribution by design",
+)
+def test_the_placeholder_distribution_installs_nothing(tmp_path: Path) -> None:
+    """`jamjet-guardrails-injection` on PyPI is a name and nothing else.
+
+    Its README says it installs no code and adds no check. That is a claim about
+    the wheel, so the wheel is built and read: every file is metadata, there is
+    no entry point, and there is no dependency. An entry point in the checks
+    group would change what `Guard("default+model")` does for anyone who
+    installed it, and a module named `jamjet_guardrails_injection` would make
+    `tests/test_readme.py` skip the test that holds the "coming" sentence.
+
+    This fails on the first real code added to that directory, on purpose. The
+    README, this test and `tests/test_adapter_disclosures.py` all change then.
+    """
+    project = ROOT / "packages" / PLACEHOLDER
+    done = subprocess.run(
+        [sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", str(tmp_path)],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, f"{PLACEHOLDER} build failed:\n{done.stdout}\n{done.stderr}"
+    wheels = list(tmp_path.glob("*.whl"))
+    assert len(wheels) == 1, f"built {wheels}"
+
+    with zipfile.ZipFile(wheels[0]) as archive:
+        names = archive.namelist()
+        headers = archive.read(next(n for n in names if n.endswith("/METADATA"))).decode()
+    assert names, "the wheel is empty"
+    assert [n for n in names if ".dist-info/" not in n] == [], names
+    assert not any(n.endswith("entry_points.txt") for n in names), names
+    assert "Requires-Dist:" not in headers, headers
+    assert "Development Status :: 1 - Planning" in headers
+
+    readme = " ".join((project / "README.md").read_text(encoding="utf-8").split())
+    assert "It installs no code and adds no check." in readme
+    assert "is not released yet" in readme
+    assert not (project / "src").exists(), "the placeholder has grown a source tree"
