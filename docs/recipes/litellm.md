@@ -291,7 +291,7 @@ curl -s http://localhost:4000/v1/chat/completions -H "Authorization: Bearer $LIT
 ```
 
 It passes, and the reply comes back as it did the first time. This recipe runs
-three checks and none of them reads plain words. The README's first example
+three checks and none of them reads plain words. The README's second example
 refuses this same line, because `Guard()` there runs the `default` policy,
 which has `injection-phrases` in it. To refuse it at the proxy, add
 `injection-phrases` to `jamjet_checks` in the config and start the proxy again.

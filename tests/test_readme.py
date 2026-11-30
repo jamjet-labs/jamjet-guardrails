@@ -1411,12 +1411,47 @@ def test_the_counts_the_moved_paragraphs_state_are_the_counts_in_the_repository(
     )
 
 
+def test_the_hidden_prompt_shows_as_the_line_the_readme_says() -> None:
+    """ "The second prompt shows as `Summarise this page.`" and "the rest is
+    Unicode tag characters, which mirror ASCII" are read off the example: the
+    prompt it sends last, with the tag block taken out and with it read back."""
+    namespace: dict[str, Any] = {"__name__": "__readme__"}
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(_blocks("python")[1], "README block 1", "exec"), namespace)  # noqa: S102
+    prompt = namespace["prompt"]
+    tags = [c for c in prompt if 0xE0000 <= ord(c) <= 0xE007F]
+    shown = "".join(c for c in prompt if c not in tags)
+    assert tags, "the README's second prompt carries no tag characters"
+    # One run at the end and nothing after it: what shows is all that shows.
+    assert prompt == shown + "".join(tags)
+    said = _flat(_section("## Protect one LLM call"))
+    assert f"The second prompt shows as `{shown}`" in said
+    assert "The rest is Unicode tag characters, which mirror ASCII invisibly." in said
+
+
+def test_the_miss_report_link_opens_a_form_this_repository_has() -> None:
+    section = _section("## Contributing")
+    linked = re.search(r"/issues/new\?template=([\w.-]+)\)", section)
+    assert linked is not None, "the README no longer links the miss report form"
+    form = ROOT / ".github" / "ISSUE_TEMPLATE" / linked.group(1)
+    assert form.is_file(), f"{linked.group(1)} is not an issue form in this repository"
+    # The sentence beside the link is the form's own.
+    words = "become a corpus case, which is the most useful contribution this project takes"
+    assert words in _flat(form.read_text(encoding="utf-8"))
+    assert words in _flat(section)
+
+
 def test_the_readme_is_as_short_as_the_changelog_says() -> None:
-    """ "Under 150 lines" is a number the CHANGELOG publishes about this page."""
+    """ "Under 170 lines" is a number the CHANGELOG publishes about this page.
+
+    0.6.0 published "under 150". 0.6.1 added the badges, the hidden-text prompt
+    and the Contributing section, and published the new figure beside the old.
+    """
     lines = len(_text().splitlines())
     changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
     assert "rewritten for a first visit, in under 150 lines" in changelog
-    assert lines < 150, f"the README is {lines} lines; the CHANGELOG says under 150"
+    assert "It was under 150 lines and is now under 170." in changelog
+    assert lines < 170, f"the README is {lines} lines; the CHANGELOG says under 170"
 
 
 def test_a_call_refused_before_anything_is_checked_writes_no_record() -> None:
