@@ -644,8 +644,12 @@ class Guard:
     def tool_call(self, name: str, arguments: str | Mapping[str, Any]) -> str | Mapping[str, Any]:
         """The arguments to run the tool with. Raises ``Blocked`` on deny.
 
-        On allow, ``arguments`` itself. On a rewrite, the rewritten JSON text
-        for a string, or a new ``dict`` for a mapping.
+        On allow, ``arguments`` itself when it is a string or is made of plain
+        dicts, lists, tuples and scalars. A mapping holding any other type
+        comes back as the plain copy that was checked, a ``dict``, because
+        such a type can answer the tool differently than it answered the
+        check. On a rewrite, the rewritten JSON text for a string, or a new
+        ``dict`` for a mapping.
         """
         result, arguments_to_use = self._check_call(name, arguments)
         _passed(result)
@@ -677,8 +681,9 @@ class Guard:
                 refused.append(Skipped(None, None, None, rewritten.reason))
                 return self._finish(items, [], refused, None, None), None
             return self._finish(items, [], refused, found.result.content, None), rewritten
-        given = arguments if isinstance(arguments, str) else decoded.text
-        return self._finish(items, [], refused, given, None), arguments
+        if isinstance(arguments, str):
+            return self._finish(items, [], refused, arguments, None), arguments
+        return self._finish(items, [], refused, decoded.text, None), decoded.value
 
     def check_tool_result(self, name: str, text: str) -> GuardResult:
         """Check what a tool returned, under the input list for origin ``tool``.

@@ -8,7 +8,58 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
-## [Unreleased]
+## [0.6.1] - Unreleased
+
+### Added
+
+- **`python -m jamjet_guardrails`** runs the `jamjet-guardrails` command, with
+  `check` and `scan`, for a program or a shell where the console script is not
+  on `PATH`. The usage guide and `examples/run_the_check_command.py` now start
+  the command this way.
+
+### Changed
+
+- **`Guard.tool_call` returns the checked copy for a mapping that is not
+  plain.** On allow it still returns `arguments` itself for a string, and for a
+  mapping made only of `dict`, `list`, `tuple`, `str`, `int`, `float`, `bool`
+  and `None`. A mapping that holds any other type, such as an `OrderedDict`, a
+  `MappingProxyType` or a `str` enum, now comes back as a new plain `dict`,
+  where 0.6.0 returned the object it was given. In that copy every mapping is
+  a `dict`, so a `defaultdict` loses its factory, every tuple is a `list`, and
+  an enum member or other subclass of `str`, `int` or `float` is the plain
+  value it holds. It is the JSON the checks read, as Python objects. Run the
+  tool with the returned value. `check_tool_call` returns only the verdict, so
+  a container type that reports different contents on a later read can still
+  hand the tool what was not checked: pass it plain containers.
+- **Arguments that hold more than 1,000,000 values are refused**, with the
+  reason "arguments hold more than 1000000 values". Every list item and
+  mapping value at any depth counts as one, and keys are not counted. 0.6.0
+  read however many there were, and did not finish on a mapping whose keys
+  never ran out. This applies to arguments given as Python objects, not to a
+  JSON string.
+- Arguments 0.6.0 refused are still refused. Where a cycle, shared objects and
+  too many levels are all present, the reason reported can be a different one
+  of the three.
+
+### Fixed
+
+- **Tool-call arguments given as Python objects are copied once, and the copy
+  is what is checked.** 0.6.0 read a caller's containers up to three times: to
+  look for sharing, to measure depth and to write the text the checks read. It
+  published as a limit that a container type which answers those reads
+  differently was outside what a `Guard` can vouch for. Every container is now
+  read one time into plain dicts, lists and scalars, and the sharing check, the
+  64-level bound and the checked text all come from that copy. Three cases
+  that got past 0.6.0 are closed: a `dict` subclass whose `values()` is empty
+  nested past the 64-level bound; a mapping that builds a new child on every
+  read was never finished; and a cycle placed before a graph of shared
+  objects took time that doubled with each level. A fourth is closed for
+  `tool_call` only: a `list` subclass whose `__iter__` is empty is still
+  checked as `[]`, and `tool_call` now returns that empty list where 0.6.0
+  returned the object with its items. `check_tool_call` still allows it, and
+  what the caller then gives the tool is the caller's. None of the four can
+  come from model output or parsed JSON. Each needs a Python type the caller
+  wrote.
 
 ### Documentation
 
@@ -1820,7 +1871,7 @@ First release.
   changes are in [corpora/NOTICE.md](corpora/NOTICE.md). The wheel contains code
   only.
 
-[Unreleased]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.0...HEAD
+[0.6.1]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.0...v0.4.1

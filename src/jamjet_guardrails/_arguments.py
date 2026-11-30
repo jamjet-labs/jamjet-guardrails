@@ -6,6 +6,12 @@ escape reaches the checks as the character it stands for. Any other string is
 checked as it is. ``encode_rewrite`` turns a rewritten text back into the form
 the arguments came in, or refuses one that no longer parses.
 
+A mapping is copied once into plain dicts, lists and scalars before anything
+else reads it, and the sharing check, the depth bound and the JSON text all
+come from that copy. A container type of the caller's own can answer two
+readers differently; the copy cannot, so what is checked is one reading, and
+``Arguments.value`` hands that reading back.
+
 Arguments that nest deeper than ``MAX_LEVELS``, as a mapping or as a string,
 are refused before they are parsed or written out, a string whether or not it
 is JSON. Without that bound the answer was the interpreter's and the stack's:
@@ -18,14 +24,20 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import accumulate
 from typing import Any, Literal
 
-from jamjet_guardrails._messages import MAX_LEVELS
+from jamjet_guardrails._messages import MAX_LEVELS, _Copy, _Unreadable
 
 Form = Literal["raw", "json", "mapping"]
+
+#: How many values a mapping of arguments may hold: every item of every list
+#: and every value of every mapping in it, at any depth, a container counted
+#: as one value where it is held. Keys are not counted. Depth has a bound and
+#: so does width: a mapping whose keys never run out would otherwise be read
+#: without end.
+MAX_VALUES = 1_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,10 +52,15 @@ class Arguments:
     ``form`` says how a rewrite goes back: ``raw`` (a string that is not JSON,
     returned as rewritten), ``json`` (a JSON string, rewritten as JSON text),
     ``mapping`` (a mapping, rewritten text parsed back into a ``dict``).
+
+    For a mapping, ``value`` is what to hand back when nothing was rewritten:
+    the caller's own object when it was plain dicts, lists, tuples and scalars
+    all the way down, and otherwise the plain copy the text was written from.
     """
 
     text: str
     form: Form
+    value: object = None
 
 
 class _RepeatedKey(Exception):
@@ -63,6 +80,7 @@ _NOT_JSON = object()
 
 
 _TOO_DEEP = "arguments nest too deeply to read"
+_NOT_JSON_SAFE = "arguments are not JSON-safe"
 
 # A JSON string from its opening quote to its closing one, or to the end of the
 # text when it has none, so no quote is read twice. The two parts of the loop
@@ -82,35 +100,6 @@ def _text_nests_too_deeply(text: str) -> bool:
     """
     brackets = _BRACKET.findall(_STRING.sub("", text))
     return max(accumulate(map(_STEP.__getitem__, brackets)), default=0) > MAX_LEVELS
-
-
-def _nests_too_deeply(value: object) -> bool:
-    """True if containers hold containers more than ``MAX_LEVELS`` deep, short of a cycle.
-
-    A cycle is not followed round, and is left for ``_dump`` to name. Sharing is
-    refused before this runs, so the walk is over a tree.
-    """
-    open_: set[int] = set()
-    pending: list[tuple[object, int]] = [(value, 1)]
-    while pending:
-        node, level = pending.pop()
-        if level == 0:
-            open_.discard(id(node))
-            continue
-        if isinstance(node, Mapping):
-            children = list(node.values())
-        elif isinstance(node, (list, tuple)):
-            children = list(node)
-        else:
-            continue
-        if level > MAX_LEVELS:
-            return True
-        if id(node) in open_:
-            continue
-        open_.add(id(node))
-        pending.append((node, 0))
-        pending.extend((child, level + 1) for child in children)
-    return False
 
 
 def _parse(text: str) -> object:
@@ -135,19 +124,37 @@ def _parse(text: str) -> object:
         return Refusal("arguments hold a value JSON cannot read")
 
 
-def _as_dict(value: object) -> object:
-    if isinstance(value, Mapping):
-        return dict(value)
-    raise TypeError
-
-
 def _dump(value: object) -> str | Refusal:
     try:
         # `ensure_ascii=False`: a hidden character reaches the checks as itself,
         # not as a `\u` escape no check reads.
-        return json.dumps(value, ensure_ascii=False, default=_as_dict)
+        return json.dumps(value, ensure_ascii=False)
     except Exception:  # noqa: BLE001 - any failure to serialise is a refusal
-        return Refusal("arguments are not JSON-safe")
+        return Refusal(_NOT_JSON_SAFE)
+
+
+def _plain(arguments: object) -> tuple[Any, bool] | Refusal:
+    """One plain copy of a mapping of arguments, and whether it was plain already.
+
+    Every container is read once here and not again. Nesting is counted from
+    the outermost container as level one. A cycle, a value JSON cannot hold and
+    a read that raises are all "not JSON-safe", as they were when ``json.dumps``
+    was what found them.
+    """
+    # One more than the bound: the copier also counts the outermost container,
+    # which is the arguments and not a value they hold.
+    copier = _Copy(finite=False, values=MAX_VALUES + 1)
+    try:
+        copied = copier(arguments, 1)
+    except _Unreadable as unreadable:
+        if unreadable.kind == "deep":
+            return Refusal(_TOO_DEEP)
+        if unreadable.kind == "many":
+            return Refusal(f"arguments hold more than {MAX_VALUES} values")
+        return Refusal(_NOT_JSON_SAFE)
+    except Exception:  # noqa: BLE001 - a mapping that cannot be read is not JSON
+        return Refusal(_NOT_JSON_SAFE)
+    return copied, copier.exact
 
 
 def _shares(value: object) -> bool:
@@ -159,8 +166,8 @@ def _shares(value: object) -> bool:
     in Python wherever it appears. A container that holds no containers, such
     as one list of recipients under both ``to`` and ``cc``, is written out
     once per place it is reached from and doubles nothing, so reaching it
-    again is not sharing; the walk goes no further into it. A cycle is left
-    for ``_dump`` to name.
+    again is not sharing; the walk goes no further into it. ``value`` is the
+    plain copy, which holds no cycle and only dicts and lists.
     """
     seen: set[int] = set()
     open_: set[int] = set()
@@ -170,18 +177,18 @@ def _shares(value: object) -> bool:
         if leaving:
             open_.discard(id(node))
             continue
-        if isinstance(node, Mapping):
+        if type(node) is dict:
             children = list(node.values())
-        elif isinstance(node, (list, tuple)):
-            children = list(node)
+        elif type(node) is list:
+            children = node
         else:
             continue
         if not children:
             continue
         if id(node) in open_:
-            return False
+            continue
         if id(node) in seen:
-            if any(isinstance(child, (Mapping, list, tuple)) for child in children):
+            if any(type(child) is dict or type(child) is list for child in children):
                 return True
             continue
         seen.add(id(node))
@@ -193,19 +200,6 @@ def _shares(value: object) -> bool:
 
 def decode_arguments(arguments: object) -> Arguments | Refusal:
     """The text to check for a ``str`` or ``Mapping`` of tool-call arguments."""
-    if not isinstance(arguments, str):
-        try:
-            shared = _shares(arguments)
-        except Exception:  # noqa: BLE001 - a mapping that cannot be read is not JSON
-            return Refusal("arguments are not JSON-safe")
-        if shared:
-            return Refusal("arguments share an object")
-        try:
-            too_deep = _nests_too_deeply(arguments)
-        except Exception:  # noqa: BLE001 - as for `_shares`
-            return Refusal("arguments are not JSON-safe")
-        if too_deep:
-            return Refusal(_TOO_DEEP)
     if isinstance(arguments, str):
         value = _parse(arguments)
         if value is _NOT_JSON:
@@ -214,8 +208,16 @@ def decode_arguments(arguments: object) -> Arguments | Refusal:
             return value
         text = _dump(value)
         return text if isinstance(text, Refusal) else Arguments(text, "json")
-    text = _dump(arguments)
-    return text if isinstance(text, Refusal) else Arguments(text, "mapping")
+    copied = _plain(arguments)
+    if isinstance(copied, Refusal):
+        return copied
+    plain, exact = copied
+    if _shares(plain):
+        return Refusal("arguments share an object")
+    text = _dump(plain)
+    if isinstance(text, Refusal):
+        return text
+    return Arguments(text, "mapping", arguments if exact else plain)
 
 
 def encode_rewrite(form: Form, text: str) -> object:

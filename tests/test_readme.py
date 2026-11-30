@@ -1557,20 +1557,23 @@ def test_the_checks_page_says_what_is_read_raw_and_what_is_left_unread() -> None
         assert sentence in page, sentence
 
 
-_NOT_VOUCHED_FOR = (
-    "Tool-call arguments given as Python objects are read as if they were plain dicts, "
-    "lists, tuples and scalars. A container type of your own that reports different "
-    "contents depending on how or when it is read is outside what a `Guard` can vouch "
-    "for: text in it can go unchecked, it can nest past the 64-level bound, or the check "
-    "may not end. Pass plain containers, such as the result of `json.loads`."
+_ONE_READING = (
+    "Tool-call arguments given as Python objects are copied once into plain dicts, lists "
+    "and scalars, and the copy is what is checked. Each container is read one time. "
+    "`tool_call` returns your own object when it was plain dicts, lists, tuples and "
+    "scalars already, and the copy when it held any other type, so run the tool with what "
+    "`tool_call` returns. `check_tool_call` returns only the verdict: a container type of "
+    "your own that reports different contents on a later read can still hand the tool "
+    "what was not checked, so pass it plain containers, such as the result of "
+    "`json.loads`. Arguments that hold more than 1,000,000 values are refused."
 )
 
 
-def test_a_container_type_of_your_own_is_said_to_be_outside_what_a_guard_vouches_for() -> None:
-    """Run here: one such type has its text go unchecked, and a plain list is read."""
+def test_the_checks_page_says_what_is_vouched_for_in_arguments_given_as_objects() -> None:
+    """Run here: the copy is what `tool_call` returns, and `check_tool_call` only reports."""
     from collections.abc import Iterator
 
-    from jamjet_guardrails import Guard
+    from jamjet_guardrails import Guard, _arguments
 
     class ReadsDifferently(list[str]):
         def __iter__(self) -> Iterator[str]:
@@ -1580,10 +1583,17 @@ def test_a_container_type_of_your_own_is_said_to_be_outside_what_a_guard_vouches
     guard = Guard()
     plain = guard.check_tool_call("f", {"q": [key]})
     assert [s.reason for s in plain.refused] == ["redaction blocked by policy (secrets)"]
-    own = guard.check_tool_call("f", {"q": ReadsDifferently([key])})
-    assert (own.decision, own.refused) == ("allow", ())
-    assert _NOT_VOUCHED_FOR in _flat(_text(CHECKS_PAGE))
-    assert _NOT_VOUCHED_FOR in _flat(_text(ROOT / "CHANGELOG.md"))
+    own = {"q": ReadsDifferently([key])}
+    # The verdict is on the one reading, which was empty, and the caller's object
+    # still indexes to the key: this is what the page says `check_tool_call` leaves open.
+    assert guard.check_tool_call("f", own).decision == "allow"
+    assert own["q"][0] == key
+    # `tool_call` returns that reading, so the tool is not handed the key.
+    assert guard.tool_call("f", own) == {"q": []}
+    ours = {"q": ["a"], "n": (1, 2.5, None, True)}
+    assert guard.tool_call("f", ours) is ours
+    assert _arguments.MAX_VALUES == 1_000_000
+    assert _ONE_READING in _flat(_text(CHECKS_PAGE))
 
 
 def test_the_readme_names_the_proxies_and_the_checks_page_links_the_adapters() -> None:

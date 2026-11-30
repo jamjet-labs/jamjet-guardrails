@@ -6,8 +6,9 @@ null on a deny. Exit 0 allows the text, 1 redacts or denies it, and 2 means no
 verdict was given. In a shell, `printf 'Mail alice@example.com' |
 jamjet-guardrails check --direction output` is the second call below.
 
-This script finds the installed command, runs it, and prints the exit code, the
-decision and `content`. It then compares the record with
+This script starts the command with its own interpreter, `python -m
+jamjet_guardrails check`, so the script does not have to be on `PATH`. It prints
+the exit code, the decision and `content`, then compares the record with
 `Guard().check(text).to_dict()` run in this process, which is the same record:
 a Python program does not need the command.
 
@@ -15,23 +16,17 @@ Run it with `python examples/run_the_check_command.py`.
 """
 
 import json
-import shutil
 import subprocess
 import sys
-import sysconfig
 
 from jamjet_guardrails import Direction, Guard
 
-scripts = sysconfig.get_path("scripts")
-found = shutil.which("jamjet-guardrails", path=scripts) or shutil.which("jamjet-guardrails")
-if found is None:
-    sys.exit("the jamjet-guardrails command is not installed; run pip install jamjet-guardrails")
-command: str = found
+command = [sys.executable, "-m", "jamjet_guardrails"]
 
 
 def check(text: str, direction: Direction = "input", policy: str = "default") -> None:
     done = subprocess.run(
-        [command, "check", "--direction", direction, "--policy", policy],
+        [*command, "check", "--direction", direction, "--policy", policy],
         input=text,
         capture_output=True,
         text=True,

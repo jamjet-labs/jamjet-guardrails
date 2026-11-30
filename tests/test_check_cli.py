@@ -2574,3 +2574,54 @@ def test_only_the_exact_word_check_selects_the_command(first: str) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main([first])
     assert exit_info.value.code == 2
+
+
+# ==========================================================================
+# `python -m jamjet_guardrails`
+# ==========================================================================
+
+
+def test_the_package_runs_as_a_module_and_is_the_same_command() -> None:
+    """`python -m jamjet_guardrails check` for a program that cannot find the script.
+
+    The console script lands in a directory that is not always on `PATH`, a
+    `pip install --user` layout for one, and a program then had to go looking
+    for it. The module form needs only the interpreter the package is installed
+    for. It is held to the record `Guard` itself gives, as the script is.
+    """
+    from jamjet_guardrails import Guard
+
+    text = "Mail alice@example.com"
+    done = subprocess.run(
+        [sys.executable, "-m", "jamjet_guardrails", "check", "--direction", "output"],
+        input=text.encode(),
+        capture_output=True,
+        check=False,
+        env=_env(),
+        timeout=180,
+    )
+    assert done.returncode == 1, done.stderr.decode()
+    verdict = json.loads(done.stdout)
+    assert verdict.pop("content") == "Mail [REDACTED:EMAIL]"
+    assert verdict == Guard().check(text, direction="output").to_dict()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "usage"),
+    [
+        (["--help"], "usage: jamjet-guardrails "),
+        (["check", "--help"], "usage: jamjet-guardrails check "),
+    ],
+)
+def test_the_module_form_names_the_command_in_its_help(arguments: list[str], usage: str) -> None:
+    """Under `-m` argparse would otherwise call the program `__main__.py`."""
+    done = subprocess.run(
+        [sys.executable, "-m", "jamjet_guardrails", *arguments],
+        capture_output=True,
+        check=False,
+        env=_env(),
+        timeout=180,
+    )
+    assert done.returncode == 0, done.stderr.decode()
+    assert done.stdout.decode().startswith(usage), done.stdout.decode()[:200]
+    assert "__main__" not in done.stdout.decode()
