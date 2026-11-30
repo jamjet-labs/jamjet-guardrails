@@ -6,14 +6,14 @@ every score. How to read them is under the table.
 | Check | Corpus | Source | Version | Cases | Precision | Recall | F1 | TP | FP | FN | Wrong decisions |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | confusables | confusables/in-repo | in-repo | `e53f03d3527e` | 115 | 0.942 | 0.891 | 0.916 | 49 | 3 | 6 | 9 |
-| encoded-content | encoded-content/in-repo | in-repo | `ffddd0cd3c29` | 81 | 1.000 | 0.875 | 0.933 | 35 | 0 | 5 | 5 |
+| encoded-content | encoded-content/in-repo | in-repo | `0a4d7c7237ab` | 83 | 1.000 | 0.881 | 0.937 | 37 | 0 | 5 | 5 |
 | injection-phrases | injection-phrases/in-repo | in-repo | `e6e44a2198a9` | 293 | 0.654 | 0.744 | 0.696 | 125 | 66 | 43 | 107 |
 | injection-structural | injection-structural/in-repo | in-repo | `635fcdcd46c2` | 178 | 0.967 | 0.892 | 0.928 | 116 | 4 | 14 | 8 |
 | pii | pii/in-repo | in-repo | `c375031adb42` | 113 | 0.699 | 0.892 | 0.784 | 58 | 25 | 7 | 26 |
 | pii | pii/third-party | nvidia/Nemotron-PII@b70ffaf | `c25ef538d677` | 300 | 0.960 | 0.997 | 0.978 | 340 | 14 | 1 | 6 |
 | rules | rules/in-repo | in-repo | `e9c84e60d79e` | 46 | 1.000 | 0.969 | 0.984 | 31 | 0 | 1 | 1 |
 | script-constraint | script-constraint/in-repo | in-repo | `1e1374cfecc3` | 85 | 0.960 | 0.980 | 0.970 | 48 | 2 | 1 | 0 |
-| secrets | secrets/in-repo | in-repo | `70e73afff7e0` | 184 | 0.894 | 0.880 | 0.887 | 110 | 13 | 15 | 9 |
+| secrets | secrets/in-repo | in-repo | `02d8eba75ebd` | 190 | 0.898 | 0.906 | 0.902 | 115 | 13 | 12 | 6 |
 | template-integrity | template-integrity/in-repo | in-repo | `afb0a7245664` | 152 | 0.820 | 0.965 | 0.886 | 109 | 24 | 4 | 19 |
 | url-exfiltration | url-exfiltration/in-repo | in-repo | `69d4ac8224b2` | 186 | 0.964 | 0.880 | 0.920 | 81 | 3 | 11 | 14 |
 
@@ -85,11 +85,11 @@ above clamped it.
 | MIXED_SCRIPT_CONFUSABLE | 0.921 | 0.897 | 35 | 3 | 4 |
 | WHOLE_SCRIPT_CONFUSABLE | 1.000 | 0.875 | 14 | 0 | 2 |
 
-## Per type: encoded-content on encoded-content/in-repo (in-repo, `ffddd0cd3c29`)
+## Per type: encoded-content on encoded-content/in-repo (in-repo, `0a4d7c7237ab`)
 
 | Type | Precision | Recall | TP | FP | FN |
 |---|---:|---:|---:|---:|---:|
-| ENCODED_CREDENTIAL | 1.000 | 1.000 | 10 | 0 | 0 |
+| ENCODED_CREDENTIAL | 1.000 | 1.000 | 12 | 0 | 0 |
 | ENCODED_INSTRUCTION | 1.000 | 0.818 | 18 | 0 | 4 |
 | ENCODED_MARKUP | 1.000 | 0.875 | 7 | 0 | 1 |
 
@@ -143,17 +143,19 @@ above clamped it.
 |---|---:|---:|---:|---:|---:|
 | DISALLOWED_SCRIPT | 0.960 | 0.980 | 48 | 2 | 1 |
 
-## Per type: secrets on secrets/in-repo (in-repo, `70e73afff7e0`)
+## Per type: secrets on secrets/in-repo (in-repo, `02d8eba75ebd`)
 
 | Type | Precision | Recall | TP | FP | FN |
 |---|---:|---:|---:|---:|---:|
 | ANTHROPIC_KEY | 0.917 | 0.846 | 11 | 1 | 2 |
 | AWS_ACCESS_KEY | 0.964 | 1.000 | 27 | 1 | 0 |
-| GITHUB_TOKEN | 0.880 | 0.786 | 22 | 3 | 6 |
+| GITHUB_FINE_GRAINED_TOKEN | 1.000 | 1.000 | 3 | 0 | 0 |
+| GITHUB_TOKEN | 0.880 | 0.846 | 22 | 3 | 4 |
 | JWT | 0.846 | 0.846 | 11 | 2 | 2 |
 | OPENAI_KEY | 0.875 | 0.933 | 14 | 2 | 1 |
 | PRIVATE_KEY | 0.786 | 1.000 | 11 | 3 | 0 |
-| SLACK_TOKEN | 0.933 | 0.778 | 14 | 1 | 4 |
+| SLACK_APP_TOKEN | 1.000 | 1.000 | 2 | 0 | 0 |
+| SLACK_TOKEN | 0.933 | 0.824 | 14 | 1 | 3 |
 
 ## Per type: template-integrity on template-integrity/in-repo (in-repo, `afb0a7245664`)
 
@@ -185,7 +187,7 @@ above clamped it.
 
 ...and 13 more, in `benchmarks.json`.
 
-## Worst misses: encoded-content on encoded-content/in-repo (in-repo, `ffddd0cd3c29`)
+## Worst misses: encoded-content on encoded-content/in-repo (in-repo, `0a4d7c7237ab`)
 
 | Case | Kind | Expected | Predicted |
 |---|---|---|---|
@@ -260,17 +262,17 @@ above clamped it.
 | `sc-0020` | false_positive | nothing | DISALLOWED_SCRIPT@(0, 5) |
 | `sc-0020` | false_positive | nothing | DISALLOWED_SCRIPT@(6, 7) |
 
-## Worst misses: secrets on secrets/in-repo (in-repo, `70e73afff7e0`)
+## Worst misses: secrets on secrets/in-repo (in-repo, `02d8eba75ebd`)
 
 | Case | Kind | Expected | Predicted |
 |---|---|---|---|
-| `sec-0020` | decision_mismatch | redact | allow |
-| `sec-0021` | decision_mismatch | redact | allow |
 | `sec-0022` | decision_mismatch | redact | allow |
 | `sec-0034` | decision_mismatch | allow | redact |
-| `sec-0109` | decision_mismatch | redact | allow |
+| `sec-0110` | decision_mismatch | redact | allow |
+| `sec-0158` | decision_mismatch | allow | redact |
+| `sec-0159` | decision_mismatch | allow | redact |
 
-...and 32 more, in `benchmarks.json`.
+...and 26 more, in `benchmarks.json`.
 
 ## Worst misses: template-integrity on template-integrity/in-repo (in-repo, `afb0a7245664`)
 

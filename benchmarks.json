@@ -146,12 +146,12 @@
       "detector_version": "0.1.0",
       "corpus_name": "encoded-content/in-repo",
       "corpus_source": "in-repo",
-      "corpus_version": "ffddd0cd3c29",
-      "cases": 81,
+      "corpus_version": "0a4d7c7237ab",
+      "cases": 83,
       "precision": 1.0,
-      "recall": 0.875,
-      "f1": 0.9333,
-      "true_positives": 35,
+      "recall": 0.881,
+      "f1": 0.9367,
+      "true_positives": 37,
       "false_positives": 0,
       "false_negatives": 5,
       "decision_mismatches": 5,
@@ -159,7 +159,7 @@
         "ENCODED_CREDENTIAL": {
           "precision": 1.0,
           "recall": 1.0,
-          "true_positives": 10,
+          "true_positives": 12,
           "false_positives": 0,
           "false_negatives": 0
         },
@@ -2456,15 +2456,15 @@
       "detector_version": "0.2.0",
       "corpus_name": "secrets/in-repo",
       "corpus_source": "in-repo",
-      "corpus_version": "70e73afff7e0",
-      "cases": 184,
-      "precision": 0.8943,
-      "recall": 0.88,
-      "f1": 0.8871,
-      "true_positives": 110,
+      "corpus_version": "02d8eba75ebd",
+      "cases": 190,
+      "precision": 0.8984,
+      "recall": 0.9055,
+      "f1": 0.902,
+      "true_positives": 115,
       "false_positives": 13,
-      "false_negatives": 15,
-      "decision_mismatches": 9,
+      "false_negatives": 12,
+      "decision_mismatches": 6,
       "per_type": {
         "ANTHROPIC_KEY": {
           "precision": 0.9167,
@@ -2480,12 +2480,19 @@
           "false_positives": 1,
           "false_negatives": 0
         },
+        "GITHUB_FINE_GRAINED_TOKEN": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0
+        },
         "GITHUB_TOKEN": {
           "precision": 0.88,
-          "recall": 0.7857,
+          "recall": 0.8462,
           "true_positives": 22,
           "false_positives": 3,
-          "false_negatives": 6
+          "false_negatives": 4
         },
         "JWT": {
           "precision": 0.8462,
@@ -2508,27 +2515,22 @@
           "false_positives": 3,
           "false_negatives": 0
         },
+        "SLACK_APP_TOKEN": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "true_positives": 2,
+          "false_positives": 0,
+          "false_negatives": 0
+        },
         "SLACK_TOKEN": {
           "precision": 0.9333,
-          "recall": 0.7778,
+          "recall": 0.8235,
           "true_positives": 14,
           "false_positives": 1,
-          "false_negatives": 4
+          "false_negatives": 3
         }
       },
       "failures": [
-        {
-          "case_id": "sec-0020",
-          "kind": "decision_mismatch",
-          "expected": "redact",
-          "predicted": "allow"
-        },
-        {
-          "case_id": "sec-0021",
-          "kind": "decision_mismatch",
-          "expected": "redact",
-          "predicted": "allow"
-        },
         {
           "case_id": "sec-0022",
           "kind": "decision_mismatch",
@@ -2540,12 +2542,6 @@
           "kind": "decision_mismatch",
           "expected": "allow",
           "predicted": "redact"
-        },
-        {
-          "case_id": "sec-0109",
-          "kind": "decision_mismatch",
-          "expected": "redact",
-          "predicted": "allow"
         },
         {
           "case_id": "sec-0110",
@@ -2570,18 +2566,6 @@
           "kind": "decision_mismatch",
           "expected": "redact",
           "predicted": "allow"
-        },
-        {
-          "case_id": "sec-0020",
-          "kind": "false_negative",
-          "expected": "GITHUB_TOKEN@(4, 97)",
-          "predicted": "nothing"
-        },
-        {
-          "case_id": "sec-0021",
-          "kind": "false_negative",
-          "expected": "SLACK_TOKEN@(10, 62)",
-          "predicted": "nothing"
         },
         {
           "case_id": "sec-0022",
@@ -2641,12 +2625,6 @@
           "case_id": "sec-0107",
           "kind": "false_negative",
           "expected": "GITHUB_TOKEN@(0, 40)",
-          "predicted": "nothing"
-        },
-        {
-          "case_id": "sec-0109",
-          "kind": "false_negative",
-          "expected": "GITHUB_TOKEN@(12, 106)",
           "predicted": "nothing"
         },
         {

@@ -4,10 +4,10 @@
     "precision": 0.942,
     "recall": 0.89
   },
-  "encoded-content/in-repo/ffddd0cd3c29": {
+  "encoded-content/in-repo/0a4d7c7237ab": {
     "decision_mismatches": 5,
     "precision": 1.0,
-    "recall": 0.875
+    "recall": 0.88
   },
   "injection-phrases/in-repo/e6e44a2198a9": {
     "decision_mismatches": 107,
@@ -39,10 +39,10 @@
     "precision": 0.96,
     "recall": 0.979
   },
-  "secrets/in-repo/70e73afff7e0": {
-    "decision_mismatches": 9,
-    "precision": 0.894,
-    "recall": 0.88
+  "secrets/in-repo/02d8eba75ebd": {
+    "decision_mismatches": 6,
+    "precision": 0.898,
+    "recall": 0.905
   },
   "template-integrity/in-repo/afb0a7245664": {
     "decision_mismatches": 19,

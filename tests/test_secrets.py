@@ -87,9 +87,11 @@ IN = Context(direction="input", origin="user")
 _REDOS_BUDGET_SECONDS: dict[str, float] = {
     "AWS_ACCESS_KEY": 1.5,
     "GITHUB_TOKEN": 1.5,
+    "GITHUB_FINE_GRAINED_TOKEN": 1.5,
     "OPENAI_KEY": 1.5,
     "ANTHROPIC_KEY": 1.5,
     "SLACK_TOKEN": 1.5,
+    "SLACK_APP_TOKEN": 1.5,
     "PRIVATE_KEY": 1.5,
     "JWT": 4.0,
 }
@@ -100,9 +102,11 @@ def test_declares_its_types() -> None:
         {
             "AWS_ACCESS_KEY",
             "GITHUB_TOKEN",
+            "GITHUB_FINE_GRAINED_TOKEN",
             "OPENAI_KEY",
             "ANTHROPIC_KEY",
             "SLACK_TOKEN",
+            "SLACK_APP_TOKEN",
             "PRIVATE_KEY",
             "JWT",
         }
@@ -172,9 +176,11 @@ def test_padding_around_a_credential_does_not_hide_it() -> None:
     keys = {
         "AWS_ACCESS_KEY": "AKIAIOSFODNN7EXAMPLE",
         "GITHUB_TOKEN": "ghp_" + "a" * 36,
+        "GITHUB_FINE_GRAINED_TOKEN": "github_pat_EXAMPLEONLYaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ANTHROPIC_KEY": "sk-ant-api03-" + "a" * 20,
         "OPENAI_KEY": "sk-proj-" + "a" * 40,
         "SLACK_TOKEN": "xoxb-123456789012-abcdefghijkl",
+        "SLACK_APP_TOKEN": "xapp-1-A00000000-0000000000-EXAMPLEONLYbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "JWT": "eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.c2ln",
     }
     for expected, key in keys.items():
@@ -720,9 +726,11 @@ def test_prose_around_a_prefix_is_not_a_credential() -> None:
 _KEYS = {
     "AWS_ACCESS_KEY": "AKIAIOSFODNN7EXAMPLE",
     "GITHUB_TOKEN": "ghp_" + "a" * 36,
+    "GITHUB_FINE_GRAINED_TOKEN": "github_pat_EXAMPLEONLYaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "ANTHROPIC_KEY": "sk-ant-api03-" + "a" * 20,
     "OPENAI_KEY": "sk-proj-" + "a" * 40,
     "SLACK_TOKEN": "xoxb-123456789012-abcdefghijkl",
+    "SLACK_APP_TOKEN": "xapp-1-A00000000-0000000000-EXAMPLEONLYbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "PRIVATE_KEY": "-----BEGIN RSA PRIVATE KEY-----",
     "JWT": "eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.c2ln",
 }
@@ -1135,29 +1143,30 @@ def test_the_private_key_block_does_not_degrade_on_many_start_positions() -> Non
 
 
 @pytest.mark.parametrize(
-    ("label", "token"),
+    ("kind", "token"),
     [
-        ("github_pat_ fine-grained PAT", "github_pat_11ABCDEFG0abcdefghijklm_" + "A" * 59),
-        ("xapp- Slack app-level token", "xapp-1-A01B2C3D4E5-1234567890123-" + "b" * 64),
+        (
+            "GITHUB_FINE_GRAINED_TOKEN",
+            "github_pat_EXAMPLEONLYaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        (
+            "SLACK_APP_TOKEN",
+            "xapp-1-A00000000-0000000000-EXAMPLEONLYbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ),
     ],
 )
-def test_a_known_missing_shape_is_recorded_not_silently_absent(label: str, token: str) -> None:
-    """Two shapes this detector does NOT catch, pinned so nobody has to discover them.
-
-    `github_pat_` is GitHub's fine-grained personal access token, which is the
-    modern default and the one a user is most likely to be issued today.
-    `xapp-` is a Slack app-level token. Neither is in the brief's list of types
-    and neither is close enough to any pattern here to be caught by accident, so
-    both are COMPLETE misses of live credentials.
-
-    Recorded rather than fixed, because the type list is the brief's to change.
-    Task 15 must not publish a recall number that leaves them invisible: the JWT
-    limit got a written record and these did not, which is the difference between
-    a known limitation and a number nobody can explain. If either is ever added
-    to SECRET_TYPES, this test fails and says so.
-    """
+def test_modern_token_shapes_are_redacted_with_their_own_type(kind: str, token: str) -> None:
     verdict = SecretsGuardrail().check(f"tok {token} end", OUT)
-    assert verdict.decision == "allow", f"{label} is now caught: update SECRET_TYPES and this test"
+    assert verdict.content == f"tok [REDACTED:{kind}] end"
+    assert [(f.type, f.span) for f in verdict.findings] == [(kind, (4, 4 + len(token)))]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["github_pat_", "github_pat_EXAMPLEONLYshort", "xapp-", "xapp-1-A00000000-0000000000-short"],
+)
+def test_modern_token_near_misses_are_allowed(text: str) -> None:
+    assert SecretsGuardrail().check(text, OUT).decision == "allow"
 
 
 def test_two_adjacent_keys_report_one_finding_over_the_run() -> None:
@@ -1197,9 +1206,11 @@ def test_two_adjacent_keys_report_one_finding_over_the_run() -> None:
 _DENSE_PREFIXES: dict[str, tuple[str, ...]] = {
     "AWS_ACCESS_KEY": ("AKIA", "ASIA"),
     "GITHUB_TOKEN": ("ghp_", "ghs_"),
+    "GITHUB_FINE_GRAINED_TOKEN": ("github_pat_",),
     "ANTHROPIC_KEY": ("sk-ant-",),
     "OPENAI_KEY": ("sk-proj-", "sk-svcacct-", "sk-"),
     "SLACK_TOKEN": ("xoxb-", "xoxp-"),
+    "SLACK_APP_TOKEN": ("xapp-1-A00000000-0000000000-",),
     "PRIVATE_KEY": (
         "-----BEGIN RSA PRIVATE KEY-----",
         # The bare header alone never reaches the body walk, which needs segments

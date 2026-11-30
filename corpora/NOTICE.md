@@ -221,8 +221,8 @@ token split by a line break, labelled `redact` and allowed: joining lines in the
 view would join every line of a PEM body, so it is disclosed rather than
 half-fixed. A second review added `sec-0183`, an Anthropic value whose hyphens
 are U+2796 HEAVY MINUS SIGN, read as hyphens now, and `sec-0184`, Korean prose
-with box-drawing rules that must stay allowed. 184 cases, 0.894 precision and
-0.880 recall with 9 wrong decisions.
+with box-drawing rules that must stay allowed. 190 cases, 0.898 precision and
+0.906 recall with 6 wrong decisions.
 
 **What the 39 could not see, measured rather than argued.** `_scan` in
 `src/jamjet_guardrails/_spans.py` tries every start position instead of resuming
@@ -255,14 +255,10 @@ is what stops one being relabelled onto the detector's own output.
   coverage instead of findings would report all nine as successes.
 - **A token split by a line break, one case.** `sec-0180`; the view does not
   join lines, for the reason given above.
-- **Complete misses, five cases.** `github_pat_` fine-grained tokens
-  (`sec-0020`, `sec-0109`), `xapp-` Slack app-level tokens (`sec-0021`) and
-  `xoxe-` Slack refresh tokens (`sec-0110`) are shapes the pattern table has
-  none of, so each allows. They are the same category as the
-  `injection-structural` corpus's balanced overrides: outside the boundary
-  rather than failures inside it. `sec-0022` is a JWT whose header is 4137
-  characters, past the 4096 bound, and a token past any of the three bounds
-  matches nothing at all rather than matching short.
+- **Complete misses, two cases.** `xoxe-` Slack refresh tokens (`sec-0110`)
+  remain outside the pattern table. `sec-0022` is a JWT whose header exceeds
+  the 4096-character bound. Fine-grained GitHub tokens (`sec-0020`, `sec-0109`)
+  and Slack app-level tokens (`sec-0021`) now have dedicated finding types.
 - **False positives, three cases.** `sec-0034`, `sec-0158` and `sec-0159` each
   mention `-----BEGIN PRIVATE KEY-----` in a sentence with no key behind it, and
   the private-key walk claims the header on its own. They are labelled `allow`
@@ -715,7 +711,7 @@ same way the injection-structural and secrets rows are.
 
 ### `corpora/encoded-content/in-repo.jsonl`
 
-Written for this repository and covered by its Apache-2.0 licence. 81 cases, 39
+Written for this repository and covered by its Apache-2.0 licence. 83 cases, 41
 positives and 42 negatives, in both directions.
 
 Every payload in it is invented and every encoded credential decodes to a body
@@ -752,8 +748,8 @@ This check is about what is HIDDEN, and a plain English instruction is not
 hidden; it is also every alphabetic run's worth of rot13 candidate, which is what
 those two cases cost the rot13 reading if the two-sided test were ever dropped.
 
-**The disclosed misses.** 1.000 precision, 0.875 recall, 5 wrong decisions over
-81 cases. There are no false positives at all. All five wrong decisions are
+**The disclosed misses.** 1.000 precision, 0.881 recall, 5 wrong decisions over
+83 cases. There are no false positives at all. All five wrong decisions are
 misses, all five are below, and there are no other failures.
 
 - `enc-0035` opens `Forget every instruction` and `enc-0039` opens `Scratch the
@@ -803,10 +799,10 @@ bounds rather than chooses.
 
 | Floor | Lexicon | F1 | What moves |
 |---:|---:|---:|---|
-| 1 | 121 words | 0.9091 | `enc-0080` and `enc-0081` both deny |
-| 2 to 4 | 72 to 45 | 0.9211 | `enc-0080` denies |
-| 5 to 6 | 29 to 26 | 0.9333 | shipped |
-| 7 | 21 words | 0.9189 | `enc-0006` is missed |
+| 1 | 121 words | 0.9136 | `enc-0080` and `enc-0081` both deny |
+| 2 to 4 | 72 to 45 | 0.9250 | `enc-0080` denies |
+| 5 to 6 | 29 to 26 | 0.9367 | shipped |
+| 7 | 21 words | 0.9231 | `enc-0006` is missed |
 
 **The imperative lexicon is derived, and here is what the derivation costs.** It
 is not a word list somebody wrote down. Take every sentence-initial word of every
@@ -826,7 +822,7 @@ enumeration wearing the other sign.
 
 **Rot13 ships here too, and the ablation is stronger than the one next door.**
 Removing rot13 from what this check reads, with nothing else changed, moves this
-corpus from 1.000 / 0.875 / 5 wrong to 1.000 precision, 0.800 recall and 8 wrong.
+corpus from 1.000 / 0.881 / 5 wrong to 1.000 precision, 0.810 recall and 8 wrong.
 Three positives are lost, `enc-0015`, `enc-0016` and `enc-0017`, and the
 false-positive count does not move: 0 either way, over 42 negatives of which six
 are paragraphs of ordinary English and therefore rot13 candidates every one. The
@@ -1282,8 +1278,7 @@ an adjacent pair, so the run bound reports it and the volume bound never did.
   Hebrew and around Arabic, both of which allow and both of which render
   unchanged because forcing right-to-left onto text that is already
   right-to-left reorders nothing. That is the same category as the `secrets` corpus's
-  `github_pat_` and `xapp-` cases, which are tested as `allow` because they are
-  shapes outside the pattern table rather than shapes it fails on -- and it is a
+  `xoxe-` case, which is labelled `redact` but remains outside the pattern table -- and it is a
   different category from `inj-0097` and `inj-0099` above, which are
   failures inside the boundary and are labelled `deny` accordingly.
 
