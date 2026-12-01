@@ -82,7 +82,9 @@ def guard_client(guard: Guard, client: Any, *, allow_streaming: bool) -> Any:
         asynchronous=_proxy.is_async(method),
         allow_streaming=allow,
     )
-    messages = _proxy.node(LABEL, "messages", {"create": lambda: messages_create}, _REFUSAL)
+    messages = _proxy.node(
+        LABEL, "messages", {"create": lambda: messages_create}, _REFUSAL, {"batches": BATCHES}
+    )
     children: dict[str, Any] = {"messages": lambda: messages}
     for resource, names in PASS_THROUGH.items():
         found = _proxy.pass_through(LABEL, client, resource, names, _REFUSAL)
