@@ -740,7 +740,12 @@ def test_options_reach_a_registered_factory_and_an_entry_point_factory(
         return _my_check()
 
     register("my-check", factory)
-    fake_entry_points.add("ep-check", factory)
+
+    def entry_factory(**options: object) -> Guardrail:
+        seen.append(options)
+        return _my_check("ep-check")
+
+    fake_entry_points.add("ep-check", entry_factory)
 
     build("my-check", flag="on")
     build("ep-check", other=3)
@@ -1157,3 +1162,25 @@ def test_a_real_entry_point_in_installed_metadata_is_found_and_built(
             build("broken-ep")
     finally:
         sys.modules.pop(module, None)
+
+
+def test_register_refuses_an_empty_name() -> None:
+    with pytest.raises(GuardrailUnavailableError, match="non-empty guardrail name"):
+        register("", lambda **options: _my_check())
+    assert "" not in detectors._REGISTERED
+
+
+@pytest.mark.parametrize("door", ["register", "entry point"])
+def test_build_refuses_a_check_named_differently_from_its_registration(
+    door: str,
+    fake_entry_points: FakeEntryPoints,
+) -> None:
+    if door == "register":
+        register("mine", lambda **options: _my_check("other"))
+    else:
+        fake_entry_points.add("mine", lambda **options: _my_check("other"))
+    with pytest.raises(GuardrailUnavailableError) as caught:
+        build("mine")
+    assert "'mine'" in str(caught.value)
+    assert "'other'" in str(caught.value)
+    assert "names must match" in str(caught.value)
