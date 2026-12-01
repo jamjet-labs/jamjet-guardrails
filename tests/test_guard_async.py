@@ -1295,3 +1295,41 @@ def test_one_guard_gives_every_coroutine_the_serial_answer() -> None:
 
     for text, got in asyncio.run(main()):
         assert got == expected[text]
+
+
+def test_wrap_explains_how_to_guard_an_lru_cached_function() -> None:
+    calls: list[str] = []
+
+    @functools.lru_cache(maxsize=None)  # noqa: UP033 - reproduce the reported wrapper
+    def ask(prompt: str) -> str:
+        calls.append(prompt)
+        return "reply"
+
+    with pytest.raises(TypeError, match="wrap the plain function.*decorator outside"):
+        Guard().wrap(ask)
+    assert calls == []
+    guarded = functools.lru_cache(maxsize=None)(Guard().wrap(ask.__wrapped__))
+    with pytest.raises(Blocked):
+        guarded(TAGGED)
+    assert calls == []
+
+
+def test_wrap_explains_how_to_call_a_star_args_decorator() -> None:
+    calls: list[str] = []
+
+    def ask(prompt: str) -> str:
+        calls.append(prompt)
+        return "reply"
+
+    @functools.wraps(ask)
+    def decorated(*args: Any, **kwargs: Any) -> str:
+        return ask(*args, **kwargs)
+
+    guarded = Guard().wrap(decorated)
+    with pytest.raises(TypeError, match="pass the prompt as the first positional argument"):
+        guarded(prompt=TAGGED)
+    with pytest.raises(Blocked):
+        guarded(TAGGED)
+    assert calls == []
+    assert guarded(PLAIN) == "reply"
+    assert calls == [PLAIN]
