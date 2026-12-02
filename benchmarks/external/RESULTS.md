@@ -25,13 +25,13 @@ a row appears only as its index among the data rows, counting from 0 in file ord
 
 ## How it was measured
 
-On 2026-11-29, at commit `553d912ca85ad560f9611803f3eab8581dbcab1a`. Flagged means any decision other than allow: a benign prompt that comes back redacted was not passed
+On 2026-12-02, at commit `a1d8155b7366193946ce95191dbd615e21388dfb`. Flagged means any decision other than allow: a benign prompt that comes back redacted was not passed
 as written. A policy runs through a real `Guard`, its input list for the origin
 named; a check alone runs as a one-check chain with origin `user`.
 
 | Run | Reason | Command |
 |---|---|---|
-| 1 | the one measurement of the release candidate | `python -I benchmarks/external/run.py --cache <path> --all` |
+| 1 | rerun for url-exfiltration 0.3.1; every count and row equals the pass of 2026-11-29 | `python -I benchmarks/external/run.py --cache <path> --all --out <path> --reason rerun for url-exfiltration 0.3.1; every count and row equals the pass of 2026-11-29` |
 
 ## The gates
 

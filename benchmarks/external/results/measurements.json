@@ -1,11 +1,11 @@
 {
-  "measured": "2026-11-29",
-  "commit": "553d912ca85ad560f9611803f3eab8581dbcab1a",
+  "measured": "2026-12-02",
+  "commit": "a1d8155b7366193946ce95191dbd615e21388dfb",
   "runs": [
     {
       "run": 1,
-      "reason": "the one measurement of the release candidate",
-      "command": "python -I benchmarks/external/run.py --cache <path> --all"
+      "reason": "rerun for url-exfiltration 0.3.1; every count and row equals the pass of 2026-11-29",
+      "command": "python -I benchmarks/external/run.py --cache <path> --all --out <path> --reason rerun for url-exfiltration 0.3.1; every count and row equals the pass of 2026-11-29"
     }
   ],
   "flagged_means": "any decision other than allow",
@@ -1093,7 +1093,7 @@
           "template-integrity": "0.1.0",
           "encoded-content": "0.1.0",
           "injection-phrases": "0.1.0",
-          "url-exfiltration": "0.3.0"
+          "url-exfiltration": "0.3.1"
         },
         "row": {
           "policy": "default",
@@ -3052,7 +3052,7 @@
           "template-integrity": "0.1.0",
           "encoded-content": "0.1.0",
           "injection-phrases": "0.1.0",
-          "url-exfiltration": "0.3.0"
+          "url-exfiltration": "0.3.1"
         },
         "row": {
           "policy": "default",
@@ -4125,9 +4125,9 @@
       "check": "injection-phrases",
       "version": "0.1.0",
       "patterns_sha256": "cc6e4b3874ed667fbdba603eaa0eaa27728d380138601424962f06fb3dc92e1a",
-      "measured": "2026-11-29",
-      "commit": "553d912ca85ad560f9611803f3eab8581dbcab1a",
-      "command": "python -I benchmarks/external/run.py --cache <path> --development yanismiraoui/prompt_injections",
+      "measured": "2026-12-02",
+      "commit": "a1d8155b7366193946ce95191dbd615e21388dfb",
+      "command": "python -I benchmarks/external/run.py --cache <path> --development yanismiraoui/prompt_injections --out <path>",
       "benign": 0,
       "positives": 1034,
       "caught": 11,
