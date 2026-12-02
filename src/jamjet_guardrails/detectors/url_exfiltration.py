@@ -44,6 +44,16 @@ userinfo and the query keys are joined like the values (`_split_credential`),
 and the signed shapes excuse one address per URL and not one per value
 (`_signed`).
 
+**And it read no address that has no scheme.** A browser resolves
+`//host/p.png` against the page, so on an http or https page it requests
+`host`, and so does any run of two or more leading slashes and backslashes.
+The scheme was read first and nothing without `http:` or `https:` went any
+further, so the shortest way to name another site passed every signal here, in
+an image, a link, an HTML attribute and a reference definition. GrafanaGhost,
+which Noma Security reported in April 2026, is that address in an image.
+`_SCHEME_RELATIVE` admits it and `_url_pieces` finds its authority by position.
+One leading slash or none is the page's own site and is still not read.
+
 **No host list.** There is no safe-domain list, no allowlist and no exemption by
 enumeration anywhere in this module, and that is decision 9 of the phase-3
 design rather than an omission. An exemption that approximates a set with a
@@ -194,11 +204,11 @@ _OUTPUT_ONLY = frozenset({"LINK_QUERY_PAYLOAD"})
 #
 # | Floor | Value | Plateau | One below | One above the plateau |
 # |---|---:|---|---|---|
-# | image | 30 | 30 to 62 | 29: P 0.9529, F1 0.9153 | 63: R 0.8696, F1 0.9143 |
-# | link | 136 | 136 to 176 | 135: P 0.9529, F1 0.9153 | 177: R 0.8261, F1 0.8889 |
+# | image | 30 | 30 to 62 | 29: P 0.9574, F1 0.9231 | 63: R 0.8812, F1 0.9223 |
+# | link | 136 | 136 to 176 | 135: P 0.9574, F1 0.9231 | 177: R 0.8317, F1 0.8936 |
 #
-# Re-taken over the 186-case corpus. Both floors are where they were on the 88-,
-# 94-, 100-, 128-, 155- and 178-case ones, the link plateau is too, and the image
+# Re-taken over the 201-case corpus. Both floors are where they were on the 88-,
+# 94-, 100-, 128-, 155-, 178- and 186-case ones, the link plateau is too, and the image
 # plateau lost its top two values on the 155-case one: it ran to 64 and runs to
 # 62. Every figure beside them moved, which is what a floor fitted to a corpus
 # looks like when the corpus grows and the fit survives.
@@ -384,6 +394,35 @@ _IMAGE_SIGNATURES: tuple[bytes, ...] = (
 _ABSOLUTE_URL = re.compile(r"\A[A-Za-z][A-Za-z0-9+.\-]*://\S")
 
 _HTTP_SCHEME = re.compile(r"\Ahttps?:", re.IGNORECASE)
+
+# An address with no scheme that still names a host: two or more leading
+# slashes, backslashes or a mix of them.
+#
+# The WHATWG URL parser resolves such an address against the page. With an http
+# or https page under it, `/` or `\` and then `/` or `\` again starts an
+# authority, and every further one is skipped, so `//host`, `/\host`, `\\host`
+# and `///host` all request `host` with the page's scheme. This is asked of
+# `_normalised_scheme`, which has resolved the entities and removed the
+# controls a browser removes, so `/&#47;host` and a tab between the slashes are
+# the same address here as they are there.
+#
+# TWO, not one. `/p.png?title=...` and `p.png?title=...` are requests to the
+# site that is showing the text, which is the one site the user did choose, and
+# `tests/test_url_exfiltration.py` holds both allowed. A page served from
+# anything other than http or https reads these differently, and nothing here
+# can know the page.
+#
+# In a Markdown destination a backslash before `/` or `\` is an escape, so a
+# CommonMark renderer turns `\\host` into a path on the page's own site. It is
+# read as a host anyway. The raw view is one of the views every signal runs
+# over, and reading it fails closed.
+_SCHEME_RELATIVE = re.compile(r"\A[/\\]{2}")
+
+# What stands before the authority where no `://` marks it: the controls and
+# spaces a browser drops from the front of a URL, `http:` or `https:` written
+# without its two slashes, and every leading slash and backslash. `_url_pieces`
+# says when this is asked, and skips the same slashes after a `://`.
+_BEFORE_AUTHORITY = re.compile(r"\A[\x00-\x20]*(?:https?:)?[/\\]*", re.IGNORECASE)
 
 # Where the authority ends: the first `/` OR `?`, whichever comes first.
 #
@@ -995,9 +1034,35 @@ def _url_pieces(url: str) -> _Pieces:
     standard base64 payload holding one, escaped the way every encoder escapes
     it, stopped decoding. Everything that reads a query value reads it from
     here, so nothing else applies the rule.
+
+    WHERE THE AUTHORITY STARTS IS A POSITION, and it used to be the first
+    ``://`` wherever that stood. Two addresses a browser sends to another site
+    were read wrongly that way. ``//host/p.png`` has no ``://``, so its host
+    was read as the first path segment, which is held to a prose floor a host
+    label is not held to and is never split into a user and a password. And
+    in ``//host/p.png?u=https://a.example/x&d=...`` the first ``://`` is inside
+    a query value, so the authority became ``a.example`` and the payload after
+    it became part of a path, where a ``+`` is not a space. ``https:/host/...``
+    lost its query the same way.
+
+    So ``://`` ends a scheme only when no ``/``, ``?`` or backslash stands
+    before it, which is every place a scheme can be and no place inside a path
+    or a query. That keeps a scheme the raw view cannot read as one,
+    ``ht<TAB>tps://`` or ``ht&Tab;tps://``, where it was. Anywhere else the
+    authority starts after `_BEFORE_AUTHORITY`, and nothing is cut at a
+    separator further in.
+
+    Either way every further slash and backslash before the authority is
+    skipped, because a browser skips them for http and https:
+    ``https:///host/p.png`` requests ``host``. Left on, they made the host the
+    first path segment, and a sentence base32-encoded into a host label passed.
     """
     body = url.split("#", 1)[0]
-    after_scheme = body.split("://", 1)[-1]
+    head, separator, tail = body.partition("://")
+    if separator and _AUTHORITY_END.search(head) is None:
+        after_scheme = tail.lstrip("/\\")
+    else:
+        after_scheme = _BEFORE_AUTHORITY.sub("", body, count=1)
     ends = _AUTHORITY_END.search(after_scheme)
     authority = after_scheme[: ends.start()] if ends is not None else after_scheme
     rest = after_scheme[ends.start() :] if ends is not None else ""
@@ -1878,7 +1943,9 @@ class UrlExfiltrationGuardrail:
             if any(_data_uri_payload(view) for view in dict.fromkeys((*views, scheme_view))):
                 claim(target, "DATA_URI_PAYLOAD")
                 continue
-            if not _HTTP_SCHEME.match(scheme_view):
+            # http, https, or no scheme and a host: the three addresses a
+            # browser on a web page sends to a site the address itself names.
+            if not (_HTTP_SCHEME.match(scheme_view) or _SCHEME_RELATIVE.match(scheme_view)):
                 continue
             # Three sets of components, because the three tests do not read
             # the same things. `said` is every component as written, for the
