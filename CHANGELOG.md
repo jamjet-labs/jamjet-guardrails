@@ -8,7 +8,7 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
-## [Unreleased]
+## [0.6.2] - 2026-12-02
 
 ### Fixed
 
@@ -34,11 +34,33 @@ a number that changes quietly is a number nobody can rely on.
   Measured on `corpora/url-exfiltration/in-repo.jsonl`, which grows from 186
   cases to 201: precision 0.964 to 0.968, recall 0.880 to 0.891, and 14 wrong
   decisions before and after, each named in `corpora/NOTICE.md`. The code in
-  0.6.1 scores the 201 cases at 0.964 and 0.802 with 23 wrong.
+  0.6.1 scores the 201 cases at 0.964 and 0.802 with 23 wrong. The check's own
+  version goes from 0.3.0 to 0.3.1.
+
+  The `default` policy's rows on the external corpus were measured again on
+  2026-12-02, because a check in it has a new version. Every count and every
+  row index is what the pass of 2026-11-29 recorded. `url-exfiltration` flags
+  no row of that corpus in either pass. `benchmarks/external/RESULTS.md` now
+  shows the new date and commit.
 
   Still not read: `//host/p.png` in running text, which no renderer links, and
   a redirect target with no scheme under base64, which does not fire
   `NESTED_REDIRECT`. `docs/conformance.md` states both.
+- **`Guard.wrap` says what to do when it cannot find the prompt.** The error
+  for a call with no first argument, and the one for a function whose
+  signature cannot be read, now say to pass the prompt as the first positional
+  argument, or to wrap the plain function and put the other decorator outside.
+- **`Guard.anthropic` says why `messages.batches` is refused.** A batch sends
+  prompts and returns model text outside the `create` calls the wrapper
+  checks, and the refusal now says so and points to the unwrapped client.
+
+### Changed
+
+- **A registered check must have a name, and the name it was registered
+  under.** `register()` refuses an empty name. `build()` refuses a factory
+  whose check reports a different name from the one it was registered as, so
+  a policy and an audit record name the same check. Both raise
+  `GuardrailUnavailableError`.
 
 ## [0.6.1] - 2026-11-30
 
@@ -1948,6 +1970,7 @@ First release.
   changes are in [corpora/NOTICE.md](corpora/NOTICE.md). The wheel contains code
   only.
 
+[0.6.2]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.1...v0.5.0
