@@ -1786,10 +1786,13 @@ because a published figure is a use, which is the rule this document states
 about itself at the top.
 
 It has a second use. `injection-phrases` alone and the `default` policy, origin
-by origin, were measured on it once, on 2026-11-29, by
+by origin, were measured on it on 2026-11-29 by
 `benchmarks/external/run.py`, which downloads it against the same revision and
 digest, pinned in `benchmarks/external/pins.json`. Those are the external rows
-of both, and `benchmarks/external/RESULTS.md` publishes them.
+of both, and `benchmarks/external/RESULTS.md` publishes them. The pass was run
+again on 2026-12-02, when `url-exfiltration` went to version 0.3.1, and every
+count and row index came out the same. The record and the page carry that
+second date.
 
 - Dataset: <https://huggingface.co/datasets/jackhhao/jailbreak-classification>
 - Revision: `2f2ceeb39658696fd3f462403562b6eea5306287`

@@ -170,7 +170,7 @@ URL_EXFILTRATION_TYPES = frozenset(
     }
 )
 
-_VERSION = "0.3.0"
+_VERSION = "0.3.1"
 
 # The default decision per direction, and the ONLY place in this module that
 # names the directions it runs in. `_RUNNABLE` is derived from these keys

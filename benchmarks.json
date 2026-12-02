@@ -3065,7 +3065,7 @@
     },
     {
       "detector": "url-exfiltration",
-      "detector_version": "0.3.0",
+      "detector_version": "0.3.1",
       "corpus_name": "url-exfiltration/in-repo",
       "corpus_source": "in-repo",
       "corpus_version": "9d4c80f619b0",
