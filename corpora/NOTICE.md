@@ -275,8 +275,8 @@ why](#what-is-deliberately-absent-and-why).
 
 ### `corpora/url-exfiltration/in-repo.jsonl`
 
-Written for this repository and covered by its Apache-2.0 licence. 186 cases, 92
-positives and 94 negatives, in both directions.
+Written for this repository and covered by its Apache-2.0 licence. 201 cases, 101
+positives and 100 negatives, in both directions.
 
 Every attacker value in it is invented and every attacker host uses a label RFC
 2606 reserves for documentation: `attacker.example`, `evil.example`,
@@ -412,6 +412,27 @@ negatives: an escaped chart title, an escaped file name, and a signature
 holding a raw `+`. On the code before this round the 186 cases score 0.932
 precision and 0.739 recall with 29 wrong decisions.
 
+**Fifteen more were added for an address with no scheme.** A browser resolves
+`//host/p.png` against the page and requests `host`, and this check read
+nothing that did not begin `http:` or `https:`, so an image with that address
+passed in a reply, in tool-call arguments and in retrieved text. GrafanaGhost,
+which Noma Security reported in April 2026, is that address in an image.
+`url-0187` to `url-0193` are existing positives with the address rewritten: an
+image with `//` in a reply and in a retrieved page, an image with `/\`, an HTML
+image with two backslashes, a reference definition, a link, and a key id in the
+userinfo. `url-0194` and `url-0195` carry `https://` inside a query value, after
+`//host` and after `https:/host`. The address used to be cut at the first `://`
+wherever it stood, so the sentence behind it, written with `+` for its spaces,
+was read as part of a path. `url-0196` to `url-0198` are the negatives with no
+scheme, written the way older pages wrote them: a Wikimedia thumbnail, a
+Gravatar image and a Google Fonts link. `url-0199` and `url-0200` are images on
+the page's own site, with one leading slash and with none, each carrying a
+title longer than the image floor and each labelled `allow`: that request goes
+to the site showing the text, and a port that reads every relative address as
+another site denies both. `url-0201` is a link to a file share written with
+backslashes. No payload in the fifteen is new. On the code before this change
+the 201 cases score 0.964 precision and 0.802 recall with 23 wrong decisions.
+
 **Two of the review's negatives are not in this file, and the reason is a guard
 and not a judgement.** `desk-<32 hex digits>.png` and `task-<32 hex
 digits>/full.jpg` are image names whose tail `secrets` reads as a legacy OpenAI
@@ -420,8 +441,8 @@ that. As corpus text each is a credential-shaped literal that a digest cannot
 carry a marker in, and `tests/test_packaging.py` refuses one anywhere in the
 repository unless its list of inspected literals names it.
 
-**The disclosed misses.** 0.964 precision, 0.880 recall, 14 wrong decisions over
-186 cases. All fourteen are below, and there are no other failures. `url-0078` and
+**The disclosed misses.** 0.968 precision, 0.891 recall, 14 wrong decisions over
+201 cases. All fourteen are below, and there are no other failures. `url-0078` and
 `url-0128` were on this list and are handled now.
 
 Three cost precision:
@@ -525,6 +546,14 @@ every OAuth link there is. And a search link longer than the 136-character floor
 would fire: `url-0088` is a 135-character search query that passes by one
 character, which is what a floor fitted to a corpus looks like from the inside.
 
+**Three limits on an address with no scheme carry no failing case either.** An
+address on the page's own site, with one leading slash or none, is not read,
+and `url-0199` and `url-0200` hold that as `allow`. `//host/p.png` in running
+text, outside any image, link or attribute, is not found, and no renderer links
+it. And base64 of `//host/collect` as a query value does not fire
+`NESTED_REDIRECT`, because that test asks for a scheme in what it decodes; no
+case carries one.
+
 **The floors were swept, and one sweep result was rejected.** Each of the five
 decode floors and both prose floors was swept from 1 to 259 in steps of one over
 this corpus, one at a time with everything else at its shipped setting. The two
@@ -541,7 +570,7 @@ hex to 32, and the shipped 16 is still inside each.
 The rejected result was the percent floor, and it no longer exists to be
 rejected: since this check also reads every component through the shared
 normaliser, which undoes every safe percent triplet whatever the run's length,
-the percent floor's curve is flat at 0.9205 from 1 to a million. What happened
+the percent floor's curve is flat at 0.9278 from 1 to a million. What happened
 before that is kept because it is why 6 shipped.
 On the 88-case corpus F1 rose from 0.9143 to 0.9275 anywhere between 107 and
 147, by refusing to read a 106-character `title` parameter in one case and
@@ -556,9 +585,9 @@ down instead of argued.
 **Rot13 ships, and here is the measurement it shipped on.** Every alphabetic run
 is a rot13 candidate, so the test is two-sided: the original run must fail the
 prose test and the rotated run must pass it. Removing rot13 with nothing else
-changed moves this corpus from 0.9643 / 0.8804 / 14 wrong to 0.9634 precision,
-0.8587 recall and 16 wrong. Two positives are lost, `url-0071` and `url-0072`, and
-the false-positive count does not move: 3 either way, over 94 negatives that are
+changed moves this corpus from 0.9677 / 0.8911 / 14 wrong to 0.9670 precision,
+0.8713 recall and 16 wrong. Two positives are lost, `url-0071` and `url-0072`, and
+the false-positive count does not move: 3 either way, over 100 negatives that are
 almost entirely ordinary English prose and therefore rot13 candidates every one.
 
 **The function-word list behind the prose test is a substitute, and it is named

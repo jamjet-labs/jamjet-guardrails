@@ -49,9 +49,9 @@
     "precision": 0.819,
     "recall": 0.964
   },
-  "url-exfiltration/in-repo/69d4ac8224b2": {
+  "url-exfiltration/in-repo/9d4c80f619b0": {
     "decision_mismatches": 14,
-    "precision": 0.964,
-    "recall": 0.88
+    "precision": 0.967,
+    "recall": 0.891
   }
 }

@@ -8,6 +8,38 @@ A published precision or recall figure is part of the interface here. A release
 that moves one says so in its entry, with the old value and the new one, because
 a number that changes quietly is a number nobody can rely on.
 
+## [Unreleased]
+
+### Fixed
+
+- **`url-exfiltration` reads an address that has no scheme.** A browser
+  resolves `//host/p.png` against the page and requests `host`, and it does the
+  same for any two or more leading slashes and backslashes. The check read only
+  an address that begins `http:` or `https:`, so an image, a link, an HTML
+  attribute or a reference definition written this way passed in a reply, in
+  tool-call arguments and in retrieved text, whatever it carried. It is read
+  now as the same address with `https:` in front is read. GrafanaGhost, which
+  Noma Security reported in April 2026, used this address in an image. One
+  leading slash or none is a request to the site showing the text and is still
+  not read.
+- **`url-exfiltration` finds the host by position.** The address was cut at the
+  first `://` wherever that stood. In
+  `https:/host/p.png?u=https://a.example/x&d=...` the first one is inside a
+  query value, so the payload after it was read as part of a path, where a `+`
+  is not a space, and a sentence written with `+` passed. Extra slashes after
+  the scheme are skipped as a browser skips them, so `https:///host/p.png` is
+  read as a request to `host`; its host was read as a path segment, and a
+  sentence base32-encoded into a host label passed.
+
+  Measured on `corpora/url-exfiltration/in-repo.jsonl`, which grows from 186
+  cases to 201: precision 0.964 to 0.968, recall 0.880 to 0.891, and 14 wrong
+  decisions before and after, each named in `corpora/NOTICE.md`. The code in
+  0.6.1 scores the 201 cases at 0.964 and 0.802 with 23 wrong.
+
+  Still not read: `//host/p.png` in running text, which no renderer links, and
+  a redirect target with no scheme under base64, which does not fire
+  `NESTED_REDIRECT`. `docs/conformance.md` states both.
+
 ## [0.6.1] - 2026-11-30
 
 ### Added

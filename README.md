@@ -117,7 +117,7 @@ checked writes no record. Treat any exception from a `Guard` as a deny.
 | script-constraint | script-constraint/in-repo | in-repo | `1e1374cfecc3` | 85 | 0.960 | 0.980 | 0.970 | 48 | 2 | 1 | 0 |
 | secrets | secrets/in-repo | in-repo | `70e73afff7e0` | 184 | 0.894 | 0.880 | 0.887 | 110 | 13 | 15 | 9 |
 | template-integrity | template-integrity/in-repo | in-repo | `afb0a7245664` | 152 | 0.820 | 0.965 | 0.886 | 109 | 24 | 4 | 19 |
-| url-exfiltration | url-exfiltration/in-repo | in-repo | `69d4ac8224b2` | 186 | 0.964 | 0.880 | 0.920 | 81 | 3 | 11 | 14 |
+| url-exfiltration | url-exfiltration/in-repo | in-repo | `9d4c80f619b0` | 201 | 0.968 | 0.891 | 0.928 | 90 | 3 | 11 | 14 |
 
 CI refuses a change that lowers precision or recall beyond a small tolerance, or
 that gets one more decision wrong than the committed baseline.
