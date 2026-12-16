@@ -340,3 +340,43 @@ def test_each_release_tag_shape_fires_exactly_one_publish_job() -> None:
         assert firing == [expected], (
             f"the tag {ref!r} fires {firing} and should fire exactly ['{expected}']"
         )
+
+
+_INSTALLS_LOCAL_PACKAGE = re.compile(
+    r"""\bpip\s+install\b[^\n]*\s(?:(?:-e|--editable)\s+)?["']?\.(?:\[[^\]]+\])?["']?(?:\s|$)"""
+)
+
+
+def test_ci_runs_the_examples_on_windows() -> None:
+    """`ci.yml` installs the package and runs `tests/test_examples.py` on Windows."""
+    document = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    jobs = document["jobs"]
+    windows_jobs = [
+        (name, job) for name, job in jobs.items() if job.get("runs-on") == "windows-latest"
+    ]
+    assert windows_jobs, "ci.yml has no windows-latest job"
+
+    found = False
+    for name, job in windows_jobs:
+        steps = job.get("steps", [])
+        example_steps = [
+            (index, step)
+            for index, step in enumerate(steps)
+            if "pytest" in step.get("run", "") and "tests/test_examples.py" in step.get("run", "")
+        ]
+        if not example_steps:
+            continue
+        found = True
+        assert not job.get("continue-on-error", False), (
+            f"{name} masks failures with continue-on-error"
+        )
+        for index, step in example_steps:
+            assert not step.get("continue-on-error", False), (
+                f"{name} masks failures with step-level continue-on-error"
+            )
+            assert any(
+                _INSTALLS_LOCAL_PACKAGE.search(prior.get("run", "")) for prior in steps[:index]
+            ), f"{name} does not install the package before running the examples"
+    assert found, (
+        f"no windows-latest job runs tests/test_examples.py: {[n for n, _ in windows_jobs]}"
+    )
