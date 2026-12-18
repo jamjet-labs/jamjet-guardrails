@@ -269,14 +269,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         from jamjet_guardrails.check_cli import main as check_main
 
         return check_main(args_in[1:])
-    # The description is where the subcommands are named, above the flag list,
-    # because the flags below belong to the benchmark run and a reader who came
-    # to scan files or to check text stops at the first screen. It replaced an
-    # epilog that said the same thing at the very bottom. Text only: `scan` and
-    # `check` are dispatched above, before this parser exists, and nothing here
-    # changes what any command does. Raw, so that each subcommand is one line.
+    # The usage line leads with the subcommands, because the flags below belong
+    # to the benchmark run and a reader who came to scan files or to check text
+    # stops at the first screen. The benchmark flags keep their own group,
+    # under a heading that says what they are for, so they no longer make up
+    # the opening lines. Text only: `scan` and `check` are dispatched above,
+    # before this parser exists, and nothing here changes what any command
+    # does. Raw, so that each subcommand is one line.
     parser = argparse.ArgumentParser(
         prog="jamjet-guardrails",
+        usage=(
+            "jamjet-guardrails [scan [paths ...] | check]\n"
+            "       jamjet-guardrails [-h] [benchmark options]"
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Commands:\n"
@@ -285,15 +290,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             "\n"
             "`scan` looks through agent instruction files for instructions hidden in the\n"
             "encoding. `jamjet-guardrails scan --help` and `jamjet-guardrails check --help`\n"
-            "show the options of each. Without a command, this runs every check against\n"
-            "its corpora and gates on the recorded baselines, with the options below."
+            "show the options of each."
         ),
     )
-    parser.add_argument("--corpora-dir", default="corpora", type=Path)
-    parser.add_argument("--json", dest="json_out", type=Path)
-    parser.add_argument("--md", dest="md_out", type=Path)
-    parser.add_argument("--gate", dest="baselines", type=Path)
-    parser.add_argument(
+    benchmark = parser.add_argument_group(
+        "benchmark options",
+        "Without a command, run every check against its corpora and gate on\n"
+        "the recorded baselines. These options belong to that run.",
+    )
+    benchmark.add_argument("--corpora-dir", default="corpora", type=Path)
+    benchmark.add_argument("--json", dest="json_out", type=Path)
+    benchmark.add_argument("--md", dest="md_out", type=Path)
+    benchmark.add_argument("--gate", dest="baselines", type=Path)
+    benchmark.add_argument(
         "--write-baselines",
         type=Path,
         help=(
@@ -302,7 +311,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "a real drop. Refused together with --gate."
         ),
     )
-    parser.add_argument(
+    benchmark.add_argument(
         "--epsilon",
         type=float,
         default=0.005,
