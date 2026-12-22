@@ -189,8 +189,17 @@ def test_the_changelog_timings_of_the_long_token_fix_are_cells_of_the_table() ->
 
 def test_the_changelog_counts_the_strings_the_comparison_ran_over() -> None:
     """1,733 corpus rows and 20,000 generated strings, 21,733 in all: the rows
-    counted here as `tests/test_linear_time.py` reads them, and the 20,000 that
-    file generates. The share that fires is stated as what that file asserts."""
+    the corpora held when the entry was written, and the 20,000 that
+    `tests/test_linear_time.py` generates. The share that fires is stated as
+    what that file asserts.
+
+    The entry records one run from two trees, so its count is that day's and is
+    held as written. The corpora have grown since, by the fifteen
+    `url-exfiltration` cases for an address with no scheme, and a released
+    entry is not rewritten for that. `tests/test_linear_time.py` repeats the
+    comparison in one process over every row there is now. What is held here is
+    that the corpora have not shrunk under the number the entry states.
+    """
     rows = sum(
         1
         for path in sorted((ROOT / "corpora").glob("*/*.jsonl"))
@@ -202,8 +211,9 @@ def test_the_changelog_counts_the_strings_the_comparison_ran_over() -> None:
     assert "assert any_fired * 3 >= len(generated)" in linear
     assert "assert count * 10 >= len(generated)" in linear
     changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
-    assert f"over the {rows:,} corpus rows and 20,000 generated strings" in changelog
-    assert f"were equal on all {rows + 20000:,}." in changelog
+    assert rows >= 1733
+    assert "over the 1,733 corpus rows and 20,000 generated strings" in changelog
+    assert "were equal on all 21,733." in changelog
     assert (
         "so on the old code a third or more of them are denied or redacted by one of the "
         "three checks that changed, and at least a tenth by each of the three."

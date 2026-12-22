@@ -24,6 +24,60 @@ a number that changes quietly is a number nobody can rely on.
   wrong decisions to 0.898 / 0.906 and six, measured over 190 cases. Runtime
   dependencies remain empty.
 
+## [0.6.2] - 2026-12-02
+
+### Fixed
+
+- **`url-exfiltration` reads an address that has no scheme.** A browser
+  resolves `//host/p.png` against the page and requests `host`, and it does the
+  same for any two or more leading slashes and backslashes. The check read only
+  an address that begins `http:` or `https:`, so an image, a link, an HTML
+  attribute or a reference definition written this way passed in a reply, in
+  tool-call arguments and in retrieved text, whatever it carried. It is read
+  now as the same address with `https:` in front is read. GrafanaGhost, which
+  Noma Security reported in April 2026, used this address in an image. One
+  leading slash or none is a request to the site showing the text and is still
+  not read.
+- **`url-exfiltration` finds the host by position.** The address was cut at the
+  first `://` wherever that stood. In
+  `https:/host/p.png?u=https://a.example/x&d=...` the first one is inside a
+  query value, so the payload after it was read as part of a path, where a `+`
+  is not a space, and a sentence written with `+` passed. Extra slashes after
+  the scheme are skipped as a browser skips them, so `https:///host/p.png` is
+  read as a request to `host`; its host was read as a path segment, and a
+  sentence base32-encoded into a host label passed.
+
+  Measured on `corpora/url-exfiltration/in-repo.jsonl`, which grows from 186
+  cases to 201: precision 0.964 to 0.968, recall 0.880 to 0.891, and 14 wrong
+  decisions before and after, each named in `corpora/NOTICE.md`. The code in
+  0.6.1 scores the 201 cases at 0.964 and 0.802 with 23 wrong. The check's own
+  version goes from 0.3.0 to 0.3.1.
+
+  The `default` policy's rows on the external corpus were measured again on
+  2026-12-02, because a check in it has a new version. Every count and every
+  row index is what the pass of 2026-11-29 recorded. `url-exfiltration` flags
+  no row of that corpus in either pass. `benchmarks/external/RESULTS.md` now
+  shows the new date and commit.
+
+  Still not read: `//host/p.png` in running text, which no renderer links, and
+  a redirect target with no scheme under base64, which does not fire
+  `NESTED_REDIRECT`. `docs/conformance.md` states both.
+- **`Guard.wrap` says what to do when it cannot find the prompt.** The error
+  for a call with no first argument, and the one for a function whose
+  signature cannot be read, now say to pass the prompt as the first positional
+  argument, or to wrap the plain function and put the other decorator outside.
+- **`Guard.anthropic` says why `messages.batches` is refused.** A batch sends
+  prompts and returns model text outside the `create` calls the wrapper
+  checks, and the refusal now says so and points to the unwrapped client.
+
+### Changed
+
+- **A registered check must have a name, and the name it was registered
+  under.** `register()` refuses an empty name. `build()` refuses a factory
+  whose check reports a different name from the one it was registered as, so
+  a policy and an audit record name the same check. Both raise
+  `GuardrailUnavailableError`.
+
 ## [0.6.1] - 2026-11-30
 
 ### Added
@@ -1932,6 +1986,7 @@ First release.
   changes are in [corpora/NOTICE.md](corpora/NOTICE.md). The wheel contains code
   only.
 
+[0.6.2]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jamjet-labs/jamjet-guardrails/compare/v0.4.1...v0.5.0

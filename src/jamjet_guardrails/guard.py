@@ -299,7 +299,11 @@ _SURROGATE = "text holds a lone surrogate"
 
 _T = TypeVar("_T")
 
-_NO_FIRST = "the wrapped function was called with no first argument to check"
+_NO_FIRST = (
+    "the wrapped function was called with no first argument to check; "
+    "pass the prompt as the first positional argument, or wrap the plain function "
+    "and put the decorator outside"
+)
 
 
 def _is_mapping(value: object) -> bool:
@@ -852,7 +856,10 @@ class Guard:
         is not supported), and a callable whose signature cannot be read.
 
         ``functools.wraps`` metadata and ``__wrapped__`` are kept, so the
-        signature other tools see is ``fn``'s.
+        signature other tools see is ``fn``'s. Wrap a plain function before
+        applying ``functools.lru_cache`` or another decorator whose signature
+        cannot be read. A ``*args, **kwargs`` wrapper accepts the prompt by
+        position only; pass it first or put that decorator outside the guard.
         """
         if not callable(fn):
             raise TypeError(f"wrap needs a function, not a {type_name(fn)}")
@@ -869,7 +876,8 @@ class Guard:
         except (TypeError, ValueError):
             raise TypeError(
                 f"wrap cannot read the signature of this {type_name(fn)}, so it "
-                "cannot find the first argument to check"
+                "cannot find the first argument to check; wrap the plain function "
+                "and put the decorator outside"
             ) from None
 
         qualname = getattr(fn, "__qualname__", None)

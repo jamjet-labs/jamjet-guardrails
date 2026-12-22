@@ -3216,3 +3216,26 @@ def test_extra_body_given_as_a_not_given_sentinel_is_not_passed(sdk: str) -> Non
             _ask(_anthropic(server), extra_body=sentinel)
             assert sorted(server.sent[0]) == ["max_tokens", "messages", "model"]
         assert len(server.sent) == 1
+
+
+def test_anthropic_messages_batches_explains_the_batch_refusal_without_an_sdk() -> None:
+    class Messages:
+        def create(self, **kwargs: Any) -> object:
+            raise AssertionError("no provider call should be made")
+
+    class Client:
+        messages = Messages()
+
+        def __getattr__(self, name: str) -> object:
+            raise AssertionError("the unguarded client must not be accessed")
+
+    proxy = Guard().anthropic(Client())
+    with pytest.raises(GuardrailUnavailableError) as caught:
+        proxy.messages.batches  # noqa: B018
+    message = str(caught.value)
+    assert message.startswith("messages.batches is not guarded:")
+    assert "a batch sends prompts and returns model text" in message
+    assert "use the unwrapped client for batches" in message
+    with pytest.raises(GuardrailUnavailableError) as top:
+        proxy.batches  # noqa: B018
+    assert message.removeprefix("messages.") == str(top.value)

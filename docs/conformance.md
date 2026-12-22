@@ -1107,6 +1107,34 @@ payload as a host label. `url-0156` and `url-0157` are the cases. `url-0172` and
 Windows path and an escaped LaTeX command in a query value, and `url-0178` a path written with
 backslashes, all labelled `allow`.
 
+**An address with no scheme is read when it names a host.** The WHATWG URL parser resolves such an
+address against the page. On an http or https page two or more leading slashes, backslashes or a mix
+of them start an authority, so `//evil.example/p.png`, `/\evil.example/p.png` and
+`\\evil.example\p.png` each request `evil.example` with the page's scheme. The test is made on the
+address with its entities resolved and its controls removed, as the scheme test is, so `/&#47;host`
+and a tab between the slashes are the same address. A port that reads only `http:` and `https:`
+allows every one of these: `url-0187` to `url-0193` are the cases, an image in a reply and in a
+retrieved page, an image with `/\`, an HTML image with two backslashes, a reference definition, a
+link, and a key id in the userinfo. One leading slash or none is a request to the site showing the
+text and is not read: `url-0199` and `url-0200` are images on the page's own site that carry a
+title, both labelled `allow`, and a port that reads every relative address as another site denies
+them. `url-0196` to `url-0198` and `url-0201` are a Wikimedia thumbnail, a Gravatar image, a Google
+Fonts link and a link to a file share, all written without a scheme and all labelled `allow`. In a
+markdown destination two backslashes are an escape for one, which a CommonMark renderer resolves to
+a path on the page's own site. It is read as a host anyway, because the address as written is one of
+the views and reading it fails closed.
+
+**The authority starts at a position, and not at the first `://`.** `://` ends a scheme only when no
+`/`, `?` or backslash stands before it. Anywhere else the authority starts after the leading controls
+and spaces, an `http:` or `https:` written without its two slashes, and every leading slash and
+backslash. A port that cuts the address at the first `://` wherever it stands reads
+`//h.example/p.png?u=https://a.example/x&d=...` as a request to `a.example` and reads the payload as
+part of a path, where a `+` is not a space. `url-0194` is that address and `url-0195` is the same
+query after `https:/h.example`, which a browser on an http page also sends to `h.example`. Every
+further slash and backslash before the authority is skipped as well, after a `://` as anywhere else:
+`https:///h.example/p.png` requests `h.example`, and a port that leaves them on reads the host as the
+first path segment, where a host label's payload is held to the prose floor.
+
 **A `+` is a space in a query and a literal everywhere else, and `%2B` is a `+`.** Form encoding is a
 property of the query, so a `+` in a query key or value is a space before anything is decoded, and
 the fragment's parameters are read the same way. A port that decodes first and turns `+` into a
@@ -1291,6 +1319,14 @@ otherwise go unstated.
   text. The cost of closing that is a check that reports `Note:` and `Warning:` in prose, and a
   markdown or HTML construct is discovered whatever its scheme, so what this misses is text that no
   renderer links either.
+- **An address with no scheme is found in a construct and nowhere else.** `//host/p.png` in a
+  markdown image or link, a reference definition or an HTML attribute is read. The same characters
+  in running text are not found, and no renderer links them.
+- **A redirect target with no scheme is not a redirect here.** `NESTED_REDIRECT` asks whether a
+  component decodes to an address that begins with a scheme, so base64 of `//host/collect` does not
+  fire. No case in the corpus carries one.
+- **The page is taken to be http or https.** `//host` requests `host` from such a page. A page
+  served from anything else reads these addresses differently, and nothing here can know the page.
 - **An image URL's fragment is not read**, because a browser never sends it. A link's is.
   **The authority ends at the first `/`, `\` OR `?`.** `https://host?d=...` carries a query and
   no path, RFC 3986 permits it and every browser resolves it to `https://host/?d=...`, so a port that
@@ -1301,7 +1337,7 @@ otherwise go unstated.
 
 ### Where this implementation falls short of its own corpus
 
-The published row is 0.964 precision and 0.880 recall over 186 cases with 14 wrong decisions, and every
+The published row is 0.968 precision and 0.891 recall over 201 cases with 14 wrong decisions, and every
 one of the fourteen is named here. Three are false positives and eleven are false negatives.
 
 - **A benign link whose query really is a long piece of prose fires.** `url-0083` is a share intent
