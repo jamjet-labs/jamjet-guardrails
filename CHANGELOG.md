@@ -15,8 +15,8 @@ a number that changes quietly is a number nobody can rely on.
 - Fine-grained GitHub tokens and Slack app-level tokens now have dedicated
   secret finding types, including encoded credential coverage. Synthetic corpus
   cases cover their prefixes and short near misses (#59, #60).
-- The equivalence comparison was rerun over the 1,741 corpus rows and 20,000 generated
-  strings; old and prefiltered checks were equal on all 21,741.
+- The comparison of the rewritten scans with the ones they replaced now runs over
+  the 1,741 corpus rows and 20,000 generated strings; the verdicts were equal on all 21,741.
 
 ### Changed
 

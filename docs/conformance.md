@@ -884,7 +884,8 @@ what reaches the caller.
   finding is a false positive in the record and not in the output.
 
 - **A credential family the table has no shape for is a complete miss.**
-  `xoxe-` Slack refresh tokens (`sec-0110`) remain unmatched. Fine-grained GitHub
+  `xoxe-` Slack refresh tokens (`sec-0110`) remain unmatched. A port that matches
+  them scores higher than this implementation and conforms. Fine-grained GitHub
   tokens and Slack app-level tokens now report their own finding types. GitHub
   bodies are bounded to 82 through 255 characters; Slack app-level token parts
   have bounded issuer, timestamp and secret lengths. Inputs outside those shapes

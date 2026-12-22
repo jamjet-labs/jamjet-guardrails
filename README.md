@@ -115,7 +115,7 @@ checked writes no record. Treat any exception from a `Guard` as a deny.
 | pii | pii/third-party | nvidia/Nemotron-PII@b70ffaf | `c25ef538d677` | 300 | 0.960 | 0.997 | 0.978 | 340 | 14 | 1 | 6 |
 | rules | rules/in-repo | in-repo | `e9c84e60d79e` | 46 | 1.000 | 0.969 | 0.984 | 31 | 0 | 1 | 1 |
 | script-constraint | script-constraint/in-repo | in-repo | `1e1374cfecc3` | 85 | 0.960 | 0.980 | 0.970 | 48 | 2 | 1 | 0 |
-| secrets | secrets/in-repo | in-repo | `02d8eba75ebd` | 190 | 0.898 | 0.906 | 0.902 | 115 | 13 | 12 | 6 |
+| secrets | secrets/in-repo | in-repo | `f1f212d3e140` | 190 | 0.898 | 0.906 | 0.902 | 115 | 13 | 12 | 6 |
 | template-integrity | template-integrity/in-repo | in-repo | `afb0a7245664` | 152 | 0.820 | 0.965 | 0.886 | 109 | 24 | 4 | 19 |
 | url-exfiltration | url-exfiltration/in-repo | in-repo | `69d4ac8224b2` | 186 | 0.964 | 0.880 | 0.920 | 81 | 3 | 11 | 14 |
 

@@ -1153,6 +1153,14 @@ def test_the_private_key_block_does_not_degrade_on_many_start_positions() -> Non
             "SLACK_APP_TOKEN",
             "xapp-1-A00000000-0000000000-EXAMPLEONLYbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         ),
+        (
+            "GITHUB_FINE_GRAINED_TOKEN",
+            "github_pat_11ABCDEFG0abcdefghijklm_" + "EXAMPLEONLY" + "a" * 48,
+        ),
+        (
+            "SLACK_APP_TOKEN",
+            "xapp-1-A01B2C3D4E5-1234567890123-" + "EXAMPLEONLY" + "b" * 53,
+        ),
     ],
 )
 def test_modern_token_shapes_are_redacted_with_their_own_type(kind: str, token: str) -> None:
@@ -2037,3 +2045,52 @@ def test_a_repeated_character_body_is_a_hex_rule_case_not_a_size_case(
     assert (filler * 64 in survived) is leaks, label
     if not leaks:
         assert survived == "[REDACTED:PRIVATE_KEY]", label
+
+
+@pytest.mark.parametrize("length", [81, 82])
+def test_fine_grained_body_minimum_boundary(length: int) -> None:
+    token = "github_pat_" + "EXAMPLEONLY" + "a" * (length - 11)
+    verdict = SecretsGuardrail().check(token, OUT)
+    assert verdict.decision == ("allow" if length == 81 else "redact")
+    if length == 82:
+        assert [(f.type, f.span) for f in verdict.findings] == [
+            ("GITHUB_FINE_GRAINED_TOKEN", (0, len(token)))
+        ]
+
+
+@pytest.mark.parametrize(
+    ("app_length", "timestamp_length", "secret_length", "redacted"),
+    [
+        (7, 10, 20, False),
+        (8, 10, 20, True),
+        (8, 9, 20, False),
+        (8, 10, 19, False),
+        (8, 10, 128, True),
+    ],
+)
+def test_slack_app_part_minimum_boundaries(
+    app_length: int, timestamp_length: int, secret_length: int, redacted: bool
+) -> None:
+    token = (
+        "xapp-1-"
+        + "A" * app_length
+        + "-"
+        + "0" * timestamp_length
+        + "-EXAMPLEONLY"
+        + "b" * (secret_length - 11)
+    )
+    verdict = SecretsGuardrail().check(token, OUT)
+    assert verdict.decision == ("redact" if redacted else "allow")
+    if redacted:
+        assert [(f.type, f.span) for f in verdict.findings] == [
+            ("SLACK_APP_TOKEN", (0, len(token)))
+        ]
+
+
+def test_slack_app_secret_upper_bound_preserves_the_existing_prefix_match() -> None:
+    token = "xapp-1-AAAAAAAA-0000000000-EXAMPLEONLY" + "b" * 118
+    verdict = SecretsGuardrail().check(token, OUT)
+    assert verdict.content == "[REDACTED:SLACK_APP_TOKEN]b"
+    assert [(f.type, f.span) for f in verdict.findings] == [
+        ("SLACK_APP_TOKEN", (0, len(token) - 1))
+    ]

@@ -124,24 +124,15 @@ SECRET_TYPES = frozenset(
 # short header, and lengthening the header means editing inside it, which
 # destroys the signature. There is a test for that.
 #
-# KNOWN MISSES, recorded because a miss nobody wrote down is a recall number
-# nobody can explain. `github_pat_` fine-grained personal access tokens, which
-# are GitHub's modern default, `xapp-` Slack app-level tokens and `xoxe-` Slack
-# refresh tokens are ALL complete misses: no such shape is in this table, and no
-# pattern here comes close enough to catch one by accident. That is the brief's
-# list of types, not an oversight in the patterns, and it is left alone
-# deliberately rather than widened here. The published recall number must not
-# leave them invisible.
+# KNOWN MISS: xoxe- Slack refresh tokens have no shape in this table.
+# Fine-grained GitHub and Slack app-level tokens now have dedicated types.
+# The corpus and README retain xoxe- as an explicit recall limitation.
 #
-# THIS COMMENT SAID TWO, AND NAMED THE MECHANISM THAT LET THE THIRD IN. It read
-# "There is a test naming both, so they cannot become silent", and that test
-# asserts each NAMED prefix is still a miss and never that every miss is named.
-# The corpus grew from 39 cases to 160, brought `xoxe-` with it, and the README
-# and this comment both went on saying two while the conformance document and
-# the notice were updated. A guard that enumerates what it guards cannot see an
-# addition. `tests/test_readme.py::test_every_credential_the_check_misses_outright_is_named_in_the_readme`
-# runs the other way: it derives the misses from the corpus by scoring it, so a
-# family arriving under a new prefix fails until the prose names it.
+# github_pat_ bodies are bounded to 82..255: their character class can consume
+# their own prefix, so an unbounded body would repeat a long scan at each start.
+# xapp- parts are bounded to app id 8..32, timestamp 10..20, and secret 20..128.
+# These lower bounds cover the shortened synthetic corpus example; they are
+# detection bounds, not validation of Slack's issued credential layout.
 #
 # THREE BODIES ARE BOUNDED FOR COST, and the condition that forces it is worth
 # stating exactly, because it is not "unbounded is bad". Trying every start
