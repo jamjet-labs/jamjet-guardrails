@@ -954,6 +954,45 @@ def test_the_top_level_help_names_scan_and_says_what_it_does(
     )
 
 
+def test_the_top_level_help_leads_with_the_commands_and_groups_the_benchmark_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first line names `scan` and `check`, not a benchmark flag.
+
+    The benchmark options stay, lower down, under a heading that says what
+    they are for. Every one of them is checked against that heading, so a
+    flag moved back onto the top-level parser, where it would print above
+    the heading with `-h`, fails here rather than quietly reopening the
+    help with the benchmark run.
+    """
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--help"])
+    assert exit_info.value.code == 0
+    out = _text(capsys.readouterr().out)
+    lines = out.splitlines()
+    assert lines[0] == "usage: jamjet-guardrails [scan [paths ...] | check]"
+    benchmark_flags = (
+        "--corpora-dir",
+        "--json",
+        "--md",
+        "--gate",
+        "--write-baselines",
+        "--epsilon",
+    )
+    opening = "\n".join(lines[:2])
+    for flag in benchmark_flags:
+        assert flag not in opening, f"the help opens with the benchmark flag {flag}"
+    heading = out.index("\nbenchmark options:\n")
+    assert out.index("Commands:") < heading
+    assert out.index("-h, --help") < heading
+    # The heading says what the options are for, before the first of them.
+    purpose = out[heading : out.index("--corpora-dir")]
+    assert "corpora" in purpose
+    assert "baselines" in purpose
+    for flag in benchmark_flags:
+        assert heading < out.index(flag), f"{flag} is not under the benchmark heading"
+
+
 @pytest.mark.parametrize(
     ("colour", "value"),
     [("FORCE_COLOR", "3"), ("NO_COLOR", "1")],
